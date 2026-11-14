@@ -51,15 +51,16 @@ test('every registry help-id has a matching marker in its guide file', () => {
   }
 });
 
-test('Download JSON and Download Scrubbed JSON return distinct explanations', () => {
+test('Download JSON With Secrets and Without Secrets return distinct explanations', () => {
   const documents = loadGuideDocs();
   const plain = answerQuestion('What does Download JSON do?', documents, []);
-  const scrubbed = answerQuestion('What is Download Scrubbed JSON?', documents, []);
+  const scrubbed = answerQuestion('What is Download JSON Without Secrets?', documents, []);
+  const secrets = answerQuestion('What is Download JSON With Secrets?', documents, []);
   assert.match(plain.answer, /Download JSON/i);
-  assert.match(scrubbed.answer, /Scrubbed/i);
-  assert.notEqual(plain.answer, scrubbed.answer);
-  assert.match(scrubbed.answer, /redacted/i);
-  assert.ok(!/glpat-|password123|Bearer eyJ/.test(plain.answer + scrubbed.answer));
+  assert.match(scrubbed.answer, /Without Secrets|redacted/i);
+  assert.match(secrets.answer, /With Secrets|credentials|PAT/i);
+  assert.notEqual(scrubbed.answer, secrets.answer);
+  assert.ok(!/glpat-|password123|Bearer eyJ/.test(plain.answer + scrubbed.answer + secrets.answer));
 });
 
 test('Install AAP explain is not the walkthrough guide', () => {
@@ -122,11 +123,11 @@ test('Under Construction features are labeled', () => {
   assert.match(archive.answer, /persist|retention|history|runs/i);
 });
 
-test('pickUiGuideSection prefers Download Scrubbed for scrubbed questions', () => {
+test('pickUiGuideSection prefers Without Secrets for scrubbed questions', () => {
   const doc = loadGuideDocs().find(item => item.path.includes('toolbar-and-json'));
-  const hit = pickUiGuideSection(doc, 'What is Download Scrubbed JSON?');
+  const hit = pickUiGuideSection(doc, 'What is Download JSON Without Secrets?');
   assert.ok(hit);
-  assert.match(hit.title, /Scrubbed/i);
+  assert.match(hit.title, /Without Secrets/i);
   assert.equal(hit.helpId, 'toolbar.download_scrubbed_json');
 });
 

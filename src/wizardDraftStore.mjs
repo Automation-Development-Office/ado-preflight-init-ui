@@ -118,6 +118,17 @@ export function readWizardUiState() {
 /**
  * Persist wizard workspace (step, unlock, visited). Not Bootstrap execution.
  */
+const QUICK_OPS = new Set([
+  'install-aap',
+  'install-openshift',
+  'configure-aap',
+  'configure-openshift'
+]);
+
+/**
+ * Persist wizard workspace (step, unlock, visited, focused Quick Action).
+ * Not Bootstrap execution. Does not store secrets.
+ */
 export function persistWizardUiState(ui = {}) {
   if (!canUseStorage()) return false;
   try {
@@ -127,12 +138,16 @@ export function persistWizardUiState(ui = {}) {
       : ['setup'];
     if (!visited.includes(initStep)) visited.push(initStep);
     const wizardUnlocked = Math.max(1, Number(ui.wizardUnlocked) || 1);
+    const activeQuickOperation = QUICK_OPS.has(ui.activeQuickOperation)
+      ? ui.activeQuickOperation
+      : null;
     const envelope = {
       version: WIZARD_DRAFT_VERSION,
       savedAt: Date.now(),
       initStep,
       visitedInit: [...new Set(visited)],
-      wizardUnlocked
+      wizardUnlocked,
+      activeQuickOperation
     };
     localStorage.setItem(WIZARD_UI_STORAGE_KEY, JSON.stringify(envelope));
     return true;
@@ -163,7 +178,8 @@ export function initialWizardUiState() {
     return {
       initStep: 'setup',
       visitedInit: ['setup'],
-      wizardUnlocked: 1
+      wizardUnlocked: 1,
+      activeQuickOperation: null
     };
   }
   const initStep = INIT_STEPS.has(ui.initStep) ? ui.initStep : 'setup';
@@ -182,5 +198,8 @@ export function initialWizardUiState() {
   };
   const needed = stepRank[initStep] || 1;
   const wizardUnlocked = Math.max(needed, Number(ui.wizardUnlocked) || 1);
-  return { initStep, visitedInit, wizardUnlocked };
+  const activeQuickOperation = QUICK_OPS.has(ui.activeQuickOperation)
+    ? ui.activeQuickOperation
+    : null;
+  return { initStep, visitedInit, wizardUnlocked, activeQuickOperation };
 }

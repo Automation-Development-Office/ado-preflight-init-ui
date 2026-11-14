@@ -15,7 +15,9 @@ test('BootstrapWorkflowBar no longer exposes Advanced Bootstrap actions UI', () 
   assert.doesNotMatch(bar, /\/api\/controller\/apply/);
   assert.doesNotMatch(bar, /Modal/);
   assert.match(bar, /Status/);
-  assert.match(bar, /Environment/);
+  assert.match(bar, /Wizard environment/);
+  assert.match(bar, /Target OpenShift API/);
+  assert.match(bar, /hideComponentCount/);
 });
 
 test('Step 6 Actions menu no longer lists Generate Only; inline playbook panel remains', () => {

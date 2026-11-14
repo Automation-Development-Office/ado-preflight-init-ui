@@ -104,13 +104,23 @@ export function pickUiGuideSection(doc, question) {
     });
     if (q.includes(title.toLowerCase())) score += 40;
     if (help && q.includes(help[1].toLowerCase().replace(/\./g, ' '))) score += 20;
-    ['download json', 'scrubbed', 'import json', 'flush', 'roadmap', 'stig', 'multus', 'acm', 'install aap', 'configure aap',
+    ['download json — with secrets', 'download json — without secrets', 'download json with secrets',
+      'download json without secrets', 'download scrubbed json', 'scrubbed', 'without secrets', 'with secrets',
+      'download json', 'import json', 'flush', 'roadmap', 'stig', 'multus', 'acm', 'install aap', 'configure aap',
       'install openshift', 'configure openshift', 'auto-push', 'git diagnostics', 'workflow preview',
       'onboard', 'readiness', 'not validated', 'needs configuration', 'select acm', 'select grafana',
       'select rhbk', 'cert-manager', 'select gitlab']
       .forEach(phrase => {
         if (q.includes(phrase) && hay.includes(phrase)) score += 35;
       });
+    // Prefer specific With/Without Secrets sections over the parent Download JSON heading.
+    if (q.includes('without secrets') && title.toLowerCase().includes('without secrets')) score += 50;
+    if (q.includes('with secrets') && title.toLowerCase().includes('with secrets')
+      && !title.toLowerCase().includes('without')) score += 50;
+    if ((q.includes('scrubbed') || q.includes('without secrets'))
+      && (title.toLowerCase().includes('without secrets') || title.toLowerCase().includes('scrubbed'))) {
+      score += 40;
+    }
     if (score > bestScore) {
       bestScore = score;
       best = {

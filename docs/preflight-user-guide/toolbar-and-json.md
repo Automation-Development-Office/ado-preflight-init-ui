@@ -13,31 +13,43 @@ Masthead actions that import or export the current Preflight form. Plaintext and
 Masthead **Download JSON** menu — three exports of the current wizard (or draft) configuration.
 
 ### What does it do?
-1. **Download JSON (redacted)** — default. Secrets → `[redacted]`. Safe to share.
-2. **Download JSON** — full plaintext including credentials (`*-secrets.json`).
-3. **Download Encrypted JSON** — ansible-vault ciphertext (`.vault.json`), including credentials. Preferred for credential backups.
+1. **Download JSON — With Secrets** — primary full backup. Includes Git PAT and other credentials after confirmation (`*-secrets.json`). Store securely.
+2. **Download JSON — Without Secrets** — secrets → `[redacted]`. Safe to share. Cannot restore credentials into a fresh session alone.
+3. **Download Encrypted JSON** — ansible-vault ciphertext (`.vault.json`), including credentials.
 
 Encrypted export calls `POST /api/json/vault/encrypt`. Reuses the Step 1 Vault password when set (never displayed). If missing, prompts for password + confirmation. Empty passwords are rejected.
 
 ### When should I use it?
-- Redacted: tickets, Assistant questions, sharing shape without secrets.
-- Plaintext: local CLI bootstrap when you control the file.
-- Encrypted: backup/restore of a full config; decrypt with `ansible-vault` or **Import Encrypted JSON**.
+- With Secrets: genuine configuration backup/restore including Git PAT (confirm before download).
+- Without Secrets: tickets, Assistant questions, sharing shape without secrets.
+- Encrypted: vaulted backup/restore; decrypt with `ansible-vault` or **Import Encrypted JSON**.
 
 ### What does it change?
-Nothing on the pod, Git remote, cluster, or AAP. Local download only. Git **Upload encrypted JSON** is a separate Step 6 action.
+Nothing on the pod, Git remote, cluster, or AAP. Local download only. Git **Upload encrypted JSON** is a separate Step 6 action. Downloads never clear live form credentials.
 
-## Download Scrubbed JSON
+## Download JSON — Without Secrets
 <!-- help-id: toolbar.download_scrubbed_json -->
 
 ### What is it?
-Same as **Download JSON (redacted)** in the masthead menu (also listed under Bootstrap Execution → Actions).
+Safe share / scrubbed export (also listed under Bootstrap Execution → Actions). Formerly labeled Download JSON (redacted) or Download Scrubbed JSON.
 
 ### What does it do?
-`downloadScrubbedJson` → scrubbed payload. **No backend API**.
+`downloadScrubbedJson` → scrubbed / without secrets payload. Secrets become `[redacted]`. **No backend API**. Importing this file into a session with no live credentials requires re-entering the Git PAT (and other secrets).
 
 ### When should I use it?
-Attach configuration shape without leaking credentials.
+Attach configuration shape without leaking credentials. Do not use this as a full backup if you need the Git PAT restored later.
+
+## Download JSON — With Secrets
+<!-- help-id: toolbar.download_secrets_json -->
+
+### What is it?
+Primary full backup of the current form including plaintext credentials (Download JSON with secrets).
+
+### What does it do?
+Confirms first, then writes `*-secrets.json` with live Git PAT, OpenShift tokens, and other configured secrets. Does not clear live form state. Importing this file restores credentials into memory (never into browser draft storage).
+
+### When should I use it?
+When you need to upload the same JSON later and recover the Git PAT without retyping.
 
 ## Download Encrypted JSON
 <!-- help-id: toolbar.download_encrypted_json -->

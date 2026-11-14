@@ -229,9 +229,18 @@ import {
   inferPreferredOperation,
   preparePayloadForExecution,
   exportPreflightPayload,
-  summarizeSecretImport,
   stripSecretsForBrowserPersistence
 } from './preflightExport.mjs';
+import {
+  resolvePreferredOperation,
+  buildBootstrapConsoleSummary,
+  browserDraftSecretReentryNotice
+} from './executionContext.mjs';
+import {
+  applyImportedCredentialPipeline,
+  buildJsonExportPayload,
+  JSON_EXPORT_WITH_SECRETS_CONFIRM
+} from './preflightJsonCredentials.mjs';
 import {
   hasTargetPlatform,
   isStep4Accessible,
@@ -333,8 +342,6 @@ import {
 } from './fieldFocus.mjs';
 import {
   buildImportSummary,
-  holdLiveSecrets,
-  mergeProtectingSecrets,
   preprocessLegacyImport,
   preserveUnknownTopLevelKeys
 } from './legacyImport.mjs';
@@ -3041,7 +3048,10 @@ function App() {
   const [quickReview, setQuickReview] = useState(null);
   const [quickApplyDiff, setQuickApplyDiff] = useState(null);
   // Sidebar Install/Configure shortcut that is feeding Steps 5–6 (shared Bootstrap path).
-  const [activeQuickOperation, setActiveQuickOperation] = useState(null);
+  // Restored from browser UI draft when present (operation id only — never secrets).
+  const [activeQuickOperation, setActiveQuickOperation] = useState(
+    () => initialWizardUiState().activeQuickOperation || null
+  );
   const quickActionRef = useRef(null);
   quickActionRef.current = quickAction;
 
@@ -3057,6 +3067,13 @@ function App() {
     setWizardData(updater);
   };
   const data = quickAction && quickDraft ? quickDraft : wizardData;
+  // One authoritative operation for Review, credentials, and Step 6.
+  const preferredOperation = resolvePreferredOperation({
+    activeQuickOperation,
+    quickAction,
+    data
+  });
+  const gitPatReentryNotice = browserDraftSecretReentryNotice(data);
   const [componentPlan, setComponentPlan] = useState(null);
   const [componentSteps, setComponentSteps] = useState([]);
   const [componentValues, setComponentValues] = useState({});
@@ -4104,9 +4121,28 @@ function App() {
     persistWizardUiState({
       initStep,
       visitedInit: [...visitedInit],
-      wizardUnlocked
+      wizardUnlocked,
+      activeQuickOperation
     });
-  }, [initStep, visitedInit, wizardUnlocked, quickAction]);
+  }, [initStep, visitedInit, wizardUnlocked, quickAction, activeQuickOperation]);
+
+  // Re-attach Install AAP / Install OpenShift focus from payload when UI focus was lost
+  // (refresh, sidebar hop) but pre_installs still declare the operation.
+  useEffect(() => {
+    if (activeQuickOperation || quickAction) return;
+    const inferred = inferPreferredOperation(wizardData);
+    if (!isInstallConfigureOperation(inferred)) return;
+    if (initStep === 'review' || initStep === 'execution' || inferred === 'install-aap') {
+      setActiveQuickOperation(inferred);
+    }
+  }, [
+    activeQuickOperation,
+    quickAction,
+    initStep,
+    wizardData.pre_installs?.install_aap,
+    wizardData.pre_installs?.openshift_agent_enabled,
+    wizardData.pre_installs?.openshift_agent_flag
+  ]);
 
   useEffect(() => {
     const tabs = buildStep3PlatformTabs(data);
@@ -6303,23 +6339,27 @@ function App() {
   };
 
   const applyImportedJsonObject = (imported, fileName = 'import.json') => {
-    const liveBefore = wizardData;
+    // Live credentials may live on an open Quick Action draft — never only wizardData.
+    const liveBefore = resolveLiveFormSource({
+      quickAction: quickActionRef.current,
+      quickDraft,
+      wizardData
+    });
     const { input, translations, warnings } = preprocessLegacyImport(imported);
     let importedData = normalizeImportedPreflight(input);
     const preserved = preserveUnknownTopLevelKeys(imported, importedData);
     // Replace the current form from defaults + this file. Do not deep-merge the
     // previous import's Install/Configure flags or components into the new one.
-    // Only hold live secrets when the file left them empty or scrubbed.
-    // Full-secret files restore credentials exactly; redacted placeholders never
-    // overwrite an existing valid secret.
-    importedData = mergeProtectingSecrets(defaults, preserved.data);
-    importedData = holdLiveSecrets(importedData, liveBefore);
-    importedData = normalizeImportedOperationFlags(importedData);
-    const secretSummary = summarizeSecretImport({
-      raw: imported,
-      normalized: importedData,
-      liveBefore
+    // Full-secret files restore credentials exactly; redacted/empty leaves never
+    // overwrite an existing valid secret (including Git PAT).
+    const credentialResult = applyImportedCredentialPipeline({
+      defaults,
+      normalized: preserved.data,
+      liveBefore,
+      rawImported: imported
     });
+    importedData = normalizeImportedOperationFlags(credentialResult.data);
+    const secretSummary = credentialResult.summary;
     const summary = buildImportSummary({
       raw: imported,
       normalized: importedData,
@@ -8401,7 +8441,11 @@ function App() {
     }
     const session = createArtifactSession({
       payload,
-      preferredOperation: activeQuickOperation || quickAction,
+      preferredOperation: resolvePreferredOperation({
+        activeQuickOperation,
+        quickAction,
+        data: payload
+      }),
       simulation: simulation || simulationMode || payload?.simulation === true
     });
     session.base = uniquifyArtifactBasename(session.base, {
@@ -8416,25 +8460,36 @@ function App() {
   const downloadScrubbedJson = () => {
     const raw = buildPreflightPayload();
     syncFormSelectionFromPayload(raw);
-    const payload = exportPreflightPayload(raw, { includeSecrets: false });
-    // Fresh basename from CURRENT Step 4 selection (not a prior Bootstrap session).
+    // Safe export only — never clears live form credentials.
+    const payload = buildJsonExportPayload(raw, { includeSecrets: false });
     const session = beginArtifactSession(raw, { forceNew: true });
     downloadFile(artifactFilename(session.base, 'json'), JSON.stringify(payload, null, 2));
+    setDownloadSecretsNotice(
+      'Downloaded JSON — Without Secrets. Credentials are [redacted]. '
+      + 'Importing this file into a fresh session cannot restore the Git PAT; use With Secrets for a full backup.'
+    );
+    window.setTimeout(() => setDownloadSecretsNotice(''), 12000);
     setActionsOpen(false);
     setDownloadMenuOpen(false);
   };
 
   const downloadJson = () => {
+    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+      if (!window.confirm(JSON_EXPORT_WITH_SECRETS_CONFIRM)) {
+        setDownloadMenuOpen(false);
+        setActionsOpen(false);
+        return;
+      }
+    }
     const raw = buildPreflightPayload();
     syncFormSelectionFromPayload(raw);
-    // Full export must never re-scrub — write the exact form/bootstrap credentials.
-    // No browser confirm(); show an inline notice that the file contains plaintext secrets.
-    const payload = exportPreflightPayload(raw, { includeSecrets: true });
+    // Full backup — exact live credentials; never re-scrub. Does not clear live form state.
+    const payload = buildJsonExportPayload(raw, { includeSecrets: true });
     const session = beginArtifactSession(raw, { forceNew: true });
     downloadFile(artifactFilename(session.base, 'secrets-json'), JSON.stringify(payload, null, 2));
     setDownloadSecretsNotice(
-      'Downloaded JSON (with secrets) includes plaintext credentials (passwords, tokens, secrets). '
-      + 'Store it securely. Use Download JSON (redacted) for tickets or sharing.'
+      'Downloaded JSON — With Secrets includes plaintext credentials (Git PAT, tokens, passwords). '
+      + 'Store it securely. Use Without Secrets for tickets or sharing.'
     );
     window.setTimeout(() => setDownloadSecretsNotice(''), 12000);
     setActionsOpen(false);
@@ -9238,19 +9293,23 @@ function App() {
           setBootstrapStatus('failed');
           return;
         }
-        const preferredOperation = activeQuickOperation
-          || (isInstallConfigureOperation(quickAction) ? quickAction : null)
-          || inferPreferredOperation(data);
-        const secretGaps = listRequiredSecretGaps(data, { preferredOperation });
+        const runPreferredOperation = resolvePreferredOperation({
+          activeQuickOperation,
+          quickAction,
+          data
+        });
+        const secretGaps = listRequiredSecretGaps(data, { preferredOperation: runPreferredOperation });
         if (secretGaps.length) {
           setImportStatus('Blocked before execution');
+          const gitGap = secretGaps.some((g) => String(g.path || '').startsWith('git.'));
           setPreview(
             'ERROR: Blocked before execution — one or more secrets are missing or still redacted placeholders.\n'
             + 'Playbooks were not started. Import of a scrubbed JSON never invents credentials.\n'
             + 'Paste real values (or use Export with Secrets / keep live credentials on redacted import), then retry.\n\n'
             + secretGaps.map((g) => `• ${g.label || g.path}`).join('\n')
-            + (secretGaps.some((g) => String(g.path || '').startsWith('git.'))
-              ? '\n\nOpen Step 2 — Git Configuration to paste a Git personal access token when required.\n'
+            + (gitGap
+              ? '\n\nOpen Git Configuration to paste a Git personal access token when auto-push is on.\n'
+                + 'Browser reloads never restore plaintext PATs from local drafts — re-enter the token or turn auto-push off.\n'
               : '\n')
           );
           setActiveTab('logs');
@@ -22691,7 +22750,11 @@ ${vaultYaml}
       namespaceReady={!!wizardData.component_config?.aap?.namespace}
       notUsingAap={wizardData.aap?.enabled === false}
       envReady={!!(String(wizardData.environment || '').trim() && String(wizardData.domain || '').trim())}
-      componentsReady={Array.isArray(wizardData.components) && wizardData.components.length > 0}
+      componentsReady={
+        (Array.isArray(wizardData.components) && wizardData.components.length > 0)
+        || preferredOperation === 'install-aap'
+        || preferredOperation === 'install-openshift'
+      }
       localPlanReady={!!componentPlan}
       dark={isDark}
     />
@@ -22705,13 +22768,12 @@ ${vaultYaml}
             <div className="ado-nav-tagline">Build Your Automation</div>
             <nav aria-label="Preflight Init" className="ado-step-nav">
               {(() => {
-                const preferredOperation = activeQuickOperation
-                  || (isInstallConfigureOperation(quickAction) ? quickAction : null);
+                const stepPreferredOperation = preferredOperation;
                 const stepStatuses = wizardInitStepStatuses(data, {
                   installOnly: installAapMode
-                    || preferredOperation === 'install-aap'
-                    || preferredOperation === 'install-openshift',
-                  preferredOperation,
+                    || stepPreferredOperation === 'install-aap'
+                    || stepPreferredOperation === 'install-openshift',
+                  preferredOperation: stepPreferredOperation,
                   installAapTarget,
                   openshiftConfigureReview,
                   bootstrapStatus,
@@ -22777,9 +22839,15 @@ ${vaultYaml}
                     title={statusLabel}
                     onClick={() => {
                       closeQuickAction();
-                      // Leaving the shortcut path for the full wizard clears the focused operation.
+                      // Keep Install AAP / Install OpenShift ownership when payload still
+                      // declares them. Only clear focus when no payload operation remains.
                       if (['setup', 'path', 'platforms', 'configure'].includes(step.id)) {
-                        setActiveQuickOperation(null);
+                        const stillFocused = inferPreferredOperation(wizardData);
+                        if (!isInstallConfigureOperation(stillFocused)) {
+                          setActiveQuickOperation(null);
+                        } else if (stillFocused !== activeQuickOperation) {
+                          setActiveQuickOperation(stillFocused);
+                        }
                       }
                       goInit(step.id);
                     }}
@@ -22996,20 +23064,20 @@ ${vaultYaml}
             >
               <DropdownList className="ado-masthead-dropdown-list">
                 <DropdownItem
-                  onClick={downloadScrubbedJson}
-                  description="Default. Passwords, tokens, and secrets → [redacted]. Safe to share."
+                  onClick={downloadJson}
+                  description="Primary full backup. Includes Git PAT and other credentials after confirmation. Filename ends with -secrets.json."
                 >
-                  Download JSON (redacted)
+                  Download JSON — With Secrets
                 </DropdownItem>
                 <DropdownItem
-                  onClick={downloadJson}
-                  description="WARNING: plaintext passwords, tokens, and secrets. Filename ends with -secrets.json. Prefer redacted for sharing."
+                  onClick={downloadScrubbedJson}
+                  description="Safe share export. Passwords, tokens, and secrets → [redacted]. Cannot restore credentials into a fresh session alone."
                 >
-                  Download JSON (with secrets)
+                  Download JSON — Without Secrets
                 </DropdownItem>
                 <DropdownItem
                   onClick={openEncryptedExportDialog}
-                  description="Preferred credential backup. Ansible Vault encrypt (.vault.json); reusable with ansible-vault CLI."
+                  description="Ansible Vault encrypt (.vault.json); reusable with ansible-vault CLI."
                 >
                   Download Encrypted JSON
                 </DropdownItem>
@@ -25791,9 +25859,9 @@ ${vaultYaml}
                 step,
                 message
               })));
-            const focused = isInstallConfigureOperation(activeQuickOperation);
+            const focused = isInstallConfigureOperation(preferredOperation);
             const operationRecap = focused
-              ? buildOperationRecap(activeQuickOperation, data, {
+              ? buildOperationRecap(preferredOperation, data, {
                 installAapTarget,
                 openshiftConfigureReview,
                 storageClasses: storageClassLookup.classes,
@@ -25807,7 +25875,7 @@ ${vaultYaml}
                   step: 'operation',
                   message
                 })),
-                ...filterReadinessForOperation(activeQuickOperation, allIssues)
+                ...filterReadinessForOperation(preferredOperation, allIssues)
               ]
               : allIssues;
             // Same effective selection Step 6 posts — never the raw imported snapshot.
@@ -25837,7 +25905,7 @@ ${vaultYaml}
             };
             const jumpReadiness = issue => {
               if (focused && (issue.step === 'operation' || issue.id?.startsWith('op-missing-'))) {
-                openQuickAction(activeQuickOperation);
+                openQuickAction(preferredOperation);
                 return;
               }
               const step = issue.step;
@@ -25849,7 +25917,7 @@ ${vaultYaml}
             };
             // Footer Continue uses the same gate (operationReviewCanContinue).
             const canContinue = focused
-              ? operationReviewCanContinue(activeQuickOperation, data, {
+              ? operationReviewCanContinue(preferredOperation, data, {
                 installAapTarget,
                 openshiftConfigureReview
               })
@@ -25882,10 +25950,26 @@ ${vaultYaml}
                         <div style={{ fontSize: '12px', color: mutedTextColor }}>Selected operation</div>
                         <strong>{operationRecap.label}</strong>
                       </div>
-                      <Button type="button" variant="secondary" onClick={() => openQuickAction(activeQuickOperation)}>
+                      <Button type="button" variant="secondary" onClick={() => openQuickAction(preferredOperation)}>
                         Edit {operationRecap.label}
                       </Button>
                     </div>
+                    {gitPatReentryNotice.cleared && (
+                      <div
+                        role="status"
+                        style={{
+                          marginTop: '10px',
+                          padding: '8px 10px',
+                          border: '1px solid #f0ad4e',
+                          borderRadius: '6px',
+                          background: isDark ? 'rgba(240,173,78,0.12)' : 'rgba(240,173,78,0.08)',
+                          color: '#8a6d3b',
+                          fontSize: '13px'
+                        }}
+                      >
+                        {gitPatReentryNotice.message}
+                      </div>
+                    )}
                     <div style={{ marginTop: '10px' }}>
                       {operationRecap.lines.map((line, index) => (
                         <div key={`${index}-${line}`} style={{ fontSize: '13px', marginBottom: '2px' }}>{line}</div>
@@ -25964,7 +26048,7 @@ ${vaultYaml}
                               type="button"
                               variant="secondary"
                               onClick={() => {
-                                openQuickAction(activeQuickOperation);
+                                openQuickAction(preferredOperation);
                                 setAapInstallerStage('configure');
                                 setAapInstallConfigTab('general');
                               }}
@@ -25977,7 +26061,7 @@ ${vaultYaml}
                               type="button"
                               variant="secondary"
                               onClick={() => {
-                                openQuickAction(activeQuickOperation);
+                                openQuickAction(preferredOperation);
                                 setAapInstallerStage('configure');
                                 setAapInstallConfigTab('hub');
                               }}
@@ -26000,7 +26084,7 @@ ${vaultYaml}
                           <Button
                             type="button"
                             variant="secondary"
-                            onClick={() => openQuickAction(activeQuickOperation)}
+                            onClick={() => openQuickAction(preferredOperation)}
                           >
                             Edit {operationRecap.label}
                           </Button>
@@ -26153,14 +26237,14 @@ ${vaultYaml}
                 variant="primary"
                 isDisabled={
                   initStep === 'review'
-                  && !operationReviewCanContinue(activeQuickOperation, data, {
+                  && !operationReviewCanContinue(preferredOperation, data, {
                     installAapTarget,
                     openshiftConfigureReview
                   })
                 }
                 title={
                   initStep === 'review'
-                  && !operationReviewCanContinue(activeQuickOperation, data, {
+                  && !operationReviewCanContinue(preferredOperation, data, {
                     installAapTarget,
                     openshiftConfigureReview
                   })
@@ -26169,7 +26253,7 @@ ${vaultYaml}
                 }
                 onClick={() => {
                   if (initStep === 'review') {
-                    if (!operationReviewCanContinue(activeQuickOperation, data, {
+                    if (!operationReviewCanContinue(preferredOperation, data, {
                       installAapTarget,
                       openshiftConfigureReview
                     })) return;
@@ -26238,7 +26322,7 @@ ${vaultYaml}
                       installAapMode,
                       installAapBootstrapDone: bootstrapConfigStale ? false : installAapBootstrapDone,
                       data,
-                      preferredOperation: activeQuickOperation || quickAction || null
+                      preferredOperation
                     });
                     const onPrimary = () => {
                       if (
@@ -26310,7 +26394,7 @@ ${vaultYaml}
                         >
                           {resolveBootstrapOperationLabels({
                             data,
-                            preferredOperation: activeQuickOperation || quickAction || null
+                            preferredOperation
                           }).bootstrapAgainLabel}
                         </DropdownItem>
                       )}
@@ -26326,20 +26410,20 @@ ${vaultYaml}
                         Upload encrypted JSON to Git
                       </DropdownItem>
                       <DropdownItem
-                        onClick={downloadScrubbedJson}
-                        description="Default export. Passwords, tokens, kubeconfig, manifests → [redacted]."
+                        onClick={downloadJson}
+                        description="Primary full backup. Includes Git PAT and other credentials after confirmation. Filename ends with -secrets.json."
                       >
-                        Download JSON (redacted)
+                        Download JSON — With Secrets
                       </DropdownItem>
                       <DropdownItem
-                        onClick={downloadJson}
-                        description="WARNING: plaintext passwords, tokens, and secrets. Filename ends with -secrets.json."
+                        onClick={downloadScrubbedJson}
+                        description="Safe share export. Passwords, tokens, kubeconfig, manifests → [redacted]."
                       >
-                        Download JSON (with secrets)
+                        Download JSON — Without Secrets
                       </DropdownItem>
                       <DropdownItem
                         onClick={openEncryptedExportDialog}
-                        description="Ansible Vault encrypt (.vault.json) including credentials. Preferred for backups."
+                        description="Ansible Vault encrypt (.vault.json) including credentials."
                       >
                         Download Encrypted JSON
                       </DropdownItem>
@@ -26400,25 +26484,31 @@ ${vaultYaml}
                 </div>
               </div>
 
-              <BootstrapWorkflowBar
-                formData={data}
-                bootstrapStatus={bootstrapStatus}
-                simulationMode={simulationMode}
-                operationLabel={
-                  isInstallConfigureOperation(activeQuickOperation)
-                    ? operationLabel(activeQuickOperation)
-                    : (
-                      Array.isArray(data.selected_component_apps) && data.selected_component_apps.length
-                        ? data.selected_component_apps.join(', ')
-                        : ''
-                    )
-                }
-                onEditOperation={
-                  isInstallConfigureOperation(activeQuickOperation)
-                    ? () => openQuickAction(activeQuickOperation)
-                    : null
-                }
-              />
+              {(() => {
+                const consoleSummary = buildBootstrapConsoleSummary({
+                  data,
+                  activeQuickOperation,
+                  quickAction,
+                  bootstrapStatus,
+                  simulationMode
+                });
+                return (
+                  <BootstrapWorkflowBar
+                    formData={data}
+                    bootstrapStatus={bootstrapStatus}
+                    simulationMode={simulationMode}
+                    operationLabel={consoleSummary.selectionLabel}
+                    selectionDetail={consoleSummary.selectionDetail}
+                    targetApiHost={consoleSummary.targetApiHost}
+                    hideComponentCount={consoleSummary.hideFullWizardComponentCount}
+                    onEditOperation={
+                      isInstallConfigureOperation(consoleSummary.preferredOperation)
+                        ? () => openQuickAction(consoleSummary.preferredOperation)
+                        : null
+                    }
+                  />
+                );
+              })()}
 
               {(() => {
                 const generateOnlyResult = lastBootstrapResult?.mode === 'generate_only'
@@ -26446,7 +26536,7 @@ ${vaultYaml}
                 }
                 const plannedSummary = buildPlannedAutomationSummary({
                   data: plannedPayload,
-                  preferredOperation: activeQuickOperation || quickAction || null,
+                  preferredOperation,
                   bootstrapStatus: consoleBootstrapStatus,
                   bootstrapConfigStale
                 });

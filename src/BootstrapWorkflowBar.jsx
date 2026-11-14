@@ -5,7 +5,10 @@ import { Button } from '@patternfly/react-core';
  * Compact Bootstrap Execution status summary.
  * Live stage progress lives in the Workflow Progress panel in App.jsx.
  * Run Bootstrap / Simulation stay in the console toolbar.
- * Advanced Generate / Review / Apply / Publish UI was removed — normal path only.
+ *
+ * Install AAP uses operation + Controller/Hub labels — never Full Wizard
+ * "Components: 0" for that path. Wizard environment name is separate from
+ * the OpenShift target API host.
  */
 
 export default function BootstrapWorkflowBar({
@@ -13,6 +16,9 @@ export default function BootstrapWorkflowBar({
   bootstrapStatus = 'idle',
   simulationMode = false,
   operationLabel = '',
+  selectionDetail = '',
+  targetApiHost = '',
+  hideComponentCount = false,
   onEditOperation = null
 }) {
   const envLabel = String(formData?.environment || formData?.env || '').trim() || '—';
@@ -27,6 +33,7 @@ export default function BootstrapWorkflowBar({
       : bootstrapStatus === 'failed' ? 'Failed'
         : bootstrapStatus === 'interrupted' ? 'Interrupted'
           : 'Ready';
+  const apiHost = String(targetApiHost || formData?.openshift?.api_host || '').trim();
 
   const resultNote = bootstrapStatus === 'complete'
     ? 'Execution complete — review Workflow Progress below'
@@ -62,8 +69,17 @@ export default function BootstrapWorkflowBar({
             <div style={{ fontWeight: 600 }}>{statusLabel}</div>
           </div>
           <div>
-            <div style={{ opacity: 0.7, fontSize: 11 }}>Environment</div>
+            <div style={{ opacity: 0.7, fontSize: 11 }}>Wizard environment</div>
             <div style={{ fontWeight: 600 }}>{envLabel}</div>
+            <div style={{ opacity: 0.75, fontSize: 11, marginTop: 2 }}>
+              Name only — not the OpenShift API target.
+            </div>
+          </div>
+          <div>
+            <div style={{ opacity: 0.7, fontSize: 11 }}>Target OpenShift API</div>
+            <div style={{ fontWeight: 600, wordBreak: 'break-all' }}>
+              {apiHost || '—'}
+            </div>
           </div>
           <div>
             <div style={{ opacity: 0.7, fontSize: 11 }}>Configuration</div>
@@ -71,16 +87,19 @@ export default function BootstrapWorkflowBar({
           </div>
           <div>
             <div style={{ opacity: 0.7, fontSize: 11 }}>
-              {operationLabel ? 'Operation' : 'Components'}
+              {operationLabel ? 'Operation' : (hideComponentCount ? 'Selection' : 'Components')}
             </div>
             <div style={{ fontWeight: 600, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
-              {operationLabel || componentCount}
+              {operationLabel || (hideComponentCount ? (selectionDetail || '—') : componentCount)}
               {operationLabel && typeof onEditOperation === 'function' && (
                 <Button type="button" variant="link" isInline onClick={onEditOperation} style={{ padding: 0 }}>
                   Edit
                 </Button>
               )}
             </div>
+            {operationLabel && selectionDetail ? (
+              <div style={{ opacity: 0.85, fontSize: 12, marginTop: 2 }}>{selectionDetail}</div>
+            ) : null}
           </div>
         </div>
 

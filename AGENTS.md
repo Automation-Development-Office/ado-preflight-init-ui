@@ -57,6 +57,104 @@ Do not require an AI agent to fix something a user could reasonably fix in the U
 
 Do not start a UI redesign or refactor working code solely for these principles. Apply them when shipping related work. Current focus remains provisioning → Satellite → registration → patching integration testing.
 
+## Cursor Development and Git Safety Rules
+
+**ADO Preflight Init:** Cursor may change local source and run tests. The user alone controls Git staging, commits, and pushes.
+
+| Action | Cursor | User |
+|--------|--------|------|
+| Edit local source code | Yes | — |
+| Create or modify files | Yes | — |
+| Run local tests and validation | Yes | — |
+| Run local builds for testing | Yes | — |
+| `git status` / `git diff` / history inspect | Yes | — |
+| `git add` | **No** | Yes |
+| `git commit` | **No** | Yes |
+| `git push` | **No** | Yes |
+| `git reset`, `restore`, `clean`, rebase, force-push | **Approval required** | Controls |
+
+### Cursor is authorized to
+
+- Edit, create, and refactor local source files.
+- Run local unit tests, regression tests, linting, and validation.
+- Run nondestructive local builds for testing.
+- Inspect Git status, diffs, and history.
+- Report all changed files and test results.
+
+### Cursor is NOT authorized to
+
+- Run `git add`.
+- Run `git commit`.
+- Run `git push`.
+- Run `git reset`, `git restore`, or `git clean`.
+- Run `git checkout`, `git switch`, `git rebase`, or `git merge` without explicit approval.
+- Force-push or modify Git history.
+- Automatically stage files after completing work.
+
+The user exclusively controls staging, commits, and pushing to GitHub.
+
+### After every development task, Cursor must report
+
+1. Files created or modified.
+2. Functionality implemented.
+3. Tests executed and results.
+4. Any remaining issues.
+5. `git status --short` and `git diff --stat`.
+
+### Lab / runtime (standing)
+
+Do **not** automatically rebuild ADO collection tarballs, restart Podman containers, execute Bootstrap, modify live clusters, or touch port **8080**.
+
+Local source changes and nondestructive tests are allowed without additional approval. Preflight Init local UI is port **8099** when used.
+
+## MANDATORY — ADO Development and Deployment Separation
+
+Cursor is a **SOURCE CODE DEVELOPMENT AGENT ONLY**.
+
+### AUTHORIZED
+
+- Edit files under the host `ado-preflight-redesign` source directory.
+- Create or modify local source, tests, and documentation.
+- Run nondestructive local tests, linting, and static validation.
+- Inspect Git status, diffs, and history (read-only).
+
+### STRICTLY PROHIBITED
+
+- Editing files inside running Podman containers or Kubernetes pods.
+- Using `podman exec`, `podman cp`, `oc exec`, `oc cp`, or equivalent commands to change runtime files.
+- Building or rebuilding deployment container images.
+- Rebuilding Ansible collection tarballs.
+- Running `restart_pod.sh`.
+- Starting, stopping, restarting, or replacing containers or pods.
+- Modifying live OpenShift, AAP, registries, or other infrastructure.
+- Executing Bootstrap.
+- Running `git add`, `commit`, `push`, `reset`, `restore`, `clean`, `checkout`, `switch`, `merge`, or `rebase`.
+- Force-pushing or rewriting Git history.
+- Modifying anything associated with port **8080**.
+
+### WORKFLOW
+
+1. Inspect existing host source.
+2. Make changes to host source only.
+3. Run local nondestructive tests.
+4. Report modified files, tests, and Git diff summary.
+5. **STOP.**
+
+The user will independently:
+
+- Review changes.
+- Build the required artifacts.
+- Restart the Podman container on port **8099**.
+- Validate the running application.
+- Stage, commit, and push Git changes.
+
+Never claim a source change is deployed until the user confirms rebuilding and restarting the runtime.
+Do not attempt runtime hot patches or shortcuts, even when they appear faster.
+
+These restrictions apply to every future Cursor task unless the user explicitly authorizes an exception.
+
+At the start of every task, re-read this section. In the final report, explicitly confirm: no runtime changes, no builds, no restarts, and no Git mutations.
+
 ## Git integration boundary
 
 Git supports **publishing and verifying ADO-generated automation**. Preflight must not become a general-purpose Git client.
@@ -75,7 +173,7 @@ Do not implement merges, rebases, repo administration, or generic browse/edit. P
 | Keep async bootstrap: `POST /api/bootstrap` → **202**, poll logs/result | `git checkout` the completion path; drop async/recap |
 | Form values override imported JSON for runtime (verbosity, etc.) | Treat browser `Unexpected token '<'` as ansible failure (often route timeout) |
 | Schema changes: update `server.js` + `src/App.jsx` **and** `ado` env gen | Change payload shape in UI only |
-| After UI-only fixes: `npm run build` + `./restart_pod.sh` | Assume live git checkout of `ado` is what the container runs |
+| After UI-only fixes: report results; **user** builds and restarts 8099 | Assume the running container matches host source; agent must not rebuild/restart |
 
 Preflight runs the collection from `collections/infra-automation_development_office-*.tar.gz` inside the container.
 

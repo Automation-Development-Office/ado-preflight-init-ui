@@ -14,16 +14,24 @@ export const UI_HELP_ENTRIES = [
     label: 'Download JSON',
     locations: ['masthead', 'bootstrap-execution-actions'],
     doc: 'docs/preflight-user-guide/toolbar-and-json.md',
-    summary: 'Masthead menu: redacted (default), full plaintext (-secrets.json), or Ansible Vault encrypted (.vault.json).',
+    summary: 'Masthead menu (order): With Secrets (primary full backup, confirms first), Without Secrets (redacted), or Ansible Vault encrypted (.vault.json).',
     ask: 'What does Download JSON do?'
   },
   {
     id: 'toolbar.download_scrubbed_json',
-    label: 'Download JSON (redacted)',
+    label: 'Download JSON — Without Secrets',
     locations: ['masthead', 'bootstrap-execution-actions'],
     doc: 'docs/preflight-user-guide/toolbar-and-json.md',
-    summary: 'Scrubbed export for sharing. Use Download JSON for plaintext credentials, or Download Encrypted JSON for a Vault backup.',
-    ask: 'What is Download Scrubbed JSON?'
+    summary: 'Safe share export with [redacted] credentials. Cannot restore Git PAT into a fresh session alone — use With Secrets for a full backup.',
+    ask: 'What is Download JSON Without Secrets?'
+  },
+  {
+    id: 'toolbar.download_secrets_json',
+    label: 'Download JSON — With Secrets',
+    locations: ['masthead', 'bootstrap-execution-actions'],
+    doc: 'docs/preflight-user-guide/toolbar-and-json.md',
+    summary: 'Primary full backup including Git PAT and other credentials after confirmation. Filename ends with -secrets.json. Store securely.',
+    ask: 'What is Download JSON With Secrets?'
   },
   {
     id: 'toolbar.download_encrypted_json',

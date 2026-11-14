@@ -383,7 +383,12 @@ test('App wires component-aware tabs, General sections, conditional licensing, A
   // Admin/Vault password export uses live Install draft; secrets export is explicit.
   assert.match(appSrc, /resolveLiveFormSource/);
   assert.match(appSrc, /stripSecretsForBrowserPersistence/);
-  assert.match(appSrc, /Download JSON \(with secrets\)/);
+  assert.match(appSrc, /Download JSON — With Secrets/);
+  assert.match(appSrc, /Download JSON — Without Secrets/);
+  // With Secrets must appear before Without Secrets in the masthead menu source order.
+  const withIdx = appSrc.indexOf('Download JSON — With Secrets');
+  const withoutIdx = appSrc.indexOf('Download JSON — Without Secrets');
+  assert.ok(withIdx > 0 && withoutIdx > withIdx);
   assert.match(appSrc, /ado-secret-input-toggle/);
   assert.match(appSrc, /renderSecretTextInput\(\s*'aap\.vault_password'/);
 });
