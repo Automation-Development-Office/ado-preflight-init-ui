@@ -1,0 +1,35 @@
+{
+  "name": "ado-preflight-ui",
+  "version": "1.2.0",
+  "private": true,
+  "scripts": {
+    "build": "vite build",
+    "start": "node server.js",
+    "test": "npm run test:unit && npm run test:e2e",
+    "test:unit": "node --test tests/*.test.mjs",
+    "test:e2e": "npm run build && playwright test",
+    "test:e2e:ui": "playwright test --ui",
+    "changeset": "changeset",
+    "version-packages": "changeset version"
+  },
+  "dependencies": {
+    "@vitejs/plugin-react": "latest",
+    "@xterm/addon-fit": "latest",
+    "@xterm/addon-web-links": "latest",
+    "@xterm/xterm": "latest",
+    "vite": "latest",
+    "react": "latest",
+    "react-dom": "latest",
+    "@patternfly/react-core": "latest",
+    "@patternfly/react-icons": "latest",
+    "express": "latest",
+    "ws": "latest"
+  },
+  "optionalDependencies": {
+    "node-pty": "latest"
+  },
+  "devDependencies": {
+    "@changesets/cli": "^2.29.5",
+    "@playwright/test": "^1.55.0"
+  }
+}
