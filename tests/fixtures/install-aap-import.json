@@ -1,0 +1,60 @@
+{
+  "scm_tool": "gitlab",
+  "environment": "prod",
+  "deployment_mode": "disconnected",
+  "domain": "prod.rhlab",
+  "additional_environments": ["prod"],
+  "components": ["aap"],
+  "selected_component_apps": ["aap"],
+  "component_apps": {
+    "openshift": [],
+    "rhel": [],
+    "patching": [],
+    "provision": []
+  },
+  "pre_installs": {
+    "install_aap": true,
+    "openshift_agent_enabled": false,
+    "aap": {
+      "license_mode": "none",
+      "install_target": "openshift"
+    }
+  },
+  "aap": {
+    "enabled": true,
+    "hostname": "https://aap-aap.apps.ocp.prod.rhlab",
+    "version": "26",
+    "organization": "ADO",
+    "inventory": "ADO-inventory",
+    "project": "ADO-project",
+    "git_url": "https://gitlab.example/bootstrap-sample.git",
+    "git_branch": "main",
+    "vault_credential_name": "ADO-vault",
+    "vault_password": "test-vault-password",
+    "admin_password": "",
+    "oauth_token": ""
+  },
+  "openshift": {
+    "api_host": "https://api.ocp.prod.rhlab:6443",
+    "token": "sha256~TEST_OPENSHIFT_TOKEN_VALUE_NOT_REAL",
+    "skip_tls_verify": true
+  },
+  "component_config": {
+    "aap": {
+      "hostname": "aap-chad.apps.ocp.prod.rhlab",
+      "storage": "",
+      "replicas": 1,
+      "namespace": "aap-chad",
+      "license_mode": "none",
+      "install_during_bootstrap": true,
+      "deployment_version": "2.6",
+      "operator_scope": "all_namespaces"
+    }
+  },
+  "git": {
+    "auto_push": false
+  },
+  "ansible": {
+    "verbosity": 0
+  }
+}

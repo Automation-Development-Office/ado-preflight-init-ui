@@ -1,0 +1,36 @@
+
+# Generated files
+node_modules/
+dist/
+build/
+coverage/
+*.log
+*.tar
+*.tar.gz
+*.tgz
+
+# Credentials
+.env
+.env.*
+!.env.example
+.vault_pass
+*.kubeconfig
+kubeconfig
+*.pem
+*.key
+*.p12
+*.pfx
+domain_credentials.yml
+
+# Python
+__pycache__/
+.pytest_cache/
+
+# Local development artifacts
+.cursor/
+test-results/
+playwright-report/
+*.bak
+
+# Local configuration snapshots
+minio-oidc-before-fix.json

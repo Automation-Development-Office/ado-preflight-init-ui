@@ -1,0 +1,48 @@
+{
+  "environment": "simsoak",
+  "domain": "apps.example.test",
+  "deployment_mode": "disconnected",
+  "components": ["aap", "openshift", "grafana"],
+  "component_apps": {
+    "openshift": ["acm", "acs", "gitops", "grafana", "cert_manager"]
+  },
+  "component_options": {
+    "openshift": []
+  },
+  "component_config": {
+    "grafana": {
+      "hostname": "grafana.apps.example.test",
+      "admin_user": "admin",
+      "admin_password": "sim-grafana-pass"
+    },
+    "acm": {},
+    "acs": {},
+    "gitops": {},
+    "cert_manager": {}
+  },
+  "aap": {
+    "enabled": true,
+    "hostname": "https://aap.example.test",
+    "organization": "SIM",
+    "project": "SIM-project",
+    "oauth_token": "sim-oauth-token-not-real",
+    "admin_username": "admin",
+    "admin_password": "sim-aap-pass",
+    "vault_password": "sim-vault-pass",
+    "git_url": "https://git.example.test/bootstrap-sim.git",
+    "git_branch": "summit-connect",
+    "hub_publish_ado_collection": false,
+    "hub_push_ee": false
+  },
+  "git": {
+    "url": "https://git.example.test/bootstrap-sim.git",
+    "branch": "summit-connect",
+    "token": "glpat-SIMULATIONONLY000000",
+    "auto_push": true
+  },
+  "openshift": {
+    "api_host": "https://api.example.test:6443",
+    "token": "sha256~sim-openshift-token-not-real",
+    "apps_domain": "apps.example.test"
+  }
+}

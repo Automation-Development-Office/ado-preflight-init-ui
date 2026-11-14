@@ -1,0 +1,557 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>ADO Preflight Init — Onboarding mockups</title>
+  <style>
+    :root {
+      --bg: #f0f0f0;
+      --panel: #ffffff;
+      --sidebar: #151515;
+      --text: #151515;
+      --muted: #6a6e73;
+      --border: #d2d2d2;
+      --accent: #0066cc;
+      --red: #ee0000;
+      --chip: #f5f5f5;
+      --ok: #3e8635;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: "Red Hat Text", "Helvetica Neue", Arial, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      min-height: 100vh;
+      display: grid;
+      grid-template-columns: 260px 1fr;
+    }
+    .sidebar {
+      background: var(--sidebar);
+      color: #f0f0f0;
+      padding: 20px 14px;
+      border-right: 3px solid var(--red);
+    }
+    .sidebar .brand {
+      font-size: 12px;
+      letter-spacing: 0.08em;
+      text-transform: uppercase;
+      color: #b8bbbe;
+      margin-bottom: 6px;
+    }
+    .sidebar .tag {
+      font-size: 13px;
+      color: #d2d2d2;
+      margin-bottom: 22px;
+    }
+    .nav-label {
+      font-size: 11px;
+      letter-spacing: 0.1em;
+      text-transform: uppercase;
+      color: #8a8d90;
+      margin: 18px 8px 8px;
+    }
+    .nav button {
+      width: 100%;
+      text-align: left;
+      border: 0;
+      background: transparent;
+      color: #f0f0f0;
+      padding: 10px 12px;
+      border-radius: 6px;
+      cursor: pointer;
+      font-size: 14px;
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+    .nav button:hover { background: #292929; }
+    .nav button.is-current {
+      background: #3c3f42;
+      box-shadow: inset 3px 0 0 var(--red);
+      font-weight: 600;
+    }
+    .main {
+      padding: 28px 32px 48px;
+      max-width: 920px;
+    }
+    .note {
+      font-size: 13px;
+      color: var(--muted);
+      margin: 0 0 16px;
+      padding: 10px 12px;
+      background: #fff8e6;
+      border: 1px solid #f0d78c;
+      border-radius: 6px;
+    }
+    .card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 22px 24px 28px;
+      display: none;
+    }
+    .card.is-active { display: block; }
+    .card-head {
+      display: flex;
+      justify-content: space-between;
+      gap: 12px;
+      align-items: flex-start;
+      margin-bottom: 8px;
+    }
+    h1 { font-size: 24px; margin: 0 0 4px; }
+    .sub { color: var(--muted); font-size: 14px; margin: 0 0 18px; }
+    .pill {
+      font-size: 12px;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 4px 10px;
+      white-space: nowrap;
+    }
+    .toolbar {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-bottom: 18px;
+    }
+    .btn {
+      border: 1px solid var(--border);
+      background: #fff;
+      color: var(--text);
+      border-radius: 6px;
+      padding: 8px 12px;
+      font-size: 14px;
+      cursor: pointer;
+    }
+    .btn:hover { border-color: #8a8d90; }
+    .btn-primary {
+      background: var(--accent);
+      border-color: var(--accent);
+      color: #fff;
+      font-weight: 600;
+    }
+    .btn-primary:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+    .section {
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 14px 16px;
+      margin-bottom: 14px;
+      background: #fafafa;
+    }
+    .section h2 {
+      font-size: 15px;
+      margin: 0 0 12px;
+    }
+    .grid {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 12px;
+    }
+    @media (max-width: 720px) {
+      body { grid-template-columns: 1fr; }
+      .grid { grid-template-columns: 1fr; }
+    }
+    label.field {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      font-size: 13px;
+      font-weight: 600;
+    }
+    label.field span.hint {
+      font-weight: 400;
+      color: var(--muted);
+      font-size: 12px;
+    }
+    input[type="text"], select, textarea {
+      font: inherit;
+      padding: 8px 10px;
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      background: #fff;
+    }
+    .radios, .checks {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 10px 16px;
+      font-weight: 400;
+      font-size: 14px;
+    }
+    .radios label, .checks label {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-weight: 400;
+    }
+    details.more {
+      border: 1px dashed var(--border);
+      border-radius: 8px;
+      padding: 10px 14px;
+      margin-bottom: 14px;
+      background: #fff;
+    }
+    details.more summary {
+      cursor: pointer;
+      font-weight: 600;
+      font-size: 14px;
+      color: var(--accent);
+    }
+    details.more[open] summary { margin-bottom: 12px; }
+    .footer-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 8px;
+      flex-wrap: wrap;
+    }
+    .status {
+      font-size: 12px;
+      color: var(--ok);
+      margin-top: 8px;
+      min-height: 1.2em;
+    }
+    .badge-mock {
+      font-size: 11px;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      border: 1px solid var(--border);
+      border-radius: 4px;
+      padding: 2px 6px;
+      margin-left: 8px;
+      vertical-align: middle;
+    }
+  </style>
+</head>
+<body>
+  <aside class="sidebar" aria-label="Preflight Init sidebar">
+    <div class="brand">Get started</div>
+    <div class="tag">Build Your Automation</div>
+    <div class="nav-label">Onboarding</div>
+    <nav class="nav" aria-label="Onboarding">
+      <button type="button" class="is-current" data-open="aap">Onboard to AAP</button>
+      <button type="button" data-open="openshift">Onboard to OpenShift</button>
+      <button type="button" data-open="satellite">Onboard to Satellite</button>
+    </nav>
+    <p style="margin:24px 8px 0;font-size:12px;color:#8a8d90;line-height:1.4">
+      Mockup only. One sidebar click → one platform card. No cross-platform tabs.
+    </p>
+  </aside>
+
+  <main class="main">
+    <p class="note">
+      Interactive design mockup for <code>ado-preflight-redesign</code>. Not wired to APIs.
+      Progressive disclosure keeps each form one page. Generate / Preview stay disabled until real ADO roles are verified.
+    </p>
+
+    <!-- AAP -->
+    <section class="card is-active" id="card-aap" aria-labelledby="title-aap">
+      <div class="card-head">
+        <div>
+          <h1 id="title-aap">Onboard to AAP <span class="badge-mock">Mockup</span></h1>
+          <p class="sub">Create or map identities, assign access, and prepare reusable automation.</p>
+        </div>
+        <span class="pill">AAP only</span>
+      </div>
+
+      <div class="toolbar">
+        <button type="button" class="btn" data-toast="Would call AAP discover (orgs / teams) when implemented.">Test Connection</button>
+        <button type="button" class="btn" data-toast="Would list existing AAP orgs and teams for selection.">Discover Existing</button>
+      </div>
+
+      <div class="section">
+        <h2>Identity &amp; access</h2>
+        <div class="grid">
+          <label class="field">Identity source
+            <select>
+              <option>Keycloak / RHBK</option>
+              <option>Local account</option>
+              <option>Existing platform identity</option>
+            </select>
+          </label>
+          <label class="field">Onboard as
+            <div class="radios">
+              <label><input type="radio" name="aap-kind" checked /> Group</label>
+              <label><input type="radio" name="aap-kind" /> User</label>
+            </div>
+          </label>
+          <label class="field">Group / user name
+            <input type="text" placeholder="platform-admins" />
+          </label>
+          <label class="field">Access level
+            <select>
+              <option>Organization administrator</option>
+              <option>Execute</option>
+              <option>Read</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2>AAP resources</h2>
+        <div class="checks" style="margin-bottom:12px">
+          <label><input type="checkbox" id="aap-existing-org" /> Use existing organization</label>
+        </div>
+        <div class="grid">
+          <label class="field">Organization
+            <input type="text" placeholder="ADO" />
+            <span class="hint">Discover Existing can fill this from AAP when available.</span>
+          </label>
+          <label class="field">Team name
+            <input type="text" placeholder="platform-admins" />
+          </label>
+        </div>
+      </div>
+
+      <details class="more">
+        <summary>Additional setup (optional)</summary>
+        <div class="grid">
+          <label class="field">Project
+            <input type="text" placeholder="ADO-project" />
+          </label>
+          <label class="field">Inventory
+            <input type="text" placeholder="ADO-inventory" />
+          </label>
+          <label class="field">Credential
+            <input type="text" placeholder="(optional)" />
+          </label>
+          <label class="field">Execution environment
+            <input type="text" placeholder="(optional)" />
+          </label>
+        </div>
+        <p class="hint" style="margin:10px 0 0;color:var(--muted);font-size:12px">
+          Project, inventory, credentials, EE, and job templates stay here — not in the primary path.
+        </p>
+      </details>
+
+      <div class="section">
+        <h2>Review &amp; automation</h2>
+        <p class="sub" style="margin-bottom:12px">Inspect proposed changes before creating resources.</p>
+        <div class="footer-actions">
+          <button type="button" class="btn" data-toast="Preview would summarize org/team/RBAC changes (no apply).">Preview Changes</button>
+          <button type="button" class="btn btn-primary" disabled title="Enabled after ADO role/API capability is verified">Generate Automation</button>
+        </div>
+        <div class="status" id="status-aap"></div>
+      </div>
+    </section>
+
+    <!-- OpenShift -->
+    <section class="card" id="card-openshift" aria-labelledby="title-ocp">
+      <div class="card-head">
+        <div>
+          <h1 id="title-ocp">Onboard to OpenShift <span class="badge-mock">Mockup</span></h1>
+          <p class="sub">Map identities to namespaces and RoleBindings. Generate tenant automation when supported.</p>
+        </div>
+        <span class="pill">OpenShift only</span>
+      </div>
+
+      <div class="toolbar">
+        <button type="button" class="btn" data-toast="Would use OpenShift API host/token from Step 3.">Test Connection</button>
+        <button type="button" class="btn" data-toast="Would discover namespaces and existing RoleBindings.">Discover Existing</button>
+      </div>
+
+      <div class="section">
+        <h2>Identity &amp; access</h2>
+        <div class="grid">
+          <label class="field">Identity source
+            <select>
+              <option>Keycloak / RHBK group</option>
+              <option>OpenShift group</option>
+              <option>User</option>
+            </select>
+            <span class="hint">Keycloak groups map to OpenShift RBAC — do not recreate locally unless needed.</span>
+          </label>
+          <label class="field">Subject
+            <input type="text" placeholder="platform-admins" />
+          </label>
+          <label class="field">Role
+            <select>
+              <option>admin</option>
+              <option>edit</option>
+              <option>view</option>
+              <option>Custom RoleBinding…</option>
+            </select>
+          </label>
+          <label class="field">Binding scope
+            <div class="radios">
+              <label><input type="radio" name="ocp-scope" checked /> Namespace</label>
+              <label><input type="radio" name="ocp-scope" /> Cluster</label>
+            </div>
+          </label>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2>Namespace</h2>
+        <div class="checks" style="margin-bottom:12px">
+          <label><input type="checkbox" /> Use existing namespace</label>
+        </div>
+        <div class="grid">
+          <label class="field">Namespace
+            <input type="text" placeholder="team-platform" />
+          </label>
+          <label class="field">Display name
+            <input type="text" placeholder="Team Platform" />
+          </label>
+        </div>
+      </div>
+
+      <details class="more">
+        <summary>Additional setup (optional)</summary>
+        <div class="grid">
+          <label class="field">ResourceQuota
+            <input type="text" placeholder="(optional)" />
+          </label>
+          <label class="field">LimitRange
+            <input type="text" placeholder="(optional)" />
+          </label>
+          <label class="field">Service account
+            <input type="text" placeholder="(optional)" />
+          </label>
+          <label class="field">NetworkPolicy
+            <input type="text" placeholder="(optional)" />
+          </label>
+        </div>
+      </details>
+
+      <div class="section">
+        <h2>Review &amp; automation</h2>
+        <p class="sub" style="margin-bottom:12px">Preview RoleBindings and namespace changes before generating playbooks.</p>
+        <div class="footer-actions">
+          <button type="button" class="btn" data-toast="Preview would list namespace + RoleBinding intent.">Preview Changes</button>
+          <button type="button" class="btn btn-primary" disabled title="Enabled after ADO role/API capability is verified">Generate Automation</button>
+        </div>
+        <div class="status" id="status-openshift"></div>
+      </div>
+    </section>
+
+    <!-- Satellite -->
+    <section class="card" id="card-satellite" aria-labelledby="title-sat">
+      <div class="card-head">
+        <div>
+          <h1 id="title-sat">Onboard to Satellite <span class="badge-mock">Mockup</span></h1>
+          <p class="sub">Onboard users or groups into organizations and locations with the right permissions.</p>
+        </div>
+        <span class="pill">Satellite only</span>
+      </div>
+
+      <div class="toolbar">
+        <button type="button" class="btn" data-toast="Would use Satellite connection from platform config.">Test Connection</button>
+        <button type="button" class="btn" data-toast="Would discover orgs, locations, and roles.">Discover Existing</button>
+      </div>
+
+      <div class="section">
+        <h2>Identity &amp; access</h2>
+        <div class="grid">
+          <label class="field">Identity source
+            <select>
+              <option>Keycloak / RHBK</option>
+              <option>Local Satellite user</option>
+              <option>External auth</option>
+            </select>
+          </label>
+          <label class="field">Onboard as
+            <div class="radios">
+              <label><input type="radio" name="sat-kind" checked /> Group / usergroup</label>
+              <label><input type="radio" name="sat-kind" /> User</label>
+            </div>
+          </label>
+          <label class="field">Name
+            <input type="text" placeholder="rhel-admins" />
+          </label>
+          <label class="field">Permission / role
+            <select>
+              <option>Organization admin</option>
+              <option>Viewer</option>
+              <option>Manager</option>
+            </select>
+          </label>
+        </div>
+      </div>
+
+      <div class="section">
+        <h2>Organization &amp; location</h2>
+        <div class="checks" style="margin-bottom:12px">
+          <label><input type="checkbox" /> Use existing organization</label>
+          <label><input type="checkbox" /> Use existing location</label>
+        </div>
+        <div class="grid">
+          <label class="field">Organization
+            <input type="text" placeholder="Default Organization" />
+          </label>
+          <label class="field">Location
+            <input type="text" placeholder="Default Location" />
+          </label>
+        </div>
+      </div>
+
+      <details class="more">
+        <summary>Additional setup (optional)</summary>
+        <div class="grid">
+          <label class="field">Host group
+            <input type="text" placeholder="(optional)" />
+          </label>
+          <label class="field">Activation key
+            <input type="text" placeholder="(optional)" />
+          </label>
+          <label class="field">Content view
+            <input type="text" placeholder="(optional)" />
+          </label>
+          <label class="field">Lifecycle environment
+            <input type="text" placeholder="(optional)" />
+          </label>
+        </div>
+      </details>
+
+      <div class="section">
+        <h2>Review &amp; automation</h2>
+        <p class="sub" style="margin-bottom:12px">Preview Satellite tenant changes before generating automation.</p>
+        <div class="footer-actions">
+          <button type="button" class="btn" data-toast="Preview would summarize org/location/permission intent.">Preview Changes</button>
+          <button type="button" class="btn btn-primary" disabled title="Enabled after ADO role/API capability is verified">Generate Automation</button>
+        </div>
+        <div class="status" id="status-satellite"></div>
+      </div>
+    </section>
+  </main>
+
+  <script>
+    const cards = {
+      aap: document.getElementById('card-aap'),
+      openshift: document.getElementById('card-openshift'),
+      satellite: document.getElementById('card-satellite')
+    };
+    const navButtons = [...document.querySelectorAll('.nav [data-open]')];
+
+    function openCard(id) {
+      Object.entries(cards).forEach(([key, el]) => {
+        el.classList.toggle('is-active', key === id);
+      });
+      navButtons.forEach(btn => {
+        btn.classList.toggle('is-current', btn.dataset.open === id);
+      });
+    }
+
+    navButtons.forEach(btn => {
+      btn.addEventListener('click', () => openCard(btn.dataset.open));
+    });
+
+    document.querySelectorAll('[data-toast]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const card = btn.closest('.card');
+        const status = card?.querySelector('.status');
+        if (status) {
+          status.textContent = btn.dataset.toast;
+          window.setTimeout(() => { if (status.textContent === btn.dataset.toast) status.textContent = ''; }, 4000);
+        }
+      });
+    });
+  </script>
+</body>
+</html>

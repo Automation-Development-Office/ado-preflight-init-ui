@@ -1,0 +1,49 @@
+{
+  "environment": "dev",
+  "domain": "dev.rhlab",
+  "components": ["openshift"],
+  "component_apps": {
+    "openshift": ["grafana"],
+    "rhel": [],
+    "patching": [],
+    "aws": [],
+    "provision": [],
+    "satellite": []
+  },
+  "selected_component_apps": ["grafana"],
+  "component_options": {
+    "grafana": ["install", "oidc"]
+  },
+  "component_config": {
+    "grafana": {
+      "hostname": "grafana.apps.ocp.prod.rhlab",
+      "admin_user": "admin"
+    }
+  },
+  "pre_installs": {
+    "install_aap": false,
+    "openshift_agent_enabled": false
+  },
+  "aap": {
+    "enabled": true,
+    "hostname": "https://aap-chad-aap-chad.apps.ocp.prod.rhlab/",
+    "organization": "DEV",
+    "inventory": "DEV-inventory",
+    "project": "DEV-project",
+    "oauth_token": "token-test",
+    "vault_password": "vault-test",
+    "hub_update_collection_only": false,
+    "standalone_run": false
+  },
+  "openshift": {
+    "api_host": "https://api.ocp.prod.rhlab:6443",
+    "token": "ocp-token",
+    "apps_domain": "apps.ocp.prod.rhlab"
+  },
+  "git": {
+    "auto_push": false,
+    "vars_only": false,
+    "url": "https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git",
+    "branch": "main"
+  }
+}

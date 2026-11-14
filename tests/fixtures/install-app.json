@@ -1,0 +1,208 @@
+{
+  "scm_tool": "gitlab",
+  "environment": "prod",
+  "additional_environments": [
+    "prod"
+  ],
+  "domain": "prod.rhlab",
+  "ansible": {
+    "verbosity": 0,
+    "extra_args": ""
+  },
+  "git": {
+    "auto_push": true,
+    "skip_tls_verify": true,
+    "overwrite_generated": false,
+    "token": ""
+  },
+  "components": [
+    "aap"
+  ],
+  "component_apps": {
+    "openshift": [],
+    "rhel": [],
+    "patching": [],
+    "provision": []
+  },
+  "component_config": {
+    "aap": {
+      "hostname": "aap-chad.apps.ocp.prod.rhlab",
+      "storage": "",
+      "replicas": 1,
+      "namespace": "aap-chad",
+      "license_mode": "none",
+      "subscription_manifest_file": "",
+      "subscription_manifest_content_base64": "",
+      "rhn_username": "",
+      "rhn_password": "",
+      "minimal_footprint": false,
+      "install_during_bootstrap": true,
+      "deployment_version": "2.6",
+      "subscription_manifest_encoding": "base64"
+    }
+  },
+  "component_options": {},
+  "collections": {
+    "infra_ado": true,
+    "ansible_controller": true,
+    "infra_aap_configuration": true,
+    "infra_controller_configuration": true,
+    "redhat_openshift": true,
+    "kubernetes_core": true,
+    "community_general": true,
+    "containers_podman": true
+  },
+  "tools": {
+    "ansible_core": true,
+    "ansible_navigator": true,
+    "git": true,
+    "podman": true,
+    "python": true,
+    "oc": true
+  },
+  "aap": {
+    "enabled": true,
+    "hostname": "https://aap-aap.apps.ocp.prod.rhlab",
+    "version": "26",
+    "organization": "ADO",
+    "inventory": "ADO-inventory",
+    "project": "ADO-project",
+    "git_url": "https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git",
+    "git_branch": "main",
+    "execution_environment": "ee-supported-rhel9",
+    "vault_credential_name": "REDACTED_FOR_TEST",
+    "skip_tls_verify": false,
+    "hub_publish_ado_collection": false,
+    "hub_mark_ado_validated": false,
+    "hub_force_ado_collection_update": false,
+    "hub_update_collection_only": false,
+    "hub_push_ee": false,
+    "hub_ee_source_image": "ghcr.io/automation-development-office/ado-ee:latest",
+    "hub_ee_name": "ado-ee",
+    "hub_ee_tag": "latest",
+    "hub_ee_registry": "",
+    "hub_ee_pull": false,
+    "hub_ee_create_execution_environment": true,
+    "hub_ee_execution_environment_name": "",
+    "hub_ee_description": "",
+    "galaxy_setup_enabled": false,
+    "galaxy_hub_token": "",
+    "galaxy_user_account": {
+      "enabled": false,
+      "username": "",
+      "password": "",
+      "email": "",
+      "is_superuser": false
+    },
+    "galaxy_credentials": [
+      {
+        "id": "validated",
+        "name": "ADO-validated",
+        "credential_type": "Ansible Galaxy/Automation Hub API Token",
+        "url": "https://aap-aap.apps.ocp.prod.rhlab/api/galaxy/content/validated/",
+        "auth_url": "",
+        "token": "",
+        "enabled": true,
+        "attach_to_org": true
+      },
+      {
+        "id": "published",
+        "name": "ADO-published",
+        "credential_type": "Ansible Galaxy/Automation Hub API Token",
+        "url": "https://aap-aap.apps.ocp.prod.rhlab/api/galaxy/content/published/",
+        "auth_url": "",
+        "token": "",
+        "enabled": true,
+        "attach_to_org": true
+      },
+      {
+        "id": "community",
+        "name": "ADO-community",
+        "credential_type": "Ansible Galaxy/Automation Hub API Token",
+        "url": "https://aap-aap.apps.ocp.prod.rhlab/api/galaxy/content/community/",
+        "auth_url": "",
+        "token": "",
+        "enabled": true,
+        "attach_to_org": true
+      },
+      {
+        "id": "certified",
+        "name": "ADO-certified",
+        "credential_type": "Ansible Galaxy/Automation Hub API Token",
+        "url": "https://aap-aap.apps.ocp.prod.rhlab/api/galaxy/content/rh-certified/",
+        "auth_url": "",
+        "token": "",
+        "enabled": true,
+        "attach_to_org": true
+      },
+      {
+        "id": "galaxy",
+        "name": "Ansible Galaxy",
+        "credential_type": "Ansible Galaxy/Automation Hub API Token",
+        "url": "https://galaxy.ansible.com/",
+        "auth_url": "",
+        "token": "",
+        "enabled": true,
+        "attach_to_org": true
+      }
+    ],
+    "container_registry_credential": {
+      "enabled": true,
+      "name": "ADO-EE",
+      "credential_type": "Container Registry",
+      "host": "https://aap-aap.apps.ocp.prod.rhlab",
+      "username": "",
+      "password": "",
+      "verify_ssl": true
+    },
+    "additional_credentials": [],
+    "machine_credential": {
+      "name": "ADO-machine",
+      "username": "cloud-user",
+      "ssh_key_data": "",
+      "ssh_key_unlock": "",
+      "become_method": "sudo",
+      "become_username": "root"
+    },
+    "oauth_token": "",
+    "admin_username": "admin",
+    "admin_password": "",
+    "vault_password": "REDACTED_FOR_TEST"
+  },
+  "openshift": {
+    "api_host": "https://api.ocp.prod.rhlab:6443",
+    "token": "REDACTED_FOR_TEST",
+    "skip_tls_verify": true,
+    "kubeconfig_content": ""
+  },
+  "pre_installs": {
+    "install_aap": true,
+    "openshift_agent_enabled": false,
+    "aap": {
+      "license_mode": "none",
+      "subscription_manifest_file": "",
+      "subscription_manifest_content_base64": "",
+      "subscription_manifest_encoding": "base64",
+      "rhn_username": "",
+      "rhn_password": ""
+    },
+    "openshift_agent": {
+      "api_host": "https://api.ocp.prod.rhlab:6443",
+      "pull_secret": "",
+      "ssh_public_key": ""
+    }
+  },
+  "jira": {
+    "enabled": false,
+    "url": "https://example.atlassian.net/",
+    "project_key": "TEST",
+    "custom_ac_field": "customfield_10091",
+    "templates_dir": "templates",
+    "create_subtasks": true,
+    "username": "",
+    "token": ""
+  },
+  "selected_component_apps": [
+    "aap"
+  ]
+}

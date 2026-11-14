@@ -1,0 +1,3828 @@
+/* Layout-only shell. PatternFly owns controls, tokens, and theme. */
+
+.ado-init-app.is-dark {
+  --pf-v6-c-page__main-container--BorderBlockStartWidth: 0px;
+  --pf-v6-c-page__main-container--BorderBlockEndWidth: 0px;
+  --pf-v6-c-page__main-container--BorderInlineStartWidth: 0px;
+  --pf-v6-c-page__main-container--BorderInlineEndWidth: 0px;
+  --pf-v6-c-page__main-container--BorderRadius: 0;
+  --pf-v6-c-page__main-container--MarginInlineStart: 0;
+  --pf-v6-c-page__main-container--MarginInlineEnd: 0;
+  --pf-v6-c-page__main-container--MarginBlockStart: 0;
+  --pf-v6-c-page__main-container--MaxHeight: 100%;
+  --pf-v6-c-page__main-container--AlignSelf: stretch;
+  --pf-v6-c-page__main-container--BoxShadow: none;
+  --pf-v6-c-page__main-container--BackgroundColor: #1b1d21;
+  --pf-v6-c-page__sidebar--BorderInlineEndWidth: 0;
+  --pf-v6-c-page__sidebar--BorderInlineEndColor: transparent;
+  background-color: #1b1d21 !important;
+}
+
+.ado-init-app.is-dark .pf-v6-c-page__main-container {
+  border-width: 0 !important;
+  border-radius: 0 !important;
+  margin: 0 !important;
+  max-height: none !important;
+  box-shadow: none !important;
+  background-color: #1b1d21 !important;
+}
+.ado-init-app.is-dark .pf-v6-c-page__main,
+.ado-init-app.is-dark .pf-v6-c-page__main-section,
+.ado-init-app.is-dark .pf-v6-c-page__main-body,
+.ado-init-app.is-dark .ado-init-column,
+.ado-init-app.is-dark .ado-init-scroll {
+  background-color: #1b1d21 !important;
+  color: #f0f0f0;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* Masthead actions: keep Reset / Theme / Help reachable on narrow widths */
+#ado-masthead {
+  flex-wrap: wrap;
+  row-gap: 6px;
+}
+
+#ado-masthead .ado-masthead-actions {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  max-width: 100%;
+  row-gap: 6px;
+}
+
+@media (max-width: 900px) {
+  #ado-masthead .ado-masthead-actions {
+    padding-right: 8px !important;
+    gap: 8px !important;
+  }
+}
+
+/* Compact masthead icon buttons (Reset Form, Theme, Help) — neutral gray, not danger red */
+#ado-masthead .ado-masthead-icon-btn.pf-v6-c-button,
+#ado-masthead .ado-masthead-icon-btn {
+  color: #c7c7c7;
+  font-size: 18px;
+  padding: 6px;
+  min-width: 32px;
+  line-height: 1;
+}
+
+#ado-masthead .ado-masthead-icon-btn:hover,
+#ado-masthead .ado-masthead-icon-btn:focus {
+  color: #f0f0f0;
+}
+
+#ado-masthead .ado-masthead-icon-btn:disabled,
+#ado-masthead .ado-masthead-icon-btn.pf-m-disabled {
+  color: #6a6e73;
+  opacity: 0.7;
+}
+
+#ado-masthead .ado-masthead-icon-btn svg {
+  width: 1em;
+  height: 1em;
+  vertical-align: -0.125em;
+}
+
+.ado-masthead-action.pf-v6-c-button,
+.ado-masthead-action.pf-v6-c-menu-toggle,
+#ado-masthead .ado-masthead-action {
+  color: #ffffff !important;
+  background: transparent;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+  font-weight: 600;
+  font-size: 14px;
+  letter-spacing: 0.01em;
+}
+
+.ado-masthead-action.pf-v6-c-menu-toggle:hover,
+.ado-masthead-action.pf-v6-c-button:hover,
+#ado-masthead .ado-masthead-action:hover {
+  color: #ffffff !important;
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.75);
+}
+
+.ado-masthead-action.pf-v6-c-menu-toggle:focus,
+.ado-masthead-action.pf-v6-c-button:focus,
+#ado-masthead .ado-masthead-action:focus {
+  color: #ffffff !important;
+}
+
+/* Masthead Import/Download menus — white labels, no PatternFly link blue */
+.ado-masthead-dropdown .pf-v6-c-menu,
+.pf-v6-c-menu.ado-masthead-dropdown,
+body > .pf-v6-c-menu:has(.ado-masthead-dropdown-list) {
+  background: #212427;
+  border: 1px solid #4f5255;
+  color: #f0f0f0;
+}
+
+body > .pf-v6-c-menu:has(.ado-masthead-dropdown-list) .pf-v6-c-menu__item,
+body > .pf-v6-c-menu:has(.ado-masthead-dropdown-list) .pf-v6-c-menu__item-main,
+body > .pf-v6-c-menu:has(.ado-masthead-dropdown-list) .pf-v6-c-menu__item-text,
+body > .pf-v6-c-menu:has(.ado-masthead-dropdown-list) .pf-v6-c-menu__item-description,
+.ado-masthead-dropdown-list .pf-v6-c-menu__item,
+.ado-masthead-dropdown-list .pf-v6-c-menu__item-text,
+.ado-masthead-dropdown-list .pf-v6-c-menu__item-description {
+  color: #f0f0f0 !important;
+}
+
+body > .pf-v6-c-menu:has(.ado-masthead-dropdown-list) .pf-v6-c-menu__item:hover,
+.ado-masthead-dropdown-list .pf-v6-c-menu__item:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #ffffff !important;
+}
+
+body > .pf-v6-c-menu:has(.ado-masthead-dropdown-list) .pf-v6-c-menu__item-description,
+.ado-masthead-dropdown-list .pf-v6-c-menu__item-description {
+  color: #b8bbbe !important;
+}
+
+.ado-init-app {
+  --pf-v6-c-page__sidebar--Width: 280px;
+  --pf-v6-c-page__sidebar--xl--Width: 280px;
+  /* Expanded Logs fill the main workspace (measured at expand; CSS fallbacks below). */
+  --ado-masthead-height: 70px;
+  --ado-assistant-width: 480px;
+  --ado-logs-expand-top: var(--ado-masthead-height);
+  --ado-logs-expand-left: var(--pf-v6-c-page__sidebar--Width);
+  --ado-logs-expand-right: 0px;
+  --ado-logs-expand-bottom: 0px;
+  height: 100vh;
+  max-height: 100vh;
+  overflow: hidden;
+}
+
+.ado-init-app.ado-assistant-open {
+  --ado-logs-expand-right: min(var(--ado-assistant-width), 100vw);
+}
+
+.ado-init-app .pf-v6-c-page__main-container {
+  height: 100%;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ado-init-app .pf-v6-c-page__main {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ado-init-app .pf-v6-c-page__main > .pf-v6-c-page__main-section {
+  flex: 0 0 auto;
+}
+
+.ado-init-sidebar,
+.ado-init-sidebar .pf-v6-c-page__sidebar-body {
+  --pf-v6-c-page__sidebar--BackgroundColor: #1b1d21;
+  --pf-v6-c-page__sidebar--xl--BackgroundColor: #1b1d21;
+  background: #1b1d21;
+  color: #f0f0f0;
+}
+
+.ado-nav-label {
+  margin: 18px 16px 8px;
+  color: #8b8f96;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+.ado-nav-label-tools {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.ado-nav-label-sub {
+  margin: 14px 16px 4px;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.08);
+  letter-spacing: 0.06em;
+}
+
+.ado-nav-tagline {
+  margin: 0 16px 10px;
+  color: #c8c8c8;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.3;
+}
+
+.ado-git-section {
+  margin-bottom: 20px;
+  padding-bottom: 16px;
+  border-bottom: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+.ado-git-section-last {
+  border-bottom: 0;
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+
+.ado-git-expandable-toggle {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  text-align: left;
+}
+
+.ado-git-expandable-title {
+  font-weight: 600;
+  font-size: 14px;
+  line-height: 1.3;
+}
+
+.ado-git-expandable-desc {
+  font-weight: 400;
+  font-size: 13px;
+  line-height: 1.35;
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+}
+
+.ado-git-branch-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+}
+
+.ado-git-branch-row .pf-v6-c-form-control,
+.ado-git-branch-row input {
+  flex: 1 1 160px;
+  min-width: 140px;
+}
+
+.ado-git-field-hint {
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+  font-size: 12px;
+  margin: 4px 0 0;
+}
+
+.ado-git-advanced {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.ado-git-advanced-block {
+  padding: 12px;
+  border: 1px solid var(--pf-t--global--border--color--default, #c7c7c7);
+  border-radius: 8px;
+  background: var(--pf-t--global--background--color--100, #fff);
+}
+
+.ado-init-app.is-dark .ado-git-advanced-block {
+  background: #1f1f1f;
+  border-color: #4f5255;
+}
+
+.ado-git-advanced-title {
+  margin: 0 0 8px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.ado-git-advanced-title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ado-git-advanced-note {
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+  font-size: 12px;
+  margin: 4px 0 8px;
+  line-height: 1.4;
+}
+
+.ado-git-advanced-note-warn {
+  color: #8a6d3b;
+}
+
+.ado-git-advanced-note-danger {
+  color: #c9190b;
+}
+
+.ado-git-section-title {
+  font-weight: 700;
+  font-size: 15px;
+  margin-bottom: 10px;
+}
+
+/* Step 1 — Environment & Platform Selection layout */
+.ado-setup-lead {
+  margin: 4px 0 0;
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.ado-setup-section {
+  margin: 0 0 16px;
+  padding: 14px 16px 12px;
+  border: 1px solid rgba(128, 128, 128, 0.28);
+  border-radius: 8px;
+  background: var(--pf-t--global--background--color--100, #fff);
+}
+
+.ado-init-app.is-dark .ado-setup-section {
+  background: #1b1b1b;
+  border-color: #3c3c3c;
+}
+
+.ado-setup-section-last {
+  margin-bottom: 0;
+}
+
+.ado-setup-section-title {
+  margin: 0 0 12px;
+  font-size: 15px;
+  font-weight: 700;
+  line-height: 1.3;
+}
+
+.ado-setup-checkbox-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  margin-bottom: 8px;
+}
+
+.ado-platform-target-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+@media (max-width: 900px) {
+  .ado-platform-target-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 560px) {
+  .ado-platform-target-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ado-platform-target-card {
+  display: flex;
+  align-items: center;
+  min-height: 44px;
+  padding: 8px 12px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 6px;
+  background: var(--pf-t--global--background--color--100, #fff);
+}
+
+.ado-platform-target-card.is-selected {
+  border-color: #0066cc;
+  box-shadow: inset 0 0 0 1px #0066cc;
+}
+
+.ado-init-app.is-dark .ado-platform-target-card {
+  background: #151515;
+  border-color: #4a4a4a;
+}
+
+.ado-init-app.is-dark .ado-platform-target-card.is-selected {
+  border-color: #73bcf7;
+  box-shadow: inset 0 0 0 1px #73bcf7;
+}
+
+.ado-tls-summary {
+  margin-top: 4px;
+  padding-top: 12px;
+  border-top: 1px solid rgba(128, 128, 128, 0.25);
+}
+
+.ado-tls-summary-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-bottom: 8px;
+}
+
+.ado-tls-summary-meta {
+  margin-top: 2px;
+  font-size: 13px;
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+}
+
+.ado-tls-summary-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.ado-tls-summary-note {
+  margin: 0;
+  font-size: 13px;
+  line-height: 1.4;
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+}
+
+.ado-tls-advanced-panel {
+  margin-top: 10px;
+}
+
+.ado-git-status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: baseline;
+  margin-top: 8px;
+  font-size: 13px;
+}
+
+.ado-git-status strong {
+  font-weight: 700;
+}
+
+.ado-git-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.ado-git-tool-card {
+  text-align: left;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  border-radius: 8px;
+  background: transparent;
+  padding: 12px 14px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.ado-git-tool-card:hover:not(:disabled) {
+  border-color: #2b9af3;
+}
+
+.ado-git-tool-card:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.ado-git-tool-card strong {
+  display: block;
+  margin-bottom: 4px;
+}
+
+.ado-git-tool-card span {
+  display: block;
+  font-size: 12px;
+  opacity: 0.85;
+  line-height: 1.35;
+}
+
+.ado-git-diagnostics {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 6px;
+  border: 1px solid rgba(128, 128, 128, 0.35);
+  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  line-height: 1.45;
+}
+
+@media (max-width: 768px) {
+  .ado-git-tools-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ado-step-nav,
+.ado-tool-nav {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0 8px 4px;
+}
+
+.ado-step-btn,
+.ado-tool-link {
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: #f0f0f0;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ado-step-btn {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr);
+  gap: 10px;
+  align-items: start;
+  padding: 8px;
+}
+
+.ado-step-btn:hover:not(:disabled),
+.ado-tool-link:hover {
+  background: #26292e;
+}
+
+.ado-step-btn.is-current,
+.ado-tool-link.is-current {
+  background: #32363c;
+}
+
+.ado-step-marker {
+  position: relative;
+  width: 26px;
+  height: 26px;
+  margin-top: 1px;
+  flex-shrink: 0;
+}
+
+.ado-step-num {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  border: 1.5px solid #6a6e73;
+  display: grid;
+  place-items: center;
+  font-size: 12px;
+  font-weight: 700;
+  color: #d2d2d2;
+}
+
+.ado-step-btn.is-current .ado-step-num {
+  background: #2b9af3;
+  border-color: #2b9af3;
+  color: #ffffff;
+}
+
+/* Completed/valid — green checkmark in the circle (existing behavior). */
+.ado-step-btn.is-done .ado-step-num {
+  background: #3e8635;
+  border-color: #3e8635;
+  color: #ffffff;
+}
+
+/* Step 6 — Bootstrap running: progress spinner (not a warning). */
+.ado-step-btn.is-running .ado-step-num,
+.ado-step-num.is-spinning {
+  background: transparent;
+  border-color: #2b9af3;
+  border-top-color: transparent;
+  color: transparent;
+  animation: ado-step-spin 0.75s linear infinite;
+}
+
+@keyframes ado-step-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+/* Step 6 — Bootstrap failed: red error (not yellow attention). */
+.ado-step-btn.is-failed .ado-step-num {
+  background: #c9190b;
+  border-color: #c9190b;
+  color: #ffffff;
+}
+
+/* Incomplete/invalid — keep the numbered circle; warning is a separate badge. */
+.ado-step-btn.is-attention .ado-step-num {
+  background: transparent;
+  border-color: #6a6e73;
+  color: #d2d2d2;
+}
+
+.ado-step-btn.is-current.is-attention .ado-step-num {
+  background: #2b9af3;
+  border-color: #2b9af3;
+  color: #ffffff;
+}
+
+.ado-step-btn.is-current.is-running .ado-step-num {
+  background: transparent;
+  border-color: #2b9af3;
+  border-top-color: transparent;
+  color: transparent;
+}
+
+.ado-step-btn.is-current.is-failed .ado-step-num {
+  background: #c9190b;
+  border-color: #c9190b;
+  color: #ffffff;
+}
+
+.ado-step-btn.is-not-configured .ado-step-num {
+  background: transparent;
+  border-color: #6a6e73;
+  color: #d2d2d2;
+}
+
+.ado-step-badge {
+  position: absolute;
+  top: -4px;
+  right: -5px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  font-size: 9px;
+  font-weight: 800;
+  line-height: 1;
+  border: 1px solid #151515;
+  pointer-events: none;
+}
+
+.ado-step-badge.is-attention {
+  background: #f0ab00;
+  color: #1f1f1f;
+}
+
+.ado-step-badge.is-failed {
+  background: #c9190b;
+  color: #ffffff;
+}
+
+.ado-step-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ado-step-copy strong {
+  font-size: 14px;
+  font-weight: 650;
+  line-height: 1.25;
+  color: #ffffff;
+}
+
+.ado-step-copy span {
+  color: #9b9ea3;
+  font-size: 12px;
+  line-height: 1.3;
+}
+
+.ado-step-btn.is-locked {
+  opacity: 0.38;
+  cursor: default;
+}
+
+.ado-tool-link {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.ado-tool-link svg {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+}
+
+.ado-tool-link-label {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+/* Selected Configure operations — red (not green: not “succeeded”). */
+.ado-configure-count-badge {
+  margin-left: auto;
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  display: inline-grid;
+  place-items: center;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 1;
+  background: #c9190b;
+  color: #ffffff;
+  border: 1px solid rgba(0, 0, 0, 0.15);
+}
+
+.ado-configure-count-heading {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  vertical-align: middle;
+}
+
+.ado-configure-count-heading-meta {
+  font-size: 13px;
+  font-weight: 600;
+  color: #c9190b;
+}
+
+.ado-init-body {
+  flex: 1 1 auto !important;
+  min-height: 0 !important;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ado-init-body > .pf-v6-c-page__main-body {
+  flex: 1 1 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ado-init-column {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+form.ado-init-column-form.pf-v6-c-form {
+  flex: 1 1 auto;
+  min-height: 0;
+  height: auto;
+  overflow: hidden;
+  display: flex !important;
+  flex-direction: column;
+  grid-template-rows: none;
+}
+
+.ado-init-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding-bottom: 8px;
+}
+
+.ado-init-app.is-execution .ado-init-scroll {
+  flex: 0 0 auto;
+  overflow: visible;
+}
+
+.ado-step-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 20px;
+}
+
+.ado-console-toolbar {
+  flex-wrap: wrap;
+  row-gap: 8px;
+}
+
+.ado-console-toolbar .pf-v6-c-title {
+  flex: 1 0 auto;
+  white-space: nowrap;
+  margin: 0;
+}
+
+.ado-console-toolbar > .pf-v6-c-button {
+  flex: 0 0 auto;
+}
+
+.ado-console-actions {
+  margin-left: auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.ado-console-card.is-drawer,
+.ado-console-card.is-workspace {
+  position: static;
+  width: auto;
+  max-height: none;
+  margin-top: 8px;
+  box-shadow: none;
+  overflow: hidden;
+}
+
+/* Step 6 workspace must wheel-scroll — overflow:hidden + scrollIntoView left
+   the toolbar off-screen with no scrollbar (Step 5→6 remount reset scrollTop). */
+.ado-console-card.is-workspace {
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+
+.ado-console-card.is-drawer {
+  flex: 0 0 auto;
+  max-height: 248px;
+}
+
+.ado-console-card.is-drawer > .pf-v6-c-card__body {
+  max-height: 248px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ado-console-card.is-drawer .ado-console-body {
+  min-height: 0;
+  overflow: auto;
+}
+
+.ado-console-card.is-drawer .ado-console-output {
+  height: 96px !important;
+}
+
+.ado-console-card.is-drawer.is-collapsed .ado-console-body {
+  display: none;
+}
+
+.ado-console-card.is-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ado-console-card.is-workspace > .pf-v6-c-card__body,
+.ado-console-card.is-workspace .ado-console-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.ado-console-card.is-workspace .ado-console-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: #fff;
+  padding-top: 4px;
+  padding-bottom: 8px;
+  margin-bottom: 0;
+  box-shadow: 0 1px 0 #d2d2d2;
+}
+
+.ado-init-app.is-dark .ado-console-card.is-workspace .ado-console-toolbar {
+  background: #212427;
+  box-shadow: 0 1px 0 #4f5255;
+}
+
+.ado-console-card.is-workspace .ado-console-body {
+  min-height: 0;
+}
+
+.ado-console-card.is-workspace .ado-console-output {
+  flex: 1 1 auto;
+  min-height: 180px;
+}
+
+/* Logs / Events — OpenShift-style expand (panel only; not whole Bootstrap card) */
+.ado-logs-console {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.ado-logs-console-panel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1 1 auto;
+  background: transparent;
+}
+
+.ado-logs-console-toolbar {
+  flex: 0 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-bottom: 4px;
+}
+
+.ado-logs-console-toolbar-main {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ado-logs-console-toolbar-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin-left: auto;
+}
+
+.ado-logs-console-search {
+  display: flex;
+  gap: 8px;
+  align-items: flex-end;
+}
+
+.ado-logs-console .ado-console-output {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ado-console-line {
+  white-space: pre;
+  min-width: min-content;
+}
+
+.ado-console-line.is-failure {
+  background: rgba(201, 25, 11, 0.12);
+  box-shadow: inset 3px 0 0 #c9190b;
+  padding-left: 8px;
+  /* No negative margin — that clipped the start of lines under overflow. */
+}
+
+.ado-logs-console-backdrop {
+  display: none;
+}
+
+/*
+ * Expanded Logs: fill the main application workspace only.
+ * Never cover the left nav or masthead (root cause of prior under-sidebar clip).
+ */
+.ado-logs-console.is-expanded {
+  position: fixed;
+  top: var(--ado-logs-expand-top);
+  left: var(--ado-logs-expand-left);
+  right: var(--ado-logs-expand-right);
+  bottom: var(--ado-logs-expand-bottom);
+  z-index: 6000; /* below ADO Assistant / Options (7000) */
+  display: flex;
+  align-items: stretch;
+  justify-content: stretch;
+  padding: 8px;
+  box-sizing: border-box;
+  min-width: 0;
+}
+
+.ado-logs-console.is-expanded .ado-logs-console-backdrop {
+  display: block;
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: rgba(3, 3, 3, 0.45);
+  cursor: pointer;
+}
+
+.ado-logs-console.is-expanded .ado-logs-console-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  max-width: none;
+  max-height: none;
+  min-width: 0;
+  min-height: 0;
+  background: #fff;
+  border: 1px solid #8a8d90;
+  border-radius: 8px;
+  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.35);
+  overflow: hidden;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+.ado-init-app.is-dark .ado-logs-console.is-expanded .ado-logs-console-panel {
+  background: #212427;
+  border-color: #4f5255;
+}
+
+.ado-logs-console.is-expanded .ado-logs-console-toolbar {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex: 0 0 auto;
+  background: #fff;
+  padding: 10px 12px 8px;
+  box-shadow: 0 1px 0 #d2d2d2;
+}
+
+.ado-init-app.is-dark .ado-logs-console.is-expanded .ado-logs-console-toolbar {
+  background: #212427;
+  box-shadow: 0 1px 0 #4f5255;
+}
+
+.ado-logs-console.is-expanded .ado-console-output {
+  flex: 1 1 auto !important;
+  height: auto !important;
+  min-height: 0 !important;
+  min-width: 0 !important;
+  max-height: none !important;
+  overflow-x: auto !important;
+  overflow-y: auto !important;
+  border-radius: 0;
+  border-left: none;
+  border-right: none;
+  border-bottom: none;
+}
+
+/* Step 6 inline playbook runner (replaces blocking modal) */
+.ado-phase-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+  margin: 4px 0 10px;
+  font-size: 12px;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-phase-chips {
+  color: #b8bbbe;
+}
+
+.ado-phase-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.ado-phase-chip-label {
+  font-weight: 600;
+  letter-spacing: 0.01em;
+}
+
+.ado-phase-chip-value {
+  color: #151515;
+  font-weight: 600;
+}
+
+.ado-init-app.is-dark .ado-phase-chip-value {
+  color: #f0f0f0;
+}
+
+.ado-playbook-panel {
+  margin: 8px 0 12px;
+  border: 1px solid #d2d2d2;
+  border-radius: 8px;
+  background: #ffffff;
+  overflow: visible;
+}
+
+.ado-init-app.is-dark .ado-playbook-panel {
+  border-color: #3c3f42;
+  background: #212427;
+}
+
+.ado-playbook-panel.is-locked {
+  border-color: #2b9af3;
+}
+
+.ado-playbook-panel-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+  font: inherit;
+}
+
+.ado-playbook-panel-chevron {
+  width: 1em;
+  flex: 0 0 auto;
+  opacity: 0.8;
+}
+
+.ado-playbook-panel-title {
+  flex: 1 1 auto;
+  font-weight: 700;
+  font-size: 14px;
+}
+
+.ado-playbook-panel-meta {
+  flex: 0 0 auto;
+  font-size: 12px;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-playbook-panel-meta {
+  color: #b8bbbe;
+}
+
+.ado-playbook-panel-body {
+  padding: 0 12px 12px;
+  border-top: 1px solid #d2d2d2;
+  overflow: visible;
+}
+
+.ado-init-app.is-dark .ado-playbook-panel-body {
+  border-top-color: #3c3f42;
+}
+
+.ado-playbook-panel-lead {
+  margin: 10px 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-playbook-panel-lead {
+  color: #b8bbbe;
+}
+
+.ado-playbook-step-list {
+  display: flex;
+  flex-direction: column;
+  border: 1px solid;
+  border-radius: 6px;
+  overflow: visible;
+}
+
+.ado-playbook-step-group {
+  padding: 8px 12px;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.02em;
+  text-transform: uppercase;
+  border-top: 1px solid;
+}
+
+.ado-playbook-step-row {
+  display: grid;
+  grid-template-columns: 28px 28px minmax(0, 1fr) auto auto;
+  gap: 8px 10px;
+  align-items: start;
+  padding: 10px 12px;
+  border-top: 1px solid;
+  overflow: visible;
+}
+
+.ado-playbook-step-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.ado-playbook-step-copy strong,
+.ado-playbook-step-copy small {
+  display: block;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ado-playbook-step-num {
+  font-family: var(--pf-v5-global--FontFamily--monaco, monospace);
+  font-size: 12px;
+  text-align: center;
+  padding-top: 4px;
+}
+
+.ado-playbook-step-move {
+  display: flex;
+  gap: 2px;
+  padding-top: 0;
+  flex-shrink: 0;
+}
+
+.ado-playbook-step-actions {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  align-items: center;
+  justify-content: flex-end;
+  flex-shrink: 0;
+  white-space: nowrap;
+  padding-top: 2px;
+}
+
+.ado-playbook-text-link {
+  border: 0;
+  background: transparent;
+  padding: 0;
+  margin: 0;
+  color: #0066cc;
+  font: inherit;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.ado-playbook-text-link:hover:not(:disabled) {
+  text-decoration: underline;
+}
+
+.ado-playbook-text-link:disabled {
+  color: #6a6e73;
+  cursor: not-allowed;
+}
+
+.ado-init-app.is-dark .ado-playbook-text-link {
+  color: #73bcf7;
+}
+
+.ado-playbook-text-sep {
+  color: #6a6e73;
+  font-size: 13px;
+  user-select: none;
+}
+
+.ado-init-app.is-dark .ado-playbook-text-sep {
+  color: #b8bbbe;
+}
+
+.ado-playbook-preview-card {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  background: #151515;
+  border: 1px solid #3c3c3c;
+  border-radius: 4px;
+  padding: 10px 12px;
+}
+
+.ado-playbook-preview-card-title {
+  color: #b8bbbe;
+  font-size: 12px;
+  margin-bottom: 6px;
+  font-weight: 600;
+}
+
+.ado-playbook-mono-input {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid;
+  border-radius: 4px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+/* Same right-side region as ADO Assistant (z-index 7000). Only one should be open. */
+.ado-playbook-options-drawer {
+  position: fixed;
+  top: var(--ado-masthead-height, 72px);
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 7000;
+  display: flex;
+  justify-content: flex-end;
+}
+
+.ado-playbook-options-drawer-backdrop {
+  position: absolute;
+  inset: 0;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  background: rgba(3, 3, 3, 0.45);
+  cursor: pointer;
+}
+
+.ado-playbook-options-drawer-panel {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  width: min(var(--ado-assistant-width, 480px), 100vw);
+  max-width: 100%;
+  height: 100%;
+  background: #fff;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.18);
+  color: #151515;
+}
+
+.ado-init-app.is-dark .ado-playbook-options-drawer-panel {
+  background: #212427;
+  color: #f0f0f0;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.55);
+}
+
+.ado-playbook-options-drawer-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid #d2d2d2;
+  flex: 0 0 auto;
+}
+
+.ado-init-app.is-dark .ado-playbook-options-drawer-head {
+  border-bottom-color: #4f5255;
+}
+
+.ado-playbook-options-drawer-head h3 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+  line-height: 1.3;
+  word-break: break-word;
+}
+
+.ado-playbook-options-drawer-path {
+  margin: 4px 0 0;
+  font-size: 12px;
+  color: #6a6e73;
+  word-break: break-word;
+}
+
+.ado-init-app.is-dark .ado-playbook-options-drawer-path {
+  color: #b8bbbe;
+}
+
+.ado-playbook-options-drawer-body {
+  flex: 1 1 auto;
+  overflow: auto;
+  padding: 14px 16px 20px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.ado-playbook-options-drawer-foot {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 16px;
+  border-top: 1px solid #d2d2d2;
+  background: #fafafa;
+}
+
+.ado-init-app.is-dark .ado-playbook-options-drawer-foot {
+  border-top-color: #4f5255;
+  background: #1b1d21;
+}
+
+@media (max-width: 720px) {
+  .ado-playbook-step-row {
+    grid-template-columns: 28px 28px minmax(0, 1fr);
+  }
+
+  .ado-playbook-step-move,
+  .ado-playbook-step-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    max-width: none;
+    padding-left: 56px;
+  }
+
+  .ado-playbook-options-drawer-panel {
+    width: 100vw;
+  }
+}
+
+.ado-playbook-explain-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  border: 1px solid;
+  background: transparent;
+  font-weight: 700;
+  cursor: pointer;
+  line-height: 26px;
+  padding: 0;
+}
+
+@media (max-width: 900px) {
+  .ado-playbook-step-row {
+    grid-template-columns: 28px 28px minmax(0, 1fr);
+  }
+
+  .ado-playbook-step-move,
+  .ado-playbook-step-actions {
+    grid-column: 1 / -1;
+    justify-content: flex-start;
+    padding-left: 56px;
+  }
+}
+
+/* Planned Automation — Step 6 intent before Generated Playbooks exist */
+.ado-planned-automation {
+  margin: 8px 0 12px;
+  padding: 10px 12px 12px;
+  border: 1px solid #d2d2d2;
+  border-radius: 10px;
+  background: #fafafa;
+}
+
+.ado-init-app.is-dark .ado-planned-automation {
+  border-color: #3c3f42;
+  background: #1b1e21;
+}
+
+.ado-planned-automation-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+}
+
+.ado-planned-automation-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.ado-planned-automation-status {
+  margin-left: auto;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  background: #f0f0f0;
+  color: #3c3f42;
+}
+
+.ado-planned-automation-status.is-not-started,
+.ado-planned-automation-status.is-pending {
+  background: #f0f0f0;
+  color: #3c3f42;
+}
+
+.ado-planned-automation-status.is-generating {
+  background: #e7f1fa;
+  color: #0066cc;
+}
+
+.ado-init-app.is-dark .ado-planned-automation-status {
+  background: #2b2f33;
+  color: #d2d2d2;
+}
+
+.ado-init-app.is-dark .ado-planned-automation-status.is-generating {
+  background: #1f3a5f;
+  color: #73bcf7;
+}
+
+.ado-planned-automation-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.ado-planned-automation-chip {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 4px 8px;
+  border-radius: 6px;
+  border: 1px solid #d2d2d2;
+  background: #ffffff;
+  min-width: 88px;
+}
+
+.ado-init-app.is-dark .ado-planned-automation-chip {
+  border-color: #3c3f42;
+  background: #212427;
+}
+
+.ado-planned-automation-chip-label {
+  font-size: 11px;
+  color: #6a6e73;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+}
+
+.ado-init-app.is-dark .ado-planned-automation-chip-label {
+  color: #9c9c9c;
+}
+
+.ado-planned-automation-chip-value {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ado-planned-automation-group {
+  margin-top: 6px;
+}
+
+.ado-planned-automation-group-label {
+  font-size: 12px;
+  font-weight: 700;
+  color: #6a6e73;
+  margin-bottom: 4px;
+}
+
+.ado-init-app.is-dark .ado-planned-automation-group-label {
+  color: #9c9c9c;
+}
+
+.ado-planned-automation-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.ado-planned-automation-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: 6px;
+  border: 1px solid #e0e0e0;
+  background: #ffffff;
+  cursor: default;
+}
+
+.ado-planned-automation-item-actions {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+  padding-top: 1px;
+}
+
+.ado-planned-automation-item-warn {
+  font-size: 12px;
+  font-weight: 600;
+  color: #8a6d3b;
+}
+
+.ado-init-app.is-dark .ado-planned-automation-item {
+  border-color: #3c3f42;
+  background: #212427;
+}
+
+.ado-planned-automation-item input {
+  margin-top: 2px;
+}
+
+.ado-planned-automation-item-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ado-planned-automation-item-label {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ado-planned-automation-item-detail {
+  font-size: 12px;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-planned-automation-item-detail {
+  color: #9c9c9c;
+}
+
+.ado-planned-automation-footnote,
+.ado-planned-automation-target,
+.ado-planned-automation-hint {
+  margin: 8px 0 0;
+  font-size: 12px;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-planned-automation-footnote,
+.ado-init-app.is-dark .ado-planned-automation-target,
+.ado-init-app.is-dark .ado-planned-automation-hint {
+  color: #9c9c9c;
+}
+
+.ado-planned-automation-target code {
+  font-size: 12px;
+  word-break: break-all;
+}
+
+.ado-workflow-panel {
+  margin: 8px 0 12px;
+  border: 1px solid #d2d2d2;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.ado-init-app.is-dark .ado-workflow-panel {
+  border-color: #3c3f42;
+  background: #212427;
+}
+
+.ado-workflow-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 12px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+}
+
+.ado-workflow-chevron {
+  width: 16px;
+  color: #6a6e73;
+}
+
+.ado-workflow-title {
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.ado-workflow-badge {
+  margin-left: auto;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  font-weight: 700;
+  background: #f0f0f0;
+  color: #3c3f42;
+}
+
+.ado-workflow-badge.is-running {
+  background: #e7f1fa;
+  color: #0066cc;
+}
+
+.ado-workflow-badge.is-complete,
+.ado-workflow-badge.is-partial {
+  background: #e9f5e6;
+  color: #1e4f18;
+}
+
+.ado-workflow-badge.is-failed {
+  background: #fde7e7;
+  color: #a30000;
+}
+
+.ado-init-app.is-dark .ado-workflow-badge {
+  background: #2b2f33;
+  color: #d2d2d2;
+}
+
+.ado-init-app.is-dark .ado-workflow-badge.is-running {
+  background: #1f3a5f;
+  color: #73bcf7;
+}
+
+.ado-init-app.is-dark .ado-workflow-badge.is-complete,
+.ado-init-app.is-dark .ado-workflow-badge.is-partial {
+  background: #1e3a1e;
+  color: #8bc34a;
+}
+
+.ado-init-app.is-dark .ado-workflow-badge.is-failed {
+  background: #3a1e1e;
+  color: #ff6b6b;
+}
+
+.ado-workflow-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 12px 8px;
+  max-height: 148px;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  column-gap: 18px;
+  row-gap: 2px;
+}
+
+.ado-workflow-list li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1.15fr) minmax(64px, 1fr) 34px;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 2px 0;
+  font-size: 13px;
+}
+
+.ado-workflow-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ado-workflow-track {
+  height: 6px;
+  border-radius: 999px;
+  background: #e4e4e4;
+  overflow: hidden;
+}
+
+.ado-init-app.is-dark .ado-workflow-track {
+  background: #3a3d41;
+}
+
+.ado-workflow-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #8b8d90;
+}
+
+.ado-workflow-list li.is-running .ado-workflow-fill {
+  background: #2b9af3;
+}
+
+.ado-workflow-list li.is-done .ado-workflow-fill {
+  background: #3e8635;
+}
+
+.ado-workflow-list li.is-failed .ado-workflow-fill {
+  background: #c9190b;
+}
+
+.ado-workflow-pct {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-workflow-pct {
+  color: #c7c7c7;
+}
+
+@media (max-width: 980px) {
+  .ado-workflow-list {
+    grid-template-columns: 1fr;
+  }
+}
+
+.ado-workflow-mark {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid #8b8d90;
+  display: grid;
+  place-items: center;
+  flex: 0 0 auto;
+  font-size: 11px;
+  font-weight: 700;
+  color: #ffffff;
+}
+
+.ado-workflow-list li.is-done .ado-workflow-mark {
+  background: #3e8635;
+  border-color: #3e8635;
+}
+
+.ado-workflow-list li.is-running .ado-workflow-mark {
+  border-color: #2b9af3;
+  background: #2b9af3;
+  box-shadow: 0 0 0 3px rgba(43, 154, 243, 0.25);
+}
+
+.ado-workflow-list li.is-failed .ado-workflow-mark {
+  background: #c9190b;
+  border-color: #c9190b;
+}
+
+.ado-workflow-list li.is-pending {
+  color: #6a6e73;
+}
+
+.ado-workflow-list li.is-skipped {
+  color: #6a6e73;
+}
+
+.ado-workflow-list li.is-skipped .ado-workflow-mark {
+  color: #6a6e73;
+  border-color: #8a8d90;
+  background: transparent;
+}
+
+.ado-workflow-skipped {
+  grid-column: 3 / -1;
+  justify-self: end;
+  font-size: 12px;
+  font-weight: 600;
+  color: #6a6e73;
+  white-space: nowrap;
+}
+
+.ado-init-app.is-dark .ado-workflow-skipped,
+.ado-init-app.is-dark .ado-workflow-list li.is-skipped {
+  color: #b8bbbe;
+}
+
+.ado-workflow-sim-note {
+  margin: 8px 12px 12px;
+  padding: 8px 10px;
+  font-size: 12px;
+  line-height: 1.4;
+  color: #6a6e73;
+  border-left: 3px solid #f0ab00;
+  background: rgba(240, 171, 0, 0.08);
+}
+
+.ado-init-app.is-dark .ado-workflow-sim-note {
+  color: #c8c8c8;
+  background: rgba(240, 171, 0, 0.12);
+}
+
+.ado-init-app.is-dark .ado-workflow-list li.is-pending {
+  color: #9b9ea3;
+}
+
+.ado-step-pill {
+  flex: 0 0 auto;
+  border: 1px solid #d2d2d2;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  line-height: 20px;
+  color: #6a6e73;
+  background: #fff;
+}
+
+.ado-init-app.is-dark .ado-step-pill {
+  border-color: #3c3f42;
+  background: #22262b;
+  color: #c7c7c7;
+}
+
+.ado-platform-card {
+  border: 1px solid #d2d2d2;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.ado-init-app.is-dark .ado-platform-card {
+  border-color: #3c3f42;
+  background: #22262b;
+}
+
+.ado-platform-card-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  font-size: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ado-platform-card-body {
+  padding: 0 16px 16px;
+}
+
+.ado-platform-chevron {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.ado-platform-card.is-open .ado-platform-chevron {
+  transform: rotate(45deg);
+  margin-top: -4px;
+}
+
+.ado-step-pill {
+  flex: 0 0 auto;
+  border: 1px solid #d2d2d2;
+  border-radius: 999px;
+  padding: 2px 10px;
+  font-size: 12px;
+  line-height: 20px;
+  color: #6a6e73;
+  background: #fff;
+}
+
+.ado-init-app.is-dark .ado-step-pill {
+  border-color: #3c3f42;
+  background: #22262b;
+  color: #c7c7c7;
+}
+
+.ado-platform-card {
+  border: 1px solid #d2d2d2;
+  border-radius: 10px;
+  background: #fff;
+}
+
+.ado-init-app.is-dark .ado-platform-card {
+  border-color: #3c3f42;
+  background: #22262b;
+}
+
+.ado-platform-card-toggle {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  font-weight: 700;
+  font-size: 16px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.ado-platform-card-body {
+  padding: 0 16px 16px;
+}
+
+.ado-platform-chevron {
+  flex: 0 0 auto;
+  width: 8px;
+  height: 8px;
+  margin-right: 4px;
+  border-right: 2px solid currentColor;
+  border-bottom: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.ado-platform-card.is-open .ado-platform-chevron {
+  transform: rotate(45deg);
+  margin-top: -4px;
+}
+
+.ado-ocp-stage-nav {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 4px 0 16px;
+}
+
+.ado-ocp-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-width: 120px;
+  padding: 8px 14px;
+  border: 1px solid #d2d2d2;
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  text-align: left;
+}
+
+.ado-ocp-stage.is-current {
+  background: #e7f1fa;
+  border-color: #06c;
+}
+
+.ado-ocp-stage:disabled,
+.ado-ocp-stage.is-disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-ocp-stage {
+  border-color: #4f5255;
+}
+
+.ado-init-app.is-dark .ado-ocp-stage.is-current {
+  background: #1f2a36;
+  border-color: #73bcf7;
+}
+
+.ado-init-app.is-dark .ado-ocp-stage:disabled,
+.ado-init-app.is-dark .ado-ocp-stage.is-disabled {
+  color: #b8bbbe;
+}
+
+.ado-install-aap-workspace {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-bottom: 72px;
+}
+
+.ado-install-aap-section {
+  padding: 12px 14px;
+  border: 1px solid #d2d2d2;
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+.ado-init-app.is-dark .ado-install-aap-section {
+  background: #1f1f1f;
+  border-color: #3c3c3c;
+}
+
+.ado-install-aap-section + .ado-install-aap-section {
+  margin-top: 4px;
+}
+
+.ado-install-aap-section-title {
+  font-weight: 700;
+  font-size: 14px;
+  margin: 0 0 4px;
+}
+
+.ado-install-aap-section-desc {
+  color: #6a6e73;
+  font-size: 12px;
+  margin: 0 0 10px;
+}
+
+.ado-init-app.is-dark .ado-install-aap-section-desc {
+  color: #b8bbbe;
+}
+
+.ado-install-aap-components {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px 20px;
+  margin-top: 8px;
+}
+
+.ado-install-aap-nav {
+  position: sticky;
+  bottom: 0;
+  z-index: 5;
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 12px;
+  padding: 10px 0;
+  background: var(--pf-t--global--background--color--primary--default, #fff);
+  border-top: 1px solid #d2d2d2;
+}
+
+.ado-init-app.is-dark .ado-install-aap-nav {
+  background: #151515;
+  border-top-color: #3c3c3c;
+}
+
+.ado-secret-input {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+}
+
+.ado-secret-input .pf-v5-c-form-control,
+.ado-secret-input input {
+  flex: 1 1 auto;
+  width: 100%;
+  min-width: 0;
+}
+
+.ado-secret-input-toggle {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.ado-ocp-stage-n {
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.ado-ocp-node-card {
+  border: 1px solid #d2d2d2;
+  border-radius: 8px;
+  padding: 12px 14px;
+  margin-bottom: 12px;
+}
+
+.ado-init-app.is-dark .ado-ocp-node-card {
+  border-color: #4f5255;
+}
+
+.ado-ocp-next {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  background: #f0f0f0;
+}
+
+.ado-init-app.is-dark .ado-ocp-next {
+  background: #1b1d21;
+}
+
+
+.ado-platform-tab-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ado-tab-status {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+
+.ado-tab-status-not { color: #6a6e73; }
+.ado-tab-status-needs { color: #c9190b; }
+.ado-tab-status-ready { color: #3e8635; }
+.ado-tab-status-busy { color: #0066cc; }
+.ado-init-app.is-dark .ado-tab-status-not { color: #b8bbbe; }
+.ado-platform-tab-panel { min-height: 120px; }
+
+.ado-aap-general-section {
+  padding: 14px 16px;
+  border: 1px solid #d2d2d2;
+  border-radius: 8px;
+  background: #fafafa;
+}
+
+.ado-init-app.is-dark .ado-aap-general-section {
+  background: #1f1f1f;
+  border-color: #3c3c3c;
+}
+
+.ado-aap-hostname-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.ado-aap-hostname-row > *:first-child {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ado-ocp-node-card {
+  margin-bottom: 10px;
+  padding: 12px 14px;
+  border: 1px solid #d2d2d2;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.ado-init-app.is-dark .ado-ocp-node-card {
+  border-color: #3c3f42;
+  background: #1f1f1f;
+}
+
+.ado-ocp-node-card.is-selected {
+  border-color: #0066cc;
+  box-shadow: inset 3px 0 0 #0066cc;
+}
+
+.ado-step4-catalog-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+}
+
+.ado-step4-selected-pill {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+  background: #f0f0f0;
+  color: #151515;
+}
+
+.ado-init-app.is-dark .ado-step4-selected-pill {
+  background: #2a2d31;
+  color: #f0f0f0;
+}
+
+.ado-step4-profile-section {
+  margin-top: 16px;
+}
+
+.ado-step4-components-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.ado-step4-view-switch {
+  display: inline-flex;
+  border: 1px solid var(--pf-t--global--border--color--default, #c7c7c7);
+  border-radius: 6px;
+  overflow: hidden;
+  background: var(--pf-t--global--background--color--100, #fff);
+}
+
+.ado-init-app.is-dark .ado-step4-view-switch {
+  background: #1f1f1f;
+  border-color: #4f5255;
+}
+
+.ado-step4-view-btn {
+  border: none;
+  background: transparent;
+  padding: 6px 12px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  color: inherit;
+}
+
+.ado-step4-view-btn + .ado-step4-view-btn {
+  border-left: 1px solid var(--pf-t--global--border--color--default, #c7c7c7);
+}
+
+.ado-init-app.is-dark .ado-step4-view-btn + .ado-step4-view-btn {
+  border-left-color: #4f5255;
+}
+
+.ado-step4-view-btn.is-active {
+  background: #ececec;
+}
+
+.ado-init-app.is-dark .ado-step4-view-btn.is-active {
+  background: #3c3c3c;
+}
+
+.ado-step4-bulk-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 12px;
+}
+
+.ado-step4-bulk-hint {
+  font-size: 12px;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-step4-bulk-hint {
+  color: #9b9ea3;
+}
+
+.ado-step4-bulk-confirm {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 6px;
+  border: 1px solid #f0ab00;
+  background: #fdf7e7;
+  font-size: 13px;
+}
+
+.ado-init-app.is-dark .ado-step4-bulk-confirm {
+  background: #3d3420;
+  border-color: #c58b00;
+  color: #f0f0f0;
+}
+
+.ado-step4-empty {
+  padding: 20px 16px;
+  border: 1px dashed var(--pf-t--global--border--color--default, #c7c7c7);
+  border-radius: 8px;
+  text-align: center;
+}
+
+.ado-step4-filter {
+  border: 0;
+  background: #f0f0f0;
+  color: #151515;
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ado-step4-filter:hover {
+  background: #e7e7e7;
+}
+
+.ado-step4-filter.is-active {
+  background: #151515;
+  color: #fff;
+}
+
+.ado-init-app.is-dark .ado-step4-filter {
+  background: #2a2d31;
+  color: #f0f0f0;
+}
+
+.ado-init-app.is-dark .ado-step4-filter.is-active {
+  background: #f0f0f0;
+  color: #151515;
+}
+
+.ado-step4-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ado-step4-row {
+  border: 1px solid #d2d2d2;
+  border-radius: 10px;
+  background: #fff;
+  padding: 12px 14px;
+}
+
+.ado-init-app.is-dark .ado-step4-row {
+  border-color: #3c3f42;
+  background: #22262b;
+}
+
+.ado-step4-row.is-platform-dependency {
+  outline: 2px solid #f0ab00;
+  outline-offset: 1px;
+  background: rgba(240, 171, 0, 0.08);
+}
+
+.ado-init-app.is-dark .ado-step4-row.is-platform-dependency {
+  background: rgba(240, 171, 0, 0.14);
+}
+
+.ado-step4-row.is-selected {
+  border-color: #8a8d90;
+}
+
+.ado-step4-row.is-needs {
+  border-color: #c9190b;
+}
+
+.ado-step4-row.is-editing {
+  border-color: #0066cc;
+  box-shadow: inset 0 0 0 1px #0066cc;
+}
+
+.ado-step4-row-main {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 12px;
+  align-items: center;
+}
+
+@media (max-width: 900px) {
+  .ado-step4-row-main {
+    grid-template-columns: 1fr;
+    align-items: stretch;
+  }
+}
+
+.ado-step4-row-select {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+  cursor: pointer;
+}
+
+.ado-step4-row-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ado-step4-row-title {
+  font-weight: 700;
+  font-size: 0.9375rem;
+}
+
+.ado-step4-row-desc {
+  font-size: 0.8125rem;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-step4-row-desc {
+  color: #b8bbbe;
+}
+
+.ado-step4-row-status {
+  min-width: 140px;
+  text-align: right;
+}
+
+.ado-step4-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.ado-step4-status-needs {
+  color: #c9190b;
+}
+
+.ado-step4-status-ready {
+  color: #3e8635;
+}
+
+.ado-step4-status-unverified {
+  color: #8a8d90;
+}
+
+.ado-step4-status-uc {
+  color: #f0ab00;
+}
+
+.ado-step4-status-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.1em;
+  height: 1.1em;
+  border-radius: 50%;
+  border: 1.5px solid currentColor;
+  font-size: 0.7em;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.ado-step4-row.is-unverified {
+  border-color: #8a8d90;
+}
+
+.ado-step4-row.is-uc {
+  border-color: #f0ab00;
+}
+
+.ado-step4-row-unverified .ado-step4-unverified-title {
+  color: #6a6e73;
+}
+
+.ado-step4-row-uc .ado-step4-missing-title {
+  color: #f0ab00;
+}
+
+.ado-qa-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ado-qa-toolbar-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ado-step4-row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  justify-content: flex-end;
+}
+
+.ado-step4-row-missing {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 8px;
+  background: #fafafa;
+  border: 1px solid #f0f0f0;
+}
+
+.ado-init-app.is-dark .ado-step4-row-missing {
+  background: #1b1d21;
+  border-color: #3c3f42;
+}
+
+.ado-step4-missing-title {
+  font-weight: 700;
+  color: #c9190b;
+  margin-bottom: 6px;
+}
+
+.ado-step4-row-missing ul {
+  margin: 0 0 10px;
+  padding-left: 0;
+  list-style: none;
+}
+
+.ado-step4-row-missing li {
+  color: #c9190b;
+  font-size: 0.875rem;
+  margin-bottom: 4px;
+  display: flex;
+  gap: 6px;
+}
+
+.ado-step4-missing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ado-step4-row-editor {
+  margin-top: 14px;
+  padding-top: 14px;
+  border-top: 1px solid #e7e7e7;
+}
+
+.ado-init-app.is-dark .ado-step4-row-editor {
+  border-top-color: #3c3f42;
+}
+
+.ado-step4-editor-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 10px;
+  flex-wrap: wrap;
+}
+
+.ado-step4-catalog-docs {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: #06c;
+  font-size: 12px;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ado-step4-catalog-docs:hover {
+  color: #004080;
+}
+
+.ado-field-error {
+  color: #c9190b;
+  font-size: 12px;
+  margin-top: 4px;
+}
+
+.ado-input-error,
+.pf-v6-c-form-control.ado-input-error,
+input.ado-input-error,
+input[aria-invalid='true'],
+.pf-v6-c-form-control[aria-invalid='true'] {
+  border-color: #c9190b !important;
+  box-shadow: 0 0 0 1px #c9190b;
+}
+
+.ado-field-focus-flash {
+  outline: 2px solid #c9190b !important;
+  outline-offset: 2px;
+}
+
+.ado-attention-summary {
+  margin: 0 0 14px;
+  padding: 10px 12px;
+  border: 1px solid #c9190b;
+  border-radius: 6px;
+  background: rgba(201, 25, 11, 0.06);
+}
+
+.ado-attention-summary-title {
+  font-weight: 700;
+  color: #c9190b;
+  font-size: 13px;
+  margin-bottom: 6px;
+}
+
+.ado-attention-summary ul {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.ado-attention-summary li {
+  margin: 2px 0;
+}
+
+.ado-missing-field-link {
+  background: none;
+  border: none;
+  padding: 0;
+  color: #c9190b;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  cursor: pointer;
+}
+
+.ado-missing-field-link:hover {
+  color: #a30000;
+}
+
+.ado-step4-status-btn,
+.ado-tab-status-btn {
+  cursor: pointer;
+  font: inherit;
+  border: none;
+  background: transparent;
+  padding: 0;
+}
+
+.ado-tab-needs-attention {
+  color: #c9190b;
+}
+
+.ado-init-app.is-dark .ado-attention-summary {
+  background: rgba(201, 25, 11, 0.15);
+}
+
+/* Documentation workspace — Red Hat docs-style reader (local bundle only) */
+.ado-init-app.is-docs .ado-init-scroll {
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.ado-docs-shell {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.ado-docs-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 0 0 auto;
+  margin-bottom: 8px;
+}
+
+.ado-docs-workspace {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  overflow: hidden;
+  background: #fff;
+  border: 1px solid #d2d2d2;
+  border-radius: 8px;
+}
+
+.ado-init-app.is-dark .ado-docs-workspace {
+  background: #1b1d21;
+  border-color: #3c3f42;
+}
+
+.ado-docs-hero {
+  flex: 0 0 auto;
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  padding: 18px 24px 14px;
+  border-bottom: 1px solid #e7e7e7;
+  background: #fff;
+}
+
+.ado-init-app.is-dark .ado-docs-hero {
+  border-bottom-color: #3c3f42;
+  background: #1b1d21;
+}
+
+.ado-docs-hero-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 14px;
+}
+
+.ado-docs-title {
+  margin: 0;
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #151515;
+}
+
+.ado-init-app.is-dark .ado-docs-title {
+  color: #f0f0f0;
+}
+
+.ado-docs-subtitle {
+  margin: 4px 0 0;
+  font-size: 0.875rem;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-docs-subtitle {
+  color: #b8bbbe;
+}
+
+.ado-docs-ask-btn {
+  border: 1px solid #d2d2d2;
+  background: #f0f0f0;
+  color: #151515;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ado-docs-ask-btn:hover {
+  background: #e7e7e7;
+}
+
+.ado-docs-ask-btn-ghost {
+  background: transparent;
+}
+
+.ado-init-app.is-dark .ado-docs-ask-btn {
+  background: #2a2d31;
+  border-color: #4f5255;
+  color: #f0f0f0;
+}
+
+.ado-docs-search-wrap {
+  position: relative;
+  margin-bottom: 12px;
+}
+
+.ado-docs-search {
+  width: 100%;
+  box-sizing: border-box;
+  border: 1px solid #b8bbbe;
+  border-radius: 6px;
+  padding: 10px 14px;
+  font-size: 0.9375rem;
+  background: #fff;
+  color: #151515;
+}
+
+.ado-docs-search:focus {
+  outline: 2px solid #06c;
+  outline-offset: 1px;
+  border-color: #06c;
+}
+
+.ado-init-app.is-dark .ado-docs-search {
+  background: #151515;
+  border-color: #4f5255;
+  color: #f0f0f0;
+}
+
+.ado-docs-suggest {
+  position: absolute;
+  z-index: 20;
+  left: 0;
+  right: 0;
+  top: calc(100% + 4px);
+  margin: 0;
+  padding: 4px 0;
+  list-style: none;
+  background: #fff;
+  border: 1px solid #d2d2d2;
+  border-radius: 6px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12);
+  max-height: 280px;
+  overflow: auto;
+}
+
+.ado-init-app.is-dark .ado-docs-suggest {
+  background: #212427;
+  border-color: #4f5255;
+}
+
+.ado-docs-suggest button {
+  display: flex;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 8px 12px;
+  cursor: pointer;
+  gap: 8px;
+  align-items: baseline;
+  color: inherit;
+  font: inherit;
+}
+
+.ado-docs-suggest button:hover {
+  background: #f0f0f0;
+}
+
+.ado-init-app.is-dark .ado-docs-suggest button:hover {
+  background: #2a2d31;
+}
+
+.ado-docs-suggest-title {
+  font-weight: 600;
+  flex: 1 1 auto;
+}
+
+.ado-docs-suggest-cat {
+  font-size: 0.75rem;
+  color: #6a6e73;
+  flex: 0 0 auto;
+}
+
+.ado-docs-layout {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(260px, 300px) minmax(0, 1fr);
+  gap: 0;
+  overflow: hidden;
+}
+
+@media (max-width: 900px) {
+  .ado-docs-layout {
+    grid-template-columns: 1fr;
+    overflow: auto;
+  }
+
+  .ado-docs-toc,
+  .ado-docs-viewer {
+    max-height: none;
+    overflow: visible;
+  }
+}
+
+.ado-docs-toc {
+  border-right: 1px solid #e7e7e7;
+  padding: 16px 12px 20px;
+  overflow: auto;
+  min-height: 0;
+  min-width: 0;
+}
+
+.ado-init-app.is-dark .ado-docs-toc {
+  border-right-color: #3c3f42;
+}
+
+.ado-docs-toc-heading {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  color: #151515;
+  padding: 0 8px 12px;
+}
+
+.ado-init-app.is-dark .ado-docs-toc-heading {
+  color: #f0f0f0;
+}
+
+.ado-docs-toc-group {
+  margin-bottom: 4px;
+}
+
+.ado-docs-toc-group-btn {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  border: 0;
+  background: transparent;
+  padding: 7px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-weight: 600;
+  font-size: 0.875rem;
+  color: inherit;
+  text-align: left;
+}
+
+.ado-docs-toc-chevron {
+  width: 1em;
+  color: #6a6e73;
+  flex: 0 0 auto;
+}
+
+.ado-docs-toc-group-title {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.ado-docs-toc-group-btn:hover {
+  background: #f5f5f5;
+}
+
+.ado-init-app.is-dark .ado-docs-toc-group-btn:hover {
+  background: #2a2d31;
+}
+
+.ado-docs-toc-count {
+  margin-left: auto;
+  font-size: 0.6875rem;
+  font-weight: 600;
+  color: #6a6e73;
+  background: #f0f0f0;
+  border-radius: 999px;
+  padding: 1px 7px;
+}
+
+.ado-init-app.is-dark .ado-docs-toc-count {
+  background: #2a2d31;
+  color: #b8bbbe;
+}
+
+.ado-docs-toc-filter {
+  width: calc(100% - 16px);
+  margin: 0 8px 6px;
+  box-sizing: border-box;
+  border: 1px solid #d2d2d2;
+  border-radius: 4px;
+  padding: 5px 8px;
+  font-size: 0.75rem;
+  background: #fff;
+  color: inherit;
+}
+
+.ado-init-app.is-dark .ado-docs-toc-filter {
+  background: #151515;
+  border-color: #4f5255;
+}
+
+.ado-docs-toc-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ado-docs-toc-link {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+  text-align: left;
+  padding: 7px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.875rem;
+  line-height: 1.35;
+  color: inherit;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ado-docs-toc-link:hover {
+  background: #f5f5f5;
+}
+
+.ado-docs-toc-link.is-active {
+  background: #f0f0f0;
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 #ee0000;
+}
+
+.ado-init-app.is-dark .ado-docs-toc-link:hover,
+.ado-init-app.is-dark .ado-docs-toc-link.is-active {
+  background: #2a2d31;
+}
+
+.ado-docs-toc-empty {
+  padding: 6px 10px;
+  font-size: 0.75rem;
+  color: #6a6e73;
+}
+
+.ado-docs-viewer {
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+  padding: 24px 28px 48px;
+}
+
+.ado-docs-reader {
+  display: grid;
+  grid-template-columns: minmax(0, 920px) minmax(140px, 200px);
+  gap: 28px;
+  align-items: start;
+  max-width: 1140px;
+}
+
+@media (max-width: 1100px) {
+  .ado-docs-reader {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .ado-docs-onpage {
+    display: none;
+  }
+}
+
+.ado-docs-article {
+  max-width: 920px;
+  min-width: 0;
+}
+
+.ado-docs-onpage {
+  position: sticky;
+  top: 12px;
+  padding: 4px 0 0 12px;
+  border-left: 1px solid #e7e7e7;
+}
+
+.ado-init-app.is-dark .ado-docs-onpage {
+  border-left-color: #3c3f42;
+}
+
+.ado-docs-onpage-title {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #6a6e73;
+  margin-bottom: 8px;
+}
+
+.ado-docs-onpage ul {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ado-docs-onpage a {
+  display: block;
+  padding: 4px 0;
+  font-size: 0.8125rem;
+  color: #6a6e73;
+  text-decoration: none;
+  line-height: 1.35;
+}
+
+.ado-docs-onpage a:hover {
+  color: #06c;
+}
+
+.ado-docs-crumb {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: #6a6e73;
+  margin-bottom: 10px;
+}
+
+.ado-docs-article-title {
+  margin: 0 0 8px;
+  font-size: 1.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: -0.02em;
+  color: #151515;
+}
+
+.ado-init-app.is-dark .ado-docs-article-title {
+  color: #f0f0f0;
+}
+
+.ado-docs-role-line {
+  font-size: 0.8125rem;
+  color: #6a6e73;
+  margin-bottom: 10px;
+}
+
+.ado-docs-role-line code {
+  font-size: 0.8125rem;
+  background: #f5f5f5;
+  border-radius: 3px;
+  padding: 1px 6px;
+}
+
+.ado-init-app.is-dark .ado-docs-role-line code {
+  background: #2a2d31;
+}
+
+.ado-docs-lede {
+  margin: 0 0 16px;
+  font-size: 1rem;
+  line-height: 1.55;
+  color: #6a6e73;
+  max-width: 42rem;
+}
+
+.ado-docs-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 18px;
+}
+
+.ado-docs-action {
+  border: 1px solid #d2d2d2;
+  background: transparent;
+  color: inherit;
+  border-radius: 999px;
+  padding: 6px 14px;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ado-docs-action:hover {
+  background: #f5f5f5;
+}
+
+.ado-docs-action-primary {
+  border-color: #151515;
+  background: #151515;
+  color: #fff;
+}
+
+.ado-docs-action-primary:hover {
+  background: #3c3f42;
+  border-color: #3c3f42;
+  color: #fff;
+}
+
+.ado-init-app.is-dark .ado-docs-action {
+  border-color: #4f5255;
+}
+
+.ado-init-app.is-dark .ado-docs-action:hover {
+  background: #2a2d31;
+}
+
+.ado-init-app.is-dark .ado-docs-action-primary {
+  background: #f0f0f0;
+  border-color: #f0f0f0;
+  color: #151515;
+}
+
+.ado-init-app.is-dark .ado-docs-action-primary:hover {
+  background: #fff;
+  border-color: #fff;
+  color: #151515;
+}
+
+.ado-docs-divider {
+  height: 1px;
+  background: #e7e7e7;
+  margin: 0 0 20px;
+}
+
+.ado-init-app.is-dark .ado-docs-divider {
+  background: #3c3f42;
+}
+
+.ado-docs-markdown {
+  font-size: 0.9375rem;
+  line-height: 1.7;
+  color: #151515;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.ado-init-app.is-dark .ado-docs-markdown {
+  color: #f0f0f0;
+}
+
+.ado-docs-section {
+  margin: 0 0 1.75em;
+}
+
+.ado-docs-section.is-quiet {
+  margin-bottom: 1.25em;
+  padding: 14px 16px;
+  background: #fafafa;
+  border-radius: 8px;
+  border: 1px solid #f0f0f0;
+}
+
+.ado-init-app.is-dark .ado-docs-section.is-quiet {
+  background: #212427;
+  border-color: #3c3f42;
+}
+
+.ado-docs-section.is-procedure {
+  padding: 16px 18px;
+  border: 1px solid #e7e7e7;
+  border-radius: 8px;
+  background: #fff;
+}
+
+.ado-init-app.is-dark .ado-docs-section.is-procedure {
+  background: #1b1d21;
+  border-color: #3c3f42;
+}
+
+.ado-docs-section-title {
+  margin: 0 0 0.65em;
+  font-size: 1.25rem;
+  font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+  color: #151515;
+}
+
+.ado-docs-section-title.is-quiet {
+  font-size: 0.8125rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6a6e73;
+  margin-bottom: 0.5em;
+}
+
+.ado-init-app.is-dark .ado-docs-section-title {
+  color: #f0f0f0;
+}
+
+.ado-init-app.is-dark .ado-docs-section-title.is-quiet {
+  color: #b8bbbe;
+}
+
+.ado-docs-section-body > :last-child {
+  margin-bottom: 0;
+}
+
+.ado-docs-callout {
+  margin: 0 0 1.5em;
+  padding: 14px 16px 14px 14px;
+  border-radius: 8px;
+  border: 1px solid #d2d2d2;
+  border-left-width: 4px;
+  background: #fafafa;
+}
+
+.ado-docs-callout-note {
+  border-left-color: #06c;
+  background: #f0f8ff;
+}
+
+.ado-docs-callout-warning {
+  border-left-color: #f0ab00;
+  background: #fff8e6;
+}
+
+.ado-init-app.is-dark .ado-docs-callout {
+  background: #212427;
+  border-color: #3c3f42;
+}
+
+.ado-init-app.is-dark .ado-docs-callout-note {
+  background: #152437;
+  border-left-color: #2b9af3;
+}
+
+.ado-init-app.is-dark .ado-docs-callout-warning {
+  background: #2b2410;
+  border-left-color: #f0ab00;
+}
+
+.ado-docs-callout-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+  font-weight: 700;
+  margin-bottom: 6px;
+  color: #151515;
+}
+
+.ado-init-app.is-dark .ado-docs-callout-title {
+  color: #f0f0f0;
+}
+
+.ado-docs-callout-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  border-radius: 50%;
+  font-size: 0.75rem;
+  font-weight: 800;
+  flex: 0 0 auto;
+  background: #d2d2d2;
+  color: #151515;
+}
+
+.ado-docs-callout-note .ado-docs-callout-icon {
+  background: #06c;
+  color: #fff;
+}
+
+.ado-docs-callout-warning .ado-docs-callout-icon {
+  background: #f0ab00;
+  color: #151515;
+}
+
+.ado-docs-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+.ado-docs-p {
+  margin: 0 0 1em;
+  max-width: 42rem;
+}
+
+.ado-docs-h {
+  margin: 1.15em 0 0.45em;
+  line-height: 1.3;
+  font-weight: 700;
+}
+
+.ado-docs-h2 { font-size: 1.15rem; }
+.ado-docs-h3 { font-size: 1.05rem; }
+.ado-docs-h4 { font-size: 0.95rem; color: #6a6e73; }
+
+.ado-docs-list {
+  margin: 0 0 1em;
+  padding-left: 1.35rem;
+  max-width: 42rem;
+}
+
+.ado-docs-list li {
+  margin-bottom: 0.4em;
+}
+
+.ado-docs-list-steps {
+  list-style: none;
+  padding-left: 0;
+  counter-reset: ado-docs-step;
+  display: grid;
+  gap: 8px;
+}
+
+.ado-docs-list-steps li {
+  counter-increment: ado-docs-step;
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid #e7e7e7;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.ado-docs-list-steps li::before {
+  content: counter(ado-docs-step);
+  flex: 0 0 auto;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: 50%;
+  background: #151515;
+  color: #fff;
+  font-size: 0.75rem;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 1px;
+}
+
+.ado-init-app.is-dark .ado-docs-list-steps li {
+  background: #212427;
+  border-color: #3c3f42;
+}
+
+.ado-init-app.is-dark .ado-docs-list-steps li::before {
+  background: #f0f0f0;
+  color: #151515;
+}
+
+.ado-docs-mark {
+  background: #ffe072;
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 2px;
+}
+
+.ado-init-app.is-dark .ado-docs-mark {
+  background: #5c4b00;
+  color: #fff3b0;
+}
+
+.ado-docs-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.85em;
+  background: #f5f5f5;
+  border-radius: 3px;
+  padding: 1px 5px;
+}
+
+.ado-init-app.is-dark .ado-docs-inline-code {
+  background: #2a2d31;
+}
+
+.ado-docs-code {
+  margin: 0 0 1.15em;
+  border: 1px solid #e7e7e7;
+  border-radius: 6px;
+  overflow: hidden;
+  background: #fafafa;
+}
+
+.ado-init-app.is-dark .ado-docs-code {
+  background: #151515;
+  border-color: #3c3f42;
+}
+
+.ado-docs-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 10px;
+  border-bottom: 1px solid #e7e7e7;
+  background: #f0f0f0;
+}
+
+.ado-init-app.is-dark .ado-docs-code-bar {
+  background: #212427;
+  border-bottom-color: #3c3f42;
+}
+
+.ado-docs-code-lang {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: #6a6e73;
+}
+
+.ado-docs-copy {
+  border: 0;
+  background: transparent;
+  color: #06c;
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: pointer;
+  padding: 2px 4px;
+}
+
+.ado-docs-code pre {
+  margin: 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  font-size: 0.8125rem;
+  line-height: 1.5;
+}
+
+.ado-docs-table-wrap {
+  margin: 0 0 1.15em;
+  overflow-x: auto;
+  max-width: 100%;
+}
+
+.ado-docs-table {
+  border-collapse: collapse;
+  width: 100%;
+  font-size: 0.875rem;
+}
+
+.ado-docs-table th,
+.ado-docs-table td {
+  border: 1px solid #e7e7e7;
+  padding: 8px 10px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.ado-docs-table th {
+  background: #fafafa;
+  font-weight: 600;
+}
+
+.ado-init-app.is-dark .ado-docs-table th,
+.ado-init-app.is-dark .ado-docs-table td {
+  border-color: #3c3f42;
+}
+
+.ado-init-app.is-dark .ado-docs-table th {
+  background: #212427;
+}
+
+.ado-docs-related {
+  margin-top: 28px;
+  padding-top: 16px;
+  border-top: 1px solid #e7e7e7;
+}
+
+.ado-init-app.is-dark .ado-docs-related {
+  border-top-color: #3c3f42;
+}
+
+.ado-docs-related-title {
+  margin: 0 0 8px;
+  font-size: 1rem;
+}
+
+.ado-docs-related ul {
+  margin: 0;
+  padding-left: 1.1rem;
+}
+
+.ado-docs-related-cat {
+  font-size: 0.75rem;
+  color: #6a6e73;
+}
+
+.ado-docs-article-foot {
+  display: flex;
+  justify-content: flex-end;
+  margin-top: 28px;
+  padding-top: 16px;
+}
+
+.ado-docs-text-btn {
+  border: 0;
+  background: none;
+  padding: 0;
+  color: #06c;
+  cursor: pointer;
+  font: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ado-docs-results-meta {
+  font-size: 0.8125rem;
+  color: #6a6e73;
+  margin-bottom: 16px;
+}
+
+.ado-docs-result-group {
+  margin-bottom: 20px;
+}
+
+.ado-docs-result-group-title {
+  margin: 0 0 8px;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: #6a6e73;
+}
+
+.ado-docs-result-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.ado-docs-result-link {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  width: 100%;
+  border: 0;
+  border-bottom: 1px solid #e7e7e7;
+  background: transparent;
+  text-align: left;
+  padding: 12px 4px;
+  cursor: pointer;
+  font: inherit;
+  color: inherit;
+}
+
+.ado-init-app.is-dark .ado-docs-result-link {
+  border-bottom-color: #3c3f42;
+}
+
+.ado-docs-result-title {
+  font-weight: 600;
+  color: #06c;
+}
+
+.ado-docs-result-cat {
+  font-size: 0.6875rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: #6a6e73;
+}
+
+.ado-docs-result-role {
+  font-size: 0.75rem;
+  color: #6a6e73;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+}
+
+.ado-docs-result-snippet {
+  font-size: 0.8125rem;
+  color: #6a6e73;
+  line-height: 1.45;
+  max-width: 46rem;
+}
+
+.ado-docs-result-link:hover {
+  background: #fafafa;
+}
+
+.ado-init-app.is-dark .ado-docs-result-link:hover {
+  background: #212427;
+}
+
+.ado-docs-results {
+  max-width: 920px;
+}
+
+.ado-docs-state,
+.ado-docs-empty {
+  padding: 24px;
+  color: #6a6e73;
+  font-size: 0.875rem;
+}
+
+.ado-docs-empty-hint {
+  margin-top: 6px;
+  max-width: 36rem;
+}
+
+.ado-docs-state-error {
+  color: #a30000;
+}
+
+.ado-review-overview strong {
+  font-size: 14px;
+}
+
+/* Legacy / current JSON import summary card */
+.ado-import-summary-card {
+  border: 1px solid #d2d2d2;
+  border-radius: 12px;
+  background: #fff;
+  overflow: hidden;
+}
+
+.ado-init-app.is-dark .ado-import-summary-card {
+  background: #212427;
+  border-color: #4f5255;
+}
+
+.ado-import-summary-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 18px 14px;
+}
+
+.ado-import-summary-head-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  min-width: 0;
+}
+
+.ado-import-summary-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: #f0f0f0;
+  color: #6a6e73;
+  flex: 0 0 auto;
+}
+
+.ado-init-app.is-dark .ado-import-summary-icon {
+  background: #2c3034;
+  color: #c7c7c7;
+}
+
+.ado-import-summary-title {
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: #151515;
+  line-height: 1.3;
+}
+
+.ado-init-app.is-dark .ado-import-summary-title {
+  color: #f0f0f0;
+}
+
+.ado-import-summary-subtitle {
+  margin-top: 2px;
+  font-size: 0.8125rem;
+  color: #6a6e73;
+}
+
+.ado-import-summary-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  background: #3e8635;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 700;
+  flex: 0 0 auto;
+}
+
+.ado-import-summary-badge.is-review {
+  background: #3e8635;
+}
+
+.ado-import-summary-body {
+  border-top: 1px solid #e7e7e7;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 18px 24px;
+  padding: 16px 18px;
+}
+
+.ado-init-app.is-dark .ado-import-summary-body {
+  border-top-color: #4f5255;
+}
+
+.ado-import-summary-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.ado-import-summary-label {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: #6a6e73;
+}
+
+.ado-import-summary-value {
+  font-size: 1rem;
+  font-weight: 700;
+  color: #151515;
+  line-height: 1.35;
+  word-break: break-word;
+}
+
+.ado-init-app.is-dark .ado-import-summary-value {
+  color: #f0f0f0;
+}
+
+.ado-import-summary-value.is-success {
+  color: #3e8635;
+}
+
+.ado-import-summary-footnote {
+  border-top: 1px solid #eee;
+  padding: 10px 18px 12px;
+  font-size: 0.75rem;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-import-summary-footnote {
+  border-top-color: #4f5255;
+  color: #b8bbbe;
+}
+
+/* Run History — AAP Controller-style jobs table */
+.ado-run-history table th {
+  font-weight: 600;
+  font-size: 0.75rem;
+  text-transform: uppercase;
+  letter-spacing: 0.02em;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-run-history table th {
+  color: #b8bbbe;
+}
+
+.ado-run-history tr[aria-selected='true'] {
+  outline: none;
+}
+
+.ado-run-history [role='tablist'] .pf-v6-c-button {
+  min-height: 2rem;
+}

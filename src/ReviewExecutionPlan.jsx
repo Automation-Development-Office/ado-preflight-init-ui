@@ -1,0 +1,230 @@
+import React from 'react';
+import {
+  CheckCircleIcon,
+  CubesIcon,
+  ExclamationCircleIcon,
+  ExclamationTriangleIcon,
+  FlagIcon,
+  CogIcon,
+  OutlinedBuildingIcon,
+  CodeBranchIcon,
+  LockIcon,
+  CloudIcon,
+  DesktopIcon
+} from '@patternfly/react-icons';
+import './review-execution-plan.css';
+
+function StatusIcon({ tone }) {
+  if (tone === 'success') {
+    return <CheckCircleIcon className="ado-review-status-icon is-success" aria-hidden />;
+  }
+  if (tone === 'error') {
+    return <ExclamationCircleIcon className="ado-review-status-icon is-error" aria-hidden />;
+  }
+  if (tone === 'warning') {
+    return <ExclamationTriangleIcon className="ado-review-status-icon is-warning" aria-hidden />;
+  }
+  return null;
+}
+
+function KvRow({ label, value, href, tone, hint }) {
+  const showIcon = tone === 'success' || tone === 'error' || tone === 'warning';
+  return (
+    <>
+      <div className="ado-review-kv-label">{label}</div>
+      <div className="ado-review-kv-value">
+        <span className="ado-review-status">
+          {showIcon ? <StatusIcon tone={tone} /> : null}
+          <span>
+            {href ? (
+              <a href={href} target="_blank" rel="noopener noreferrer" title={href}>
+                {value}
+              </a>
+            ) : value}
+            {hint ? <span className="ado-review-hint">{hint}</span> : null}
+          </span>
+        </span>
+      </div>
+    </>
+  );
+}
+
+function Tile({ icon, title, children, testId }) {
+  return (
+    <section className="ado-review-tile" data-testid={testId} aria-label={title}>
+      <div className="ado-review-tile-head">
+        <span className="ado-review-tile-head-icon" aria-hidden>{icon}</span>
+        <span>{title}</span>
+      </div>
+      <div className="ado-review-tile-body">{children}</div>
+    </section>
+  );
+}
+
+function platformIcon(id) {
+  if (id === 'openshift') return <CloudIcon />;
+  if (id === 'rhel' || id === 'patching') return <DesktopIcon />;
+  return <OutlinedBuildingIcon />;
+}
+
+/**
+ * PatternFly-style Step 5 Bootstrap Execution Plan cards.
+ * Presentation only — does not mutate form data or start Bootstrap.
+ */
+export default function ReviewExecutionPlan({ view }) {
+  if (!view) return null;
+  const {
+    header,
+    selection,
+    execution,
+    git,
+    resolvedFlags,
+    platforms,
+    security
+  } = view;
+
+  return (
+    <div
+      className={`ado-review-plan${header?.hubOnly ? ' is-hub-only' : ''}`}
+      data-testid="bootstrap-execution-plan"
+    >
+      <div className="ado-review-plan-head">
+        <span className="ado-review-plan-head-icon" aria-hidden>
+          <CubesIcon />
+        </span>
+        <span>
+          Bootstrap Execution Plan
+          {' '}
+          <span className="ado-review-plan-head-meta">
+            ({header?.scopeLabel || 'Bootstrap'} — same flags as Run Bootstrap)
+          </span>
+        </span>
+      </div>
+
+      <div className="ado-review-plan-grid">
+        <Tile icon={<CubesIcon />} title="Selection" testId="review-tile-selection">
+          {selection?.chips?.length ? (
+            <div className="ado-review-chips">
+              {selection.chips.map((chip) => (
+                <span
+                  key={chip.id}
+                  className={`ado-review-chip${
+                    chip.validation === 'issue'
+                      ? ' is-issue'
+                      : (chip.validation === 'uc' || chip.validation === 'unverified'
+                        ? ' is-warning'
+                        : '')
+                  }`}
+                  title={chip.validationMessage || chip.label}
+                >
+                  {chip.label}
+                </span>
+              ))}
+            </div>
+          ) : (
+            <p className="ado-review-empty">{selection?.emptyLabel}</p>
+          )}
+        </Tile>
+
+        <Tile icon={<FlagIcon />} title="Resolved Flags" testId="review-tile-flags">
+          <table className="ado-review-flag-table">
+            <tbody>
+              {(resolvedFlags || []).map((row) => (
+                <tr key={row.key}>
+                  <th scope="row">{row.key}</th>
+                  <td>
+                    <span className={`ado-review-pill is-${row.tone}`}>{row.label}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Tile>
+
+        <Tile icon={<CogIcon />} title="Execution" testId="review-tile-execution">
+          <div className="ado-review-kv">
+            <KvRow label="Execution mode" value={execution?.executionMode} />
+            <KvRow label="Bootstrap scope" value={execution?.bootstrapScope} />
+            <KvRow label="Playbook execution" value={execution?.playbookExecution} />
+            <KvRow label="Controller apply" value={execution?.controllerApply} />
+          </div>
+        </Tile>
+
+        <Tile
+          icon={platforms?.length === 1 ? platformIcon(platforms[0].id) : <CloudIcon />}
+          title={platforms?.length === 1 ? platforms[0].title : 'Platform Configuration'}
+          testId="review-tile-platforms"
+        >
+          {!platforms?.length ? (
+            <p className="ado-review-empty">No target platforms selected.</p>
+          ) : (
+            <div className="ado-review-platform-stack">
+              {platforms.map((section) => (
+                <div key={section.id} className="ado-review-platform-block">
+                  {platforms.length > 1 ? (
+                    <p className="ado-review-platform-title">{section.title}</p>
+                  ) : null}
+                  <div className="ado-review-kv">
+                    {(section.rows || []).map((row) => (
+                      <KvRow
+                        key={`${section.id}-${row.label}`}
+                        label={row.label}
+                        value={row.value}
+                        href={row.href}
+                        tone={row.tone}
+                        hint={row.hint}
+                      />
+                    ))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </Tile>
+
+        <Tile icon={<CodeBranchIcon />} title="Git Publishing" testId="review-tile-git">
+          <div className="ado-review-kv">
+            <KvRow
+              label="Git publishing"
+              value={git?.statusLabel}
+              tone={git?.enabled ? 'success' : 'neutral'}
+              hint={git?.hint}
+            />
+            <KvRow
+              label="Repository"
+              value={git?.url}
+              href={git?.urlConfigured ? git.url : null}
+              tone={git?.urlConfigured ? 'info' : (git?.enabled ? 'warning' : 'neutral')}
+            />
+            <KvRow
+              label="Branch"
+              value={git?.branch}
+              tone={git?.branchConfigured ? 'info' : 'neutral'}
+            />
+          </div>
+        </Tile>
+
+        <Tile icon={<LockIcon />} title="Security" testId="review-tile-security">
+          <div className="ado-review-kv">
+            {(security?.rows || []).map((row) => (
+              <KvRow
+                key={row.label}
+                label={row.label}
+                value={row.value}
+                tone={row.tone}
+                hint={row.hint}
+              />
+            ))}
+          </div>
+          {security?.warnings?.length ? (
+            <ul className="ado-review-warnings">
+              {security.warnings.map((msg) => (
+                <li key={msg}>{msg}</li>
+              ))}
+            </ul>
+          ) : null}
+        </Tile>
+      </div>
+    </div>
+  );
+}

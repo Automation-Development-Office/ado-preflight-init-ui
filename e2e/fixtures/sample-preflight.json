@@ -1,0 +1,15 @@
+{
+  "environment": "e2eclick",
+  "domain": "e2e.test",
+  "deployment_mode": "disconnected",
+  "components": ["openshift"],
+  "component_apps": {
+    "openshift": ["grafana", "rhbk"]
+  },
+  "aap": {
+    "enabled": true,
+    "hostname": "https://aap.example.test",
+    "organization": "E2E",
+    "git_url": "https://git.example.test/bootstrap.git"
+  }
+}
