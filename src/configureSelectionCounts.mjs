@@ -11,6 +11,7 @@ import {
 } from './openshiftConfigureFlow.mjs';
 import { expandStoragePlannedItems } from './plannedAutomation.mjs';
 import { reconcileLiveComponentSelection } from './effectiveSelection.mjs';
+import { isStandaloneRun } from './standaloneRun.mjs';
 
 function list(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -70,9 +71,7 @@ export function listConfigureAapOperations(data = {}) {
   const aap = live.aap || {};
   const ids = [];
 
-  const hubOnly = truthy(aap.standalone_run)
-    || truthy(aap.hub_update_collection_only)
-    || truthy(live.hub?.update_only);
+  const hubOnly = isStandaloneRun(live);
 
   if (hubOnly) ids.push('hub_tabs_only');
   if (truthy(aap.hub_publish_ado_collection)) ids.push('hub_publish_ado');

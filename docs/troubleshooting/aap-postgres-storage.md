@@ -19,7 +19,9 @@ status: source-fixed
 
 `infra.aap_utilities.aap_ocp_install` has **no** first-class PostgreSQL StorageClass key. ADO maps Preflight fields through:
 
-`component_config.aap.postgres_storage` → `aap_ocp_install_platform.platform_manifest_overrides.database.postgres_storage_class`
+`component_config.aap.postgres_storage` → `aap_ocp_install_platform.platform_manifest_overrides.spec.database.postgres_storage_class`
+
+**Handoff note (infra.aap_utilities 3.5.0):** `platform_manifest_overrides` is combined at the AnsibleAutomationPlatform *document root*. Database must be nested under `overrides.spec.database`. A bare `{database: ...}` becomes a sibling of `spec`, is recorded in last-applied annotations, and is **dropped** from the live CR (`spec.database` stays empty).
 
 Hub file storage (`file_storage_storage_class`) and Hub S3 (`object_storage_s3_secret`) are **independent**. You can use iSCSI for Postgres and NFS or MinIO for Hub content.
 

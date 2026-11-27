@@ -11,6 +11,8 @@ const baseURL = process.env.PREFLIGHT_BASE_URL || `http://127.0.0.1:${port}`;
 
 export default defineConfig({
   testDir: './e2e',
+  // The focused-run checks start their own harness on free ports (playwright.focused.config.mjs).
+  testIgnore: '**/focused/**',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   retries: process.env.CI ? 1 : 0,
@@ -28,7 +30,11 @@ export default defineConfig({
   projects: [
     {
       name: 'chromium',
-      use: { ...devices['Desktop Chrome'] }
+      use: {
+        ...devices['Desktop Chrome'],
+        // Set PW_CHROME_PATH to run against an installed Chrome when Playwright's bundled browser is absent.
+        ...(process.env.PW_CHROME_PATH ? { launchOptions: { executablePath: process.env.PW_CHROME_PATH } } : {})
+      }
     }
   ],
   webServer: process.env.PREFLIGHT_BASE_URL

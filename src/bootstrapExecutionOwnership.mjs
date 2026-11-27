@@ -29,6 +29,7 @@ import {
   reconcileLiveComponentSelection
 } from './effectiveSelection.mjs';
 import { isInstallConfigureOperation, operationLabel } from './quickOperationRecap.mjs';
+import { applyStandaloneRun } from './standaloneRun.mjs';
 
 function list(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -122,6 +123,9 @@ export function orderPlannedItemsForExecution(items = []) {
  *   operationLabel: string,
  *   bootstrapButtonLabel: string,
  *   executable: boolean,
+ *   agentInstall?: boolean,   // install-openshift only: the agent installer owns it, not Bootstrap
+ *   savedComponentsExcluded?: boolean, // install-openshift only: saved components exist and are not part of this operation
+ *   savedComponents?: string[],        // install-openshift only: ids of those saved components
  *   hasComponents: boolean,
  *   hasConfigureOpenShift: boolean,
  *   hasConfigureAap: boolean,
@@ -133,7 +137,9 @@ export function resolveBootstrapExecutionOwnership({
   data = {},
   preferredOperation = null
 } = {}) {
-  const live = reconcileLiveComponentSelection(data || {});
+  // A standalone ("AAP tabs only") run drops components on the server, so components cannot
+  // own execution here. Ownership describes what will run, not what is merely saved.
+  const live = reconcileLiveComponentSelection(applyStandaloneRun(data || {}));
   const preferred = isInstallConfigureOperation(preferredOperation)
     ? preferredOperation
     : null;
@@ -142,15 +148,47 @@ export function resolveBootstrapExecutionOwnership({
   const hasConfigureOpenShift = hasConfigureOpenShiftSelection(live);
   const hasConfigureAap = hasConfigureAapSelection(live);
 
-  // Install flows keep their labels when the user entered via Install *.
-  if (preferred === 'install-aap' || preferred === 'install-openshift') {
+  // Install OpenShift (O1, O1.1). Bootstrap does not install OpenShift: `openshift_agent_enabled`
+  // only records intent and no role reads it. Real agent operations live behind
+  // /api/openshift-agent/*, and starting them is not available yet. So this owner is NOT
+  // executable: Step 6 shows the prepare/check operations and never the Bootstrap run button.
+  //
+  // It is a dedicated operation. Saved Components & Profiles work does NOT move the run to
+  // Bootstrap (that was a silent fallback in O1): the saved components stay saved, are not run
+  // by this operation, and `savedComponentsExcluded` lets Step 5 and Step 6 say so. Full Bootstrap
+  // stays available as a separate operation the user selects explicitly (see
+  // installOpenShiftScope.mjs).
+  if (preferred === 'install-openshift') {
+    const savedComponents = [
+      ...listExplicitComponentProfileApps(live),
+      ...listNonOpenShiftComponentWork(live)
+    ];
     return {
       owner: preferred,
       operationId: preferred,
       operationLabel: operationLabel(preferred),
-      bootstrapButtonLabel: preferred === 'install-aap'
-        ? 'Run AAP Install'
-        : 'Run OpenShift Install',
+      bootstrapButtonLabel: 'Start installation',
+      executable: false,
+      agentInstall: true,
+      savedComponentsExcluded: hasComponents,
+      savedComponents,
+      hasComponents,
+      hasConfigureOpenShift,
+      hasConfigureAap,
+      preferredHonored: true,
+      reason: 'Install OpenShift uses the agent installer, not Bootstrap. Starting the installer from Preflight is not available yet; '
+        + 'validate, generate and download the installation files instead.'
+        + (hasComponents ? ' Saved components are kept but are not part of this operation.' : '')
+    };
+  }
+
+  // Install AAP keeps its label and its Bootstrap run.
+  if (preferred === 'install-aap') {
+    return {
+      owner: preferred,
+      operationId: preferred,
+      operationLabel: operationLabel(preferred),
+      bootstrapButtonLabel: 'Run AAP Install',
       executable: true,
       hasComponents,
       hasConfigureOpenShift,

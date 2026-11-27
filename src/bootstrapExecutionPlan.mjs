@@ -4,6 +4,8 @@
  * Keep generate/apply/push formulas aligned with server.js handleScaffoldingRequest.
  */
 
+import { applyStandaloneRun, isStandaloneRun } from './standaloneRun.mjs';
+
 function truthy(value) {
   return value === true || value === 'true' || value === 1 || value === '1';
 }
@@ -21,11 +23,12 @@ export function installAapRequested(data) {
     || truthy(data?.component_config?.aap?.install_during_bootstrap);
 }
 
-/** Explicit hub-only / standalone — never inferred from empty components. */
+/**
+ * Explicit hub-only / standalone — never inferred from empty components.
+ * Same precedence rule server.js applies (see standaloneRun.mjs), not an OR of the flags.
+ */
 export function hubOnlyRequested(data) {
-  return truthy(data?.aap?.standalone_run)
-    || truthy(data?.aap?.hub_update_collection_only)
-    || truthy(data?.hub?.update_only);
+  return isStandaloneRun(data);
 }
 
 /**
@@ -142,8 +145,9 @@ export function resetHubOnlyForFreshConfigureAap(data) {
 /** Short notice when an imported file enables hub-only (preserve, do not silent-override). */
 export function importHubOnlyNotice(data) {
   if (!hubOnlyRequested(data)) return '';
-  return 'Imported scope: Run AAP tabs only (Hub/Galaxy/Auth) — inventory, project, JT, and WT Contoller apply are skipped. '
-    + 'Uncheck that option on the Hub tab for full Bootstrap.';
+  return 'Imported scope: Run AAP tabs only (Hub/Galaxy/Auth) — inventory, project, JT, and WT Contoller apply are skipped '
+    + 'when you choose Run everything saved. A reviewed run (for example Configure AAP only) ignores it. '
+    + 'Use Clear the saved setting in Configure AAP to remove it.';
 }
 
 /**
@@ -154,7 +158,10 @@ export function importHubOnlyNotice(data) {
  * inventory/project/JT details are omitted even if retained in form state from
  * an import. Retained fields stay in JSON for switching back to Using AAP.
  */
-export function buildBootstrapExecutionPlan(data = {}) {
+export function buildBootstrapExecutionPlan(rawData = {}) {
+  // Describe what the server will run: a standalone run drops components server-side, so
+  // the plan must not list them as "Selected components" next to "Job templates: skipped".
+  const data = applyStandaloneRun(rawData || {});
   const flags = resolveLiveBootstrapFlags(data);
   const aap = data.aap || {};
   const ocp = data.openshift || {};

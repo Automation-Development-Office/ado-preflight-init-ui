@@ -7,6 +7,8 @@
  * mean a normal Components & Profiles import — never the workspace chooser.
  */
 
+import { isStandaloneRun } from './standaloneRun.mjs';
+
 export const QUICK_OPERATION_IDS = [
   'install-aap',
   'install-openshift',
@@ -47,11 +49,7 @@ export function selectedAutomationApps(data = {}) {
 }
 
 function hubOnlyModeEnabled(data = {}) {
-  const aap = data.aap || {};
-  const hub = data.hub || {};
-  return truthy(aap.hub_update_collection_only)
-    || truthy(aap.standalone_run)
-    || truthy(hub.update_only);
+  return isStandaloneRun(data);
 }
 
 /**

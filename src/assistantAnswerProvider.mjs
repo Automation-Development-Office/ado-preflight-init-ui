@@ -28,7 +28,7 @@ const OFFLINE_WALKTHROUGHS = [
     ask: 'show me how to use not using aap',
     guide: 'local',
     topic: 'not-using-aap',
-    answer: 'Let’s walk through Not using AAP: generate the playbook repo in this pod, then run the generated playbooks here (no Contoller). Use “Show me” to jump to each form section. After Bootstrap, use each playbook’s Options (state / channel / -e) and Preview ? for a step-through explain.'
+    answer: 'Let’s walk through Not using AAP: generate the playbook repo in this pod, then run the generated playbooks here (no Controller). Use “Show me” to jump to each form section. After Bootstrap, use each playbook’s Options (state / channel / -e) and Preview ? for a step-through explain.'
   }
 ];
 

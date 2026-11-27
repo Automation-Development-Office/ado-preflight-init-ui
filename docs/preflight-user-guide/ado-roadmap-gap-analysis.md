@@ -23,7 +23,7 @@ Status tags match the roadmap vocabulary.
 
 | Roadmap need | Code today | Gap |
 |--------------|------------|-----|
-| Component ↔ playbook mapping | `playbookRunnerMapping.mjs`; Step 6 inline runner | Broader regression across all catalog apps; Contoller JT alignment |
+| Component ↔ playbook mapping | `playbookRunnerMapping.mjs`; Step 6 inline runner | Broader regression across all catalog apps; Controller JT alignment |
 | Ingress vs cert-manager | Mapping separates `update_default_ingress` from cert-manager deploy | Lab verify ingress-only path; ensure generate seeds stay aligned |
 | No-AAP playbook execution | `/api/components/run` + console phase buttons | End-to-end Passed evidence on representative components |
 | Persist / reconnect | `/workspace/runs` + startup restore | Document operator expectations; no false “resume mid-play” |
@@ -37,7 +37,7 @@ Status tags match the roadmap vocabulary.
 | Area | Code today | Gap |
 |------|------------|-----|
 | OpenShift apps | Multiple `install_*` / OCP roles + Preflight catalog | Per-app Passed verification sparse |
-| Contoller bootstrap | `bootstrap_controller` + shared primitives rules | JT/WF missing when playbooks not in SCM (recorded Failed) |
+| Controller bootstrap | `bootstrap_controller` + shared primitives rules | JT/WF missing when playbooks not in SCM (recorded Failed) |
 | Satellite → register → patch | Roles + guides; JT creation Failed in Phase A evidence | Playbook publish/sync before relaunch |
 | Dual-mode (AAP vs standalone) | Guides + matrix template | Most rows Not Tested / Failed |
 | Disconnected | Hub EE / offline patterns exist | Systematic audit of public deps |
@@ -46,11 +46,11 @@ Status tags match the roadmap vocabulary.
 
 | Target capability | Code today | Gap |
 |-------------------|------------|-----|
-| RHEL STIG assess/remediate | `rhel_stig_cac` with remediate flag; OpenSCAP CaC | Product UX for exceptions, backups, unsupported controls |
+| RHEL STIG assess/remediate | `rhel_stig_cac` with `audit`/`prepare`/`remediate`/`verify` modes; OpenSCAP CaC | Product UX for exceptions, backups, unsupported controls |
 | Profile selection/tailoring | Preflight STIG profile labels; XCCDF defaults in role | Tailoring UI; documented include/exclude |
-| Assessment-only default | Role supports `remediate: false` | Preflight should prefer assess-only unless operator opts in |
+| Assessment-only default | Role defaults to `audit`; remediation needs approval | Preflight STIG form defaults to Audit. Not yet proven on a live RHEL host |
 | OpenShift STIG/compliance | `ocp_compliance_*` roles | Map which controls are auto vs manual; STIG-specific productization |
-| Scheduling / drift / reporting | Contoller can schedule generically | ADO-owned evidence retention + drift workflows |
+| Scheduling / drift / reporting | Controller can schedule generically | ADO-owned evidence retention + drift workflows |
 | Disconnected STIG content | Depends on scap-security-guide RPMs from repos | Document mirror/repo requirements |
 
 **Verdict:** Foundation roles exist → roadmap Phase 3 is **Planned** productization, not greenfield invention.

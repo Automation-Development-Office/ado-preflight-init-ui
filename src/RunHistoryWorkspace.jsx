@@ -41,6 +41,7 @@ export default function RunHistoryWorkspace({
   initialRunId = null,
   onOpenStep6,
   onExplainFailure,
+  onOpenDoc,
   consoleFontSize = 13
 }) {
   const [runs, setRuns] = useState([]);
@@ -201,6 +202,30 @@ export default function RunHistoryWorkspace({
           <p style={{ ...muted, margin: '4px 0 0' }}>
             Bootstrap and playbook execution history
           </p>
+          {typeof onOpenDoc === 'function' && (
+            <p style={{ ...muted, margin: '4px 0 0' }}>
+              <Button
+                variant="link"
+                isInline
+                data-help-link="run-history"
+                onClick={() => onOpenDoc({ path: 'ado-preflight-ui/docs/preflight-user-guide/bootstrap-execution.md', section: 'run-history' })}
+              >
+                What does Run History show?
+              </Button>
+            </p>
+          )}
+          {typeof onOpenDoc === 'function' && (
+            <p style={{ ...muted, margin: '4px 0 0' }}>
+              <Button
+                variant="link"
+                isInline
+                data-help-link="run-history"
+                onClick={() => onOpenDoc({ path: 'ado-preflight-ui/docs/preflight-user-guide/bootstrap-execution.md', section: 'run-history' })}
+              >
+                What does Run History show?
+              </Button>
+            </p>
+          )}
         </div>
         <Label color="green" isCompact data-testid="run-history-retained">
           {retained} retained
@@ -565,6 +590,28 @@ export default function RunHistoryWorkspace({
               >
                 Explain Failure
               </Button>
+              {typeof onOpenDoc === 'function' && (
+                <Button
+                  variant="link"
+                  isInline
+                  style={{ marginLeft: 12 }}
+                  data-help-link="troubleshooting"
+                  onClick={() => onOpenDoc({ path: 'ado-preflight-ui/docs/preflight-user-guide/troubleshooting.md', section: 'common-failures' })}
+                >
+                  Troubleshooting
+                </Button>
+              )}
+              {typeof onOpenDoc === 'function' && (
+                <Button
+                  variant="link"
+                  isInline
+                  style={{ marginLeft: 12 }}
+                  data-help-link="troubleshooting"
+                  onClick={() => onOpenDoc({ path: 'ado-preflight-ui/docs/preflight-user-guide/troubleshooting.md', section: 'common-failures' })}
+                >
+                  Troubleshooting
+                </Button>
+              )}
             </div>
           )}
         </section>

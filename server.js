@@ -63,6 +63,96 @@ const {
   headS3Bucket,
   preferDiscoveredBucket
 } = require('./src/hubS3ListBuckets.mjs');
+const {
+  buildAapInstallDiscoveryInventory,
+  buildAapCleanReinstallPlan,
+  revalidateAapCleanReinstallPlan,
+  recommendAapInstallMode
+} = require('./src/aapInstallDiscovery.mjs');
+const {
+  assessAapInstallReadiness,
+  formatAapInstallReadinessFailure
+} = require('./src/aapInstallReadiness.mjs');
+const { createOpenshiftTransport, safeApiHost } = require('./src/ocpApiTransport.mjs');
+const { runVirtDiscovery, runVirtualizationCheck } = require('./src/ocpVirtApi.mjs');
+const { runPermissionVerification, MAX_PERMISSION_NAMESPACES } = require('./src/ocpVirtPermissions.mjs');
+const { cleanNamespaceList } = require('./src/ocpVirtResourceStates.mjs');
+const { syncSelfServiceDefaults } = require('./src/openshiftVirtSelfService.mjs');
+const {
+  parseImageContentSources,
+  usableImageContentSources
+} = require('./src/imageContentSources.mjs');
+const {
+  AGENT_INSTALL_EXECUTION,
+  checkDisconnectedInstall,
+  buildInstallReadiness,
+  buildInstallerPrerequisites
+} = require('./src/agentInstallChecks.mjs');
+const {
+  buildAutoshiftAirgapMap,
+  renderAutoshiftImageSet,
+  mergeAdditionalImages,
+  companionOperatorSelection
+} = require('./src/airgapAutoshift.mjs');
+const {
+  buildAirgapMapResponse,
+  airgapMapFailureResponse,
+  collectSensitiveValues,
+  companionOrigin,
+  credentialFreeArchitectState,
+  safeErrorText
+} = require('./src/airgapMapResponse.mjs');
+const { stripUnsupportedImageSetMetadata } = require('./src/imagesetSchema.mjs');
+const { validateReleaseSelection, selectReleaseProfile } = require('./src/openshiftReleaseMatrix.mjs');
+const { buildImageSet } = require('./src/imagesetBuilder.mjs');
+const { buildMirrorConfig } = require('./src/registryMirrorConfig.mjs');
+const { analyzeTrustBundle, resolveTrustPolicy } = require('./src/registryTrust.mjs');
+const { buildInstallConfigDocument, maskInstallConfigDocument } = require('./src/installConfigDocument.mjs');
+const { assembleInstallArtifacts } = require('./src/installArtifacts.mjs');
+const {
+  hubDiscoveryPaths,
+  hubFollowUpPaths,
+  okProbe,
+  failedProbe,
+  buildHubDiscovery
+} = require('./src/hubDiscovery.mjs');
+const { previewRunScope, verifyRunScopeReview, guardExecutionRunScope } = require('./src/runScopeContract.mjs');
+const { acceptAtBoundary, prepareExecution, serializePersistedPayload } = require('./src/executionAcceptance.mjs');
+
+/**
+ * Focused (scoped) execution, server side only (C3B-2). A fixed constant, deliberately not read
+ * from the environment or a request. A focused scope also needs a server-issued review token
+ * (src/executionAcceptance.mjs) and is accepted only by the endpoints listed below.
+ */
+const FOCUSED_EXECUTION_ENABLED = true;
+/**
+ * The only endpoint label that may run a focused scope: Bootstrap (POST /api/bootstrap). Generate
+ * Only, Simulation, Apply AAP Configuration, Component Run and Controller Apply are different
+ * operations and keep answering 409 `scoped-execution-not-enabled`. Not configurable.
+ */
+const FOCUSED_EXECUTION_ENDPOINTS = ['bootstrap'];
+const { createReviewTokenService } = require('./src/reviewToken.mjs');
+const {
+  deriveTargetApi,
+  enrollmentProbePaths,
+  buildEnrollmentFacts
+} = require('./src/acmEnrollment.mjs');
+const {
+  AapCleanupOperationStore,
+  buildCleanupOperationKey,
+  classifyCleanupDeleteStatus,
+  formatCleanupOperationHistoryLine,
+  summarizeCleanupResourceResults
+} = require('./src/aapInstallCleanupLock.mjs');
+const {
+  AapInstallOperationStore,
+  resolveInstallAapScope
+} = require('./src/aapInstallDuplicateGuard.mjs');
+
+/** Process-local Clean Reinstall cleanup locks (cluster+namespace+plan digest). */
+const aapCleanupOperations = new AapCleanupOperationStore();
+/** Process-local Install AAP locks (cluster+namespace) — blocks overlapping installs. */
+const aapInstallOperations = new AapInstallOperationStore();
 
 process.env.NODE_OPTIONS = '--max-old-space-size=256';
 
@@ -912,6 +1002,17 @@ const zabbixOptionApps = { saml: 'zabbix_saml' };
 const DEFAULT_HUB_EE_IMAGE_NAME = 'ado-ee';
 
 app.use(express.json({ limit: '100mb' }));
+// A request body that is not valid JSON. The default handler answers with an HTML page
+// that quotes the text around the syntax error and a stack trace. That text is whatever
+// the caller sent, which can be a pull secret or token. Say only what is wrong.
+app.use((err, req, res, next) => {
+  if (err && err.type === 'entity.parse.failed') {
+    event(`Rejected a request to ${String(req.path || '').slice(0, 80)}: the body is not valid JSON.`);
+    res.status(400).json({ valid: false, errors: ['The request body is not valid JSON.'], warnings: [] });
+    return;
+  }
+  next(err);
+});
 app.use(express.static(uiDir));
 app.use('/examples', express.static(path.join(__dirname, 'examples')));
 // Small Dev Spaces sample icon (bundled; not the full marketing PNG)
@@ -1415,7 +1516,8 @@ function buildDebugPayload(kind) {
       'Useful files after a run:',
       `  ${latestDebug.preflightPath || path.join(repoDir, 'ado-preflight-<env>.json')}`,
       `  ${latestDebug.extraVarsPath || path.join(repoDir, 'ado-extra-vars.json')}`,
-      `  ${path.join(repoDir, '.vault_pass')}`
+      '',
+      'Vault password: supplied per run through a temporary file outside the Git checkout, removed when the run ends.'
     );
 
     return lines.join('\n');
@@ -1539,6 +1641,36 @@ function buildAnsibleEnv(skipTlsVerify = false, gitSkipTlsVerify = false) {
   return ansibleEnv;
 }
 
+/** kubernetes.core AAP post-install verification result written by install_aap. */
+function resolveAapInstallVerifyResultPath(repoDir = path.join(workRoot, 'bootstrap-sample')) {
+  return path.join(repoDir, 'aap-install-verify-result.json');
+}
+
+function readAapInstallVerifyResult(repoDir) {
+  const resultPath = resolveAapInstallVerifyResultPath(repoDir);
+  try {
+    if (!fs.existsSync(resultPath)) {
+      return { ok: false, path: resultPath, result: null, error: 'Verification result not written yet.' };
+    }
+    const raw = JSON.parse(fs.readFileSync(resultPath, 'utf8'));
+    return { ok: true, path: resultPath, result: raw, error: null };
+  } catch (err) {
+    return {
+      ok: false,
+      path: resultPath,
+      result: null,
+      error: err.message || String(err)
+    };
+  }
+}
+
+function aapVerifyEnvForRepo(repoDir) {
+  return {
+    ADO_AAP_VERIFY_RESULT: resolveAapInstallVerifyResultPath(repoDir),
+    ADO_AAP_VERIFY_WORKDIR: path.join(workRoot, 'aap-verify-work')
+  };
+}
+
 function usesBearerGitAuth(scmTool) {
   return String(scmTool || '').trim().toLowerCase() === 'bitbucket';
 }
@@ -1558,36 +1690,49 @@ git remote set-url origin ${remote}`;
 git remote set-url origin ${remote}`;
 }
 
+/**
+ * The Vault password file for the run in progress (one run at a time). Lives outside every Git
+ * checkout in the vault runtime directory and is removed when the run ends or is cancelled.
+ */
+const loadVaultRuntime = () => import('./src/vaultRuntime.mjs');
+let runVaultHandle = null;
+function releaseRunVaultFile() {
+  if (!runVaultHandle) return;
+  try { runVaultHandle.cleanup(); } catch (err) { event(`Warning: could not remove the temporary Vault password file: ${err.message}`); }
+  runVaultHandle = null;
+}
+
+/** Lines every working tree ignores. Defense in depth: the credential gate is the real control. */
+const PREFLIGHT_SECRET_IGNORE_LINES = [
+  'ado-preflight-*.json',
+  '!ado-preflight-*.json.vault.yml',
+  'tmp-ado-preflight-*.json',
+  'ado-extra-vars.json',
+  '.vault_pass',
+  '.vault_pass.*',
+  '.vault-pass',
+  '.vault-pass.*'
+];
+
 /** Ensure plaintext preflight JSON / vault pass never enter git commits. */
 function ensurePreflightSecretsGitignore(repoDir) {
   const gitignorePath = path.join(repoDir, '.gitignore');
-  const block = [
-    '# ADO preflight secrets — never commit plaintext JSON or vault pass',
-    'ado-preflight-*.json',
-    '!ado-preflight-*.json.vault.yml',
-    'ado-extra-vars.json',
-    '.vault_pass',
-    '.vault_pass.*',
-    ''
-  ].join('\n');
   let existing = '';
   try {
     existing = fs.readFileSync(gitignorePath, 'utf8');
   } catch {
     existing = '';
   }
-  if (existing.includes('ado-preflight-*.json')) {
-    if (!existing.includes('!ado-preflight-*.json.vault.yml')) {
-      fs.writeFileSync(
-        gitignorePath,
-        `${existing.trimEnd()}\n!ado-preflight-*.json.vault.yml\n`
-      );
-    }
-    return;
-  }
+  const present = new Set(existing.split('\n').map(line => line.trim()));
+  const missing = PREFLIGHT_SECRET_IGNORE_LINES.filter(line => !present.has(line));
+  if (!missing.length) return;
+  const header = present.has('# ADO preflight secrets — never commit plaintext JSON or vault pass')
+    ? []
+    : ['# ADO preflight secrets — never commit plaintext JSON or vault pass'];
+  const addition = [...header, ...missing, ''].join('\n');
   fs.writeFileSync(
     gitignorePath,
-    existing ? `${existing.trimEnd()}\n\n${block}` : block
+    existing ? `${existing.trimEnd()}\n\n${addition}` : addition
   );
 }
 
@@ -1742,7 +1887,7 @@ git config --local http.sslVerify ${gitHttpSslVerifyValue(gitSkipTlsVerify)} || 
 ${gitBashAuthSetup(repoUrl)}
 
 # Drop any previously tracked plaintext preflight JSON / vault pass from the index.
-git ls-files -z -- 'ado-preflight-*.json' 'ado-extra-vars.json' '.vault_pass' 2>/dev/null \
+git ls-files -z -- 'ado-preflight-*.json' 'tmp-ado-preflight-*.json' 'ado-extra-vars.json' '.vault_pass' '.vault_pass.*' '.vault-pass' '.vault-pass.*' 2>/dev/null \
   | while IFS= read -r -d '' f; do
       case "$f" in
         *.json.vault.yml) continue ;;
@@ -1751,6 +1896,11 @@ git ls-files -z -- 'ado-preflight-*.json' 'ado-extra-vars.json' '.vault_pass' 2>
     done
 
 git add -f -- ${files}
+
+echo "=== Credential gate: tracked and staged files ==="
+${JSON.stringify(process.execPath)} ${JSON.stringify(path.join(__dirname, 'src', 'credentialGateCli.mjs'))} --repo . --profile repo \
+  || { echo "Push blocked by the credential gate. Nothing was committed or pushed."; exit 3; }
+
 if git diff --cached --quiet; then
   echo "No changes to commit (already up to date)."
 else
@@ -2030,8 +2180,9 @@ function selectedComponentAppsFrom(data) {
   return [];
 }
 
-function pruneInactiveComponentApps(data) {
+function pruneInactiveComponentApps(data, { stepFourAuthoritative = false } = {}) {
   return pruneInactiveComponentAppsShared(data, {
+    stepFourAuthoritative,
     catalogs: {
       openshift: openshiftApps,
       rhel: rhelApps,
@@ -2150,7 +2301,7 @@ function defaultComponentConfig(component) {
       alerts_enabled: false,
       standalone_hostname: '',
       standalone_admin_user: 'admin',
-      standalone_admin_password: 'redhat123',
+      standalone_admin_password: '',
       standalone_http_port: 3000,
       standalone_ip_note: '192.168.0.66',
       standalone_rpm_path: '',
@@ -2165,7 +2316,7 @@ function defaultComponentConfig(component) {
   if (component === 'gitlab') {
     Object.assign(config, {
       hostname: '',
-      root_password: 'redhat123',
+      root_password: '',
       database_provision: true,
       postgres_storage: '',
       postgres_storage_size: '10Gi',
@@ -2174,7 +2325,7 @@ function defaultComponentConfig(component) {
       postgres_password: '',
       standalone_hostname: '',
       standalone_external_url: '',
-      standalone_root_password: 'redhat123',
+      standalone_root_password: '',
       standalone_edition: 'ce',
       standalone_http_port: 80,
       standalone_https_port: 443,
@@ -2211,6 +2362,7 @@ function defaultComponentConfig(component) {
 
   if (component === 'acs') {
     Object.assign(config, {
+      admin_password: '',
       namespace: 'stackrox',
       policies_source_type: 'git',
       policies_source: '',
@@ -2557,6 +2709,9 @@ function hydrateSelectedComponentConfigs(data) {
   data.component_config = Object.fromEntries(
     Object.entries(data.component_config).filter(([component]) => allowedConfig.has(component))
   );
+
+  // Self Service approved defaults mirror the VM form; no-op when it is not configured.
+  syncSelfServiceDefaults(data);
 
   ensureDefaultIngressConfig(data);
 
@@ -3614,6 +3769,10 @@ function yamlQuote(value) {
   return `'${text.replace(/'/g, "''")}'`;
 }
 
+function isEmptyMapping(value) {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0;
+}
+
 function toYaml(value, indent = 0) {
   const pad = ' '.repeat(indent);
   if (Array.isArray(value)) {
@@ -3623,13 +3782,18 @@ function toYaml(value, indent = 0) {
         const entries = Object.entries(item);
         if (entries.length === 0) return `${pad}- {}`;
         const [firstKey, firstValue] = entries[0];
-        const first = typeof firstValue === 'object' && firstValue !== null
-          ? `${pad}- ${firstKey}:\n${toYaml(firstValue, indent + 4)}`
-          : `${pad}- ${firstKey}: ${yamlScalar(firstValue)}`;
+        // An empty mapping is written `{}` (see below). A bare `key:` would be null.
+        const first = isEmptyMapping(firstValue)
+          ? `${pad}- ${firstKey}: {}`
+          : typeof firstValue === 'object' && firstValue !== null
+            ? `${pad}- ${firstKey}:\n${toYaml(firstValue, indent + 4)}`
+            : `${pad}- ${firstKey}: ${yamlScalar(firstValue)}`;
         const rest = entries.slice(1).map(([key, child]) => (
-          child && typeof child === 'object'
-            ? `${pad}  ${key}:\n${toYaml(child, indent + 4)}`
-            : `${pad}  ${key}: ${yamlScalar(child)}`
+          isEmptyMapping(child)
+            ? `${pad}  ${key}: {}`
+            : child && typeof child === 'object'
+              ? `${pad}  ${key}:\n${toYaml(child, indent + 4)}`
+              : `${pad}  ${key}: ${yamlScalar(child)}`
         ));
         return [first, ...rest].join('\n');
       }
@@ -3639,9 +3803,13 @@ function toYaml(value, indent = 0) {
 
   if (value && typeof value === 'object') {
     return Object.entries(value).map(([key, child]) => (
-      child && typeof child === 'object'
-        ? `${pad}${key}:\n${toYaml(child, indent + 2)}`
-        : `${pad}${key}: ${yamlScalar(child)}`
+      // An empty mapping is written `{}`. `none:` alone is null, and the installer reads a
+      // null platform.none as "no platform chosen" (O2, single-node platform none).
+      isEmptyMapping(child)
+        ? `${pad}${key}: {}`
+        : child && typeof child === 'object'
+          ? `${pad}${key}:\n${toYaml(child, indent + 2)}`
+          : `${pad}${key}: ${yamlScalar(child)}`
     )).join('\n');
   }
 
@@ -3659,17 +3827,14 @@ function yamlScalar(value) {
   return yamlQuote(text);
 }
 
+/**
+ * Disconnected registry image content sources, as install-config imageContentSources.
+ * One parser (src/imageContentSources.mjs) serves install-config generation, the
+ * validator and the Airgap Architect mapping. The old line splitter cut every mirror at
+ * its second colon, which dropped the port and path of "registry.example.com:5000/x".
+ */
 function parseMaybeYamlList(value) {
-  const text = String(value || '').trim();
-  if (!text) return [];
-  return text
-    .split('\n')
-    .map(line => line.replace(/^\s*-\s*/, '').trim())
-    .filter(Boolean)
-    .map(line => {
-      const [source, mirrors] = line.split(/\s*:\s*/, 2);
-      return mirrors ? { source, mirrors: splitList(mirrors) } : { source };
-    });
+  return usableImageContentSources(parseImageContentSources(value));
 }
 
 function normalizeAgentInstaller(input) {
@@ -3678,6 +3843,12 @@ function normalizeAgentInstaller(input) {
   data.cluster_name = data.cluster_name || 'ocp-dev';
   data.base_domain = data.base_domain || 'dev.rhlab';
   data.openshift_version = data.openshift_version || '4.18';
+  // O2: CPU architecture (installer values), the installer version the person declares, and
+  // two optional overrides. Empty means "automatic": the release profile decides.
+  data.architecture = String(data.architecture || '').trim() || 'amd64';
+  data.installer_version = String(data.installer_version || '').trim();
+  data.additional_trust_bundle_policy = String(data.additional_trust_bundle_policy || '').trim();
+  data.mirror_config_key = String(data.mirror_config_key || '').trim();
   data.platform = data.platform || 'baremetal';
   data.publish = data.publish || 'External';
   data.network_type = data.network_type || 'OVNKubernetes';
@@ -3699,10 +3870,17 @@ function normalizeAgentInstaller(input) {
   return data;
 }
 
-function validateAgentInstaller(input) {
+/**
+ * options.disconnected  run the disconnected-install configuration checks (O1). The caller
+ *                       passes it explicitly: the installer form does not store the mode.
+ * options.sanitized     the input is already placeholders (sanitized download), so the
+ *                       content checks do not apply.
+ */
+function validateAgentInstaller(input, options = {}) {
   const data = normalizeAgentInstaller(input);
   const errors = [];
   const warnings = [];
+  let checks = [];
   const required = [
     ['cluster_name', 'Cluster name is required.'],
     ['base_domain', 'Base domain is required.'],
@@ -3715,9 +3893,16 @@ function validateAgentInstaller(input) {
     ['pull_secret', 'Pull secret is required.'],
     ['ssh_public_key', 'SSH public key is required.']
   ];
+  // A single-node cluster uses platform none, which takes no VIPs (O2, verified for 4.18 to 4.20).
+  const singleNode = data.topology === 'sno';
+  const vipKeys = ['api_vip', 'ingress_vip'];
 
   for (const [key, message] of required) {
+    if (singleNode && vipKeys.includes(key)) continue;
     if (!String(data[key] || '').trim()) errors.push(message);
+  }
+  if (singleNode && vipKeys.some((key) => String(data[key] || '').trim())) {
+    warnings.push('Single node uses platform none, which takes no API or ingress VIP. The VIP values are not written to install-config.yaml.');
   }
 
   for (const [key, label] of [
@@ -3728,10 +3913,10 @@ function validateAgentInstaller(input) {
     if (!parseCidr(data[key])) errors.push(`${label} is not a valid CIDR.`);
   }
 
-  if (data.api_vip && !ipInCidr(data.api_vip, data.machine_network_cidr)) {
+  if (!singleNode && data.api_vip && !ipInCidr(data.api_vip, data.machine_network_cidr)) {
     errors.push('API VIP must be inside the machine network CIDR.');
   }
-  if (data.ingress_vip && !ipInCidr(data.ingress_vip, data.machine_network_cidr)) {
+  if (!singleNode && data.ingress_vip && !ipInCidr(data.ingress_vip, data.machine_network_cidr)) {
     errors.push('Ingress VIP must be inside the machine network CIDR.');
   }
   if (data.rendezvous_ip && !ipInCidr(data.rendezvous_ip, data.machine_network_cidr)) {
@@ -3743,6 +3928,17 @@ function validateAgentInstaller(input) {
   } catch {
     errors.push('Pull secret must be valid JSON.');
   }
+
+  // Same parser the install-config and the airgap mapping use, so a mapping that is
+  // malformed is rejected here instead of being silently truncated or dropped.
+  parseImageContentSources(data.disconnected_registry).errors.forEach((message) => {
+    errors.push(`Disconnected registry image content sources: ${message}`);
+  });
+
+  // O2: release, architecture, mirror configuration and trust policy, decided once.
+  const context = buildAgentInstallContext(data, { disconnected: options.disconnected === true, now: options.now });
+  errors.push(...context.errors);
+  warnings.push(...context.warnings);
 
   if (data.ssh_public_key && !isValidSshKey(data.ssh_public_key)) {
     errors.push('SSH public key must start with ssh-rsa, ssh-ed25519, or ecdsa-sha2-nistp*.');
@@ -3759,7 +3955,7 @@ function validateAgentInstaller(input) {
 
   const hostnames = new Set();
   const macs = new Set();
-  const ips = new Set([data.api_vip, data.ingress_vip, data.rendezvous_ip].filter(Boolean));
+  const ips = new Set((singleNode ? [data.rendezvous_ip] : [data.api_vip, data.ingress_vip, data.rendezvous_ip]).filter(Boolean));
 
   data.nodes.forEach((node, index) => {
     const label = node.hostname || `node ${index + 1}`;
@@ -3829,67 +4025,99 @@ function validateAgentInstaller(input) {
     }
   }
 
-  return { valid: errors.length === 0, errors, warnings, config: data };
+  if (options.disconnected === true && options.sanitized !== true) {
+    const disconnected = checkDisconnectedInstall(data, { now: options.now });
+    errors.push(...disconnected.errors);
+    warnings.push(...disconnected.warnings);
+    checks = disconnected.checks;
+  }
+
+  return {
+    valid: errors.length === 0,
+    errors,
+    warnings,
+    checks,
+    releaseChecks: context.releaseChecks,
+    config: data,
+    context
+  };
 }
 
-function buildInstallConfig(config) {
-  const masters = config.nodes.filter(node => node.role === 'master').length;
-  const workers = config.nodes.filter(node => node.role === 'worker').length;
-  const doc = {
-    apiVersion: 'v1',
-    baseDomain: config.base_domain,
-    metadata: { name: config.cluster_name },
-    compute: [
-      {
-        name: 'worker',
-        replicas: config.topology === 'sno' ? 0 : workers,
-        architecture: 'amd64',
-        hyperthreading: 'Enabled',
-        platform: {}
-      }
-    ],
-    controlPlane: {
-      name: 'master',
-      replicas: masters,
-      architecture: 'amd64',
-      hyperthreading: 'Enabled',
-      platform: {}
-    },
-    networking: {
-      networkType: config.network_type,
-      clusterNetwork: [
-        {
-          cidr: config.cluster_network_cidr,
-          hostPrefix: Number(config.cluster_network_host_prefix || 24)
-        }
-      ],
-      machineNetwork: [{ cidr: config.machine_network_cidr }],
-      serviceNetwork: [config.service_network_cidr]
-    },
-    platform: {
-      baremetal: {
-        apiVIP: config.api_vip,
-        ingressVIPs: [config.ingress_vip]
-      }
-    },
-    publish: config.publish || 'External',
-    pullSecret: config.pull_secret,
-    sshKey: config.ssh_public_key
+/**
+ * The decisions O2 makes once per configuration, shared by validation, install-config
+ * generation and the artifacts: which release profile applies, the mirror configuration, the
+ * trust bundle analysis and the trust policy. Nothing here reads a registry or runs a binary.
+ *
+ * Holds no secret: counts, hosts, dates and public-certificate fingerprints.
+ */
+function buildAgentInstallContext(data, { disconnected = false, now } = {}) {
+  const errors = [];
+  const warnings = [];
+  const selection = validateReleaseSelection({
+    version: data.openshift_version,
+    architecture: data.architecture,
+    installerVersion: data.installer_version
+  });
+  errors.push(...selection.errors);
+  warnings.push(...selection.warnings);
+
+  const mirror = buildMirrorConfig({
+    disconnectedRegistry: data.disconnected_registry,
+    mirrorKey: data.mirror_config_key
+  });
+  errors.push(...mirror.errors);
+  // Mapping warnings are about a disconnected mirror. A connected install that types a
+  // mapping keeps working as before and is not nagged about its registry.
+  if (disconnected) warnings.push(...mirror.warnings);
+
+  const hasBundle = Boolean(String(data.additional_trust_bundle || '').trim());
+  const profile = selection.profile || selectReleaseProfile('4.20').profile;
+  const trustPolicy = resolveTrustPolicy({
+    profile,
+    disconnected,
+    hasBundle,
+    requested: data.additional_trust_bundle_policy
+  });
+  errors.push(...trustPolicy.errors);
+  warnings.push(...trustPolicy.warnings);
+
+  const trustAnalysis = analyzeTrustBundle(data.additional_trust_bundle, {
+    hosts: mirror.registries.map((row) => row.host),
+    now: now instanceof Date ? now : new Date()
+  });
+
+  return {
+    errors,
+    warnings,
+    selection,
+    profile,
+    mirror,
+    trustPolicy,
+    trustAnalysis,
+    releaseChecks: selection.checks
   };
+}
 
-  if (config.proxy_http || config.proxy_https || config.proxy_no_proxy) {
-    doc.proxy = {};
-    if (config.proxy_http) doc.proxy.httpProxy = config.proxy_http;
-    if (config.proxy_https) doc.proxy.httpsProxy = config.proxy_https;
-    if (config.proxy_no_proxy) doc.proxy.noProxy = config.proxy_no_proxy;
+/**
+ * install-config.yaml text. The document comes from src/installConfigDocument.mjs and the
+ * decisions behind it (release profile, mirror configuration, trust policy) from
+ * buildAgentInstallContext, so validation, the preview and the bundle write the same file.
+ *
+ * options.maskSecrets  preview: withhold the pull secret, SSH key and trust bundle
+ * options.disconnected the installation is disconnected (decides the trust policy default)
+ * options.context      a context already built for this config (generate passes it)
+ */
+function buildInstallConfig(config, options = {}) {
+  const context = options.context || buildAgentInstallContext(config, { disconnected: options.disconnected === true });
+  const doc = buildInstallConfigDocument(config, {
+    profile: context.profile,
+    mirror: context.mirror,
+    trust: context.trustPolicy
+  });
+  if (options.maskSecrets === true) {
+    // Preview only: the browser shows the structure, never the credentials.
+    maskInstallConfigDocument(doc);
   }
-  if (config.additional_trust_bundle) {
-    doc.additionalTrustBundlePolicy = 'Proxyonly';
-    doc.additionalTrustBundle = config.additional_trust_bundle;
-  }
-  const imageSources = parseMaybeYamlList(config.disconnected_registry);
-  if (imageSources.length > 0) doc.imageContentSources = imageSources;
-
   return `---\n${toYaml(doc)}\n`;
 }
 
@@ -4108,19 +4336,65 @@ function buildAgentConfig(config) {
   return `---\n${toYaml(doc)}\n`;
 }
 
-function generateAgentInstallerFiles(input) {
-  const validation = validateAgentInstaller(input);
-  if (!validation.valid) return validation;
+function generateAgentInstallerFiles(input, options = {}) {
+  const validation = validateAgentInstaller(input, options);
+  if (!validation.valid) {
+    // The normalized config holds the pull secret and SSH key. A failed result never returns it.
+    const { config: _config, context: _context, ...failure } = validation;
+    return failure;
+  }
   const config = validation.config;
+  const disconnected = options.disconnected === true;
   const additionalManifests = buildKernelArgumentManifests(config);
+  // The real files are built first. The artifacts carry their checksums, so the preview, the
+  // bundle and the manifest all describe the same bytes. Only the preview text is masked.
+  const installConfigReal = buildInstallConfig(config, { context: validation.context });
+  const agentConfig = buildAgentConfig(config);
+  const artifacts = assembleInstallArtifacts({
+    config,
+    disconnected,
+    selection: validation.context.selection,
+    mirror: validation.context.mirror,
+    trustAnalysis: validation.context.trustAnalysis,
+    trustPolicy: validation.context.trustPolicy,
+    installConfigYaml: installConfigReal,
+    agentConfigYaml: agentConfig,
+    additionalManifests,
+    // Same default the bundle used before O2: the first mirror the person typed.
+    registryUrl: registryUrlFromAgentConfig(config, options.registryUrl),
+    registryMode: options.registryMode,
+    media: options.media
+  });
+  if (!artifacts.ok) {
+    return { valid: false, errors: artifacts.errors, warnings: [...validation.warnings, ...artifacts.warnings], checks: validation.checks };
+  }
   return {
     valid: true,
     errors: [],
-    warnings: validation.warnings,
-    installConfig: buildInstallConfig(config),
-    agentConfig: buildAgentConfig(config),
+    warnings: [...validation.warnings, ...artifacts.warnings],
+    checks: validation.checks,
+    releaseChecks: validation.releaseChecks,
+    installConfig: options.maskSecrets === true
+      ? buildInstallConfig(config, { context: validation.context, maskSecrets: true })
+      : installConfigReal,
+    agentConfig,
     additionalManifests,
-    kernelArgumentsPreview: additionalManifests['openshift/99-assisted-kernel-arguments.yaml'] || ''
+    kernelArgumentsPreview: additionalManifests['openshift/99-assisted-kernel-arguments.yaml'] || '',
+    artifacts: {
+      ok: artifacts.ok,
+      errors: artifacts.errors,
+      imageset: artifacts.files['imageset-config.yaml'] || '',
+      postInstall: {
+        idms: artifacts.files['post-install/idms-preflight-preview.yaml'] || '',
+        itms: artifacts.files['post-install/itms-preflight-preview.yaml'] || ''
+      },
+      transfer: artifacts.files['TRANSFER.md'] || '',
+      manifest: artifacts.manifestYaml,
+      checksums: artifacts.checksums,
+      requirements: artifacts.requirements,
+      inventory: artifacts.inventory,
+      release: artifacts.manifest.release
+    }
   };
 }
 
@@ -4197,27 +4471,13 @@ function mapPreflightAgentToArchitectState(agentInput) {
     buildArchitectHostNode(node, index, config.machine_network_cidr)
   ));
 
-  const mirrorSources = [];
-  const disconnected = String(config.disconnected_registry || '').trim();
-  if (disconnected) {
-    disconnected.split('\n').forEach(line => {
-      const trimmed = line.trim();
-      if (!trimmed || trimmed.startsWith('#')) return;
-      const mirrorMatch = trimmed.match(/mirrors:\s*(\S+)/i);
-      const sourceMatch = trimmed.match(/source:\s*(\S+)/i);
-      if (sourceMatch) {
-        mirrorSources.push({
-          source: sourceMatch[1],
-          mirrors: mirrorMatch ? [mirrorMatch[1]] : []
-        });
-      }
-    });
-  }
+  // The documented "source: mirror" lines, plus the keyword and YAML spellings.
+  const mirrorSources = parseMaybeYamlList(config.disconnected_registry);
 
   return {
     blueprint: {
       platform: 'Bare Metal',
-      arch: 'x86_64',
+      arch: ({ amd64: 'x86_64', arm64: 'aarch64', ppc64le: 'ppc64le', s390x: 's390x' })[config.architecture] || 'x86_64',
       baseDomain: config.base_domain || 'example.com',
       clusterName: config.cluster_name || 'ocp-dev',
       version: patchVersion,
@@ -4297,67 +4557,6 @@ function mapPreflightAgentToArchitectState(agentInput) {
       topology: config.topology || 'ha'
     }
   };
-}
-
-function buildOcMirrorImagesetHint(architectState) {
-  const channel = architectState?.version?.selectedChannel
-    || architectState?.release?.channel
-    || '4.16';
-  const patch = architectState?.version?.selectedVersion
-    || architectState?.release?.patchVersion
-    || `${channel}.0`;
-  return {
-    apiVersion: 'mirror.openshift.io/v2alpha1',
-    kind: 'ImageSetConfiguration',
-    metadata: {
-      name: `ado-preflight-${architectState?.blueprint?.clusterName || 'cluster'}`
-    },
-    mirror: {
-      platform: {
-        channels: [
-          {
-            name: `stable-${channel}`,
-            type: 'ocp',
-            minVersion: patch,
-            maxVersion: patch
-          }
-        ],
-        graph: true
-      },
-      // Operators expanded by ado-airgap-architect when AIRGAP_ARCHITECT_URL is set.
-      operators: []
-    },
-    hint: {
-      platform: 'baremetal',
-      installMethod: 'agent',
-      ocpVersion: patch,
-      note: 'oc-mirror imageset for disconnected install. Preflight owns the form; airgap fills installer pieces.'
-    }
-  };
-}
-
-/** Minimal YAML for ImageSetConfiguration (no js-yaml dependency in preflight). */
-function imagesetHintToYaml(hint) {
-  const channel = hint?.mirror?.platform?.channels?.[0] || {};
-  const name = hint?.metadata?.name || 'ado-preflight-cluster';
-  const lines = [
-    'apiVersion: mirror.openshift.io/v2alpha1',
-    'kind: ImageSetConfiguration',
-    'metadata:',
-    `  name: ${name}`,
-    'mirror:',
-    '  platform:',
-    '    channels:',
-    `    - name: ${channel.name || 'stable-4.16'}`,
-    '      type: ocp',
-    `      minVersion: ${channel.minVersion || '4.16.0'}`,
-    `      maxVersion: ${channel.maxVersion || channel.minVersion || '4.16.0'}`,
-    '    graph: true',
-    '  operators: []',
-    '  additionalImages: []',
-    ''
-  ];
-  return lines.join('\n');
 }
 
 function buildLocalAirgapFieldManual(architectState, generated) {
@@ -4479,106 +4678,151 @@ function postJson(urlString, payload, timeoutMs = 30000) {
 }
 
 async function mapAirgapArchitectHandoff(body) {
+  // Every sensitive value the caller submitted. The response is built from named fields
+  // (src/airgapMapResponse.mjs) and then swept for these values, so a credential that
+  // reaches a message, an imageset or a companion reply still cannot leave this endpoint.
+  const submittedSecrets = collectSensitiveValues(body);
   const agentInput = extractAgentInstallerInput(body);
   const generated = generateAgentInstallerFiles(agentInput);
   const architectState = mapPreflightAgentToArchitectState(
     generated.valid ? normalizeAgentInstaller(agentInput) : agentInput
   );
-  const imagesetHint = buildOcMirrorImagesetHint(architectState);
+  // The same builder the Install OpenShift preview and the bundle use (src/imagesetBuilder.mjs).
+  // A minor stays a range; it is never turned into X.Y.0.
+  const agentForImageset = normalizeAgentInstaller(agentInput);
+  const agentImageset = buildImageSet({
+    version: agentForImageset.openshift_version,
+    architecture: agentForImageset.architecture,
+    clusterName: agentForImageset.cluster_name,
+    variant: 'agent'
+  });
+  const imagesetHint = agentImageset.document
+    ? {
+        ...agentImageset.document,
+        hint: {
+          platform: 'baremetal',
+          installMethod: 'agent',
+          ocpVersion: agentForImageset.openshift_version,
+          architecture: agentForImageset.architecture,
+          note: 'oc-mirror imageset for disconnected install. Preflight owns the form; airgap fills installer pieces.'
+        }
+      }
+    : null;
 
-  // Preflight owns the form → install/agent YAML.
-  // Airgap fills disconnected installer pieces (imageset + field manual; remote may enrich).
-  let imagesetConfigYaml = imagesetHintToYaml(imagesetHint);
+  // AutoShift installation methods add content the base imageset does not carry. The
+  // default Agent-Based Installer is untouched: `autoshiftAirgap.autoshift` is false and
+  // nothing below changes its imageset.
+  const airgapSource = body && body.openshift?.agent_installer
+    ? body
+    : { ...(body && typeof body === 'object' ? body : {}), openshift: { agent_installer: agentInput } };
+  const autoshiftAirgap = buildAutoshiftAirgapMap(airgapSource);
+  if (autoshiftAirgap.autoshift && autoshiftAirgap.operators.length) {
+    architectState.operators = { selected: companionOperatorSelection(autoshiftAirgap) };
+  }
+
+  // Preflight owns the form → install/agent YAML (/api/openshift-agent/generate).
+  // This endpoint returns only the disconnected pieces: imageset + field manual.
+  let imagesetConfigYaml = autoshiftAirgap.autoshift && !autoshiftAirgap.errors.length
+    ? renderAutoshiftImageSet(autoshiftAirgap, { name: `ado-preflight-${architectState?.blueprint?.clusterName || 'cluster'}` })
+    : agentImageset.yaml;
   let fieldManual = buildLocalAirgapFieldManual(architectState, generated);
 
-  const result = {
+  const warnings = [
+    ...(generated.warnings || []),
+    ...(generated.valid
+      ? []
+      : ['Agent validation failed; airgap installer pieces still returned for editing.'])
+  ];
+  autoshiftAirgap.errors.forEach((message) => warnings.push(`Airgap mapping: ${message}`));
+  if (!agentImageset.ok) agentImageset.errors.forEach((message) => warnings.push(`Imageset: ${message}`));
+  else agentImageset.warnings.forEach((message) => warnings.push(message));
+
+  const baseUrl = String(process.env.AIRGAP_ARCHITECT_URL || '').trim().replace(/\/+$/, '');
+  const parts = {
     valid: generated.valid,
     errors: generated.errors || [],
-    warnings: [
-      ...(generated.warnings || []),
-      ...(generated.valid
-        ? []
-        : ['Agent validation failed; airgap installer pieces still returned for editing.'])
-    ],
+    warnings,
     mode: 'local',
-    role: {
-      form: 'ado-preflight-ui',
-      installerPieces: 'ado-airgap-architect'
-    },
-    architectUrl: process.env.AIRGAP_ARCHITECT_URL || null,
     architectState,
-    installConfig: generated.installConfig || null,
-    agentConfig: generated.agentConfig || null,
-    additionalManifests: generated.additionalManifests || {},
     imagesetHint,
-    imagesetConfigYaml,
-    fieldManual,
-    installerPieces: {
-      'install-config.yaml': generated.installConfig || '',
-      'agent-config.yaml': generated.agentConfig || '',
-      'imageset-config.yaml': imagesetConfigYaml,
-      'FIELD_MANUAL.md': fieldManual
-    },
+    autoshiftAirgap,
+    companion: { configured: Boolean(baseUrl), origin: companionOrigin(baseUrl) },
     remote: null,
     remoteDiffSummary: null
   };
+  const finish = () => {
+    const stripped = stripUnsupportedImageSetMetadata(imagesetConfigYaml);
+    if (stripped.removedMetadata) {
+      imagesetConfigYaml = stripped.yaml;
+      warnings.push('Removed `metadata` from the imageset: oc-mirror v2alpha1 does not define it.');
+    }
+    if (stripped.unsupportedTopLevel.length) {
+      warnings.push(
+        `The imageset has top-level field(s) oc-mirror v2alpha1 does not define: ${stripped.unsupportedTopLevel.join(', ')}. `
+        + 'oc-mirror v2 takes the destination on the command line. Review before mirroring.'
+      );
+    }
+    return buildAirgapMapResponse({ ...parts, imagesetConfigYaml, fieldManual, warnings }, submittedSecrets);
+  };
 
-  const baseUrl = String(process.env.AIRGAP_ARCHITECT_URL || '').trim().replace(/\/+$/, '');
   if (!baseUrl) {
-    result.warnings.push(
+    warnings.push(
       'AIRGAP_ARCHITECT_URL unset — using local imageset stub + field manual. '
       + 'Start ado-airgap-architect on :8081 and set AIRGAP_ARCHITECT_URL to enrich installer pieces.'
     );
-    return result;
+    return finish();
   }
 
-  result.mode = 'remote';
+  parts.mode = 'remote';
   try {
-    const remote = await postJson(`${baseUrl}/api/generate`, { state: architectState });
-    result.remote = {
-      ok: remote.ok,
-      status: remote.status,
-      body: remote.body
-    };
-    result.remoteDiffSummary = summarizeArchitectRemoteDiff(architectState, remote.body);
+    // The companion only copies credentials into an install-config Preflight discards, so
+    // it is sent none: no pull secret, SSH public key or trust bundle.
+    const remote = await postJson(`${baseUrl}/api/generate`, { state: credentialFreeArchitectState(architectState) });
+    const files = remote.body?.files && typeof remote.body.files === 'object' ? remote.body.files : {};
+    parts.remote = { ok: remote.ok, status: remote.status, files: Object.keys(files) };
+    parts.remoteDiffSummary = summarizeArchitectRemoteDiff(architectState, remote.body);
     if (!remote.ok) {
-      result.warnings.push(
+      warnings.push(
         `Airgap companion generate returned HTTP ${remote.status}. Local installer pieces still available.`
       );
     } else {
-      const files = remote.body?.files || {};
-      // Keep preflight form YAML as source of truth for install/agent.
+      // Keep preflight form YAML as source of truth for install/agent (not returned here).
       // Take disconnected pieces from the companion when present.
-      if (files['imageset-config.yaml']) {
+      if (typeof files['imageset-config.yaml'] === 'string' && files['imageset-config.yaml']) {
         imagesetConfigYaml = files['imageset-config.yaml'];
-        result.imagesetConfigYaml = imagesetConfigYaml;
+        if (autoshiftAirgap.autoshift && autoshiftAirgap.additionalImages.length) {
+          // The companion cannot write additionalImages, so Preflight adds them.
+          const merged = mergeAdditionalImages(imagesetConfigYaml, autoshiftAirgap.additionalImages);
+          if (merged) {
+            imagesetConfigYaml = merged;
+          } else {
+            warnings.push(
+              'The companion imageset has no empty additionalImages list to extend, so the AutoShift charts and images were not merged into it. '
+              + 'Use the Preflight imageset instead.'
+            );
+          }
+        }
       }
-      if (files['FIELD_MANUAL.md']) {
+      if (agentImageset.release?.rangeKind === 'minor' && typeof files['imageset-config.yaml'] === 'string' && files['imageset-config.yaml']) {
+        warnings.push(
+          `The companion needs a full release, so it was given ${architectState?.version?.selectedVersion || 'the first patch release'} for ${agentForImageset.openshift_version}. `
+          + `Its imageset mirrors that one release. The Preflight imageset covers ${agentImageset.release.minVersion} to ${agentImageset.release.maxVersion}. Enter a full release to make them agree.`
+        );
+      }
+      if (typeof files['FIELD_MANUAL.md'] === 'string' && files['FIELD_MANUAL.md']) {
         fieldManual = files['FIELD_MANUAL.md'];
-        result.fieldManual = fieldManual;
       }
-      result.installerPieces = {
-        'install-config.yaml': generated.installConfig || files['install-config.yaml'] || '',
-        'agent-config.yaml': generated.agentConfig || files['agent-config.yaml'] || '',
-        'imageset-config.yaml': imagesetConfigYaml,
-        'FIELD_MANUAL.md': fieldManual,
-        ...Object.fromEntries(
-          Object.entries(files).filter(([name]) => (
-            !['install-config.yaml', 'agent-config.yaml', 'imageset-config.yaml', 'FIELD_MANUAL.md'].includes(name)
-          ))
-        )
-      };
-      result.warnings.push(
-        `Airgap companion at ${baseUrl} filled installer pieces `
-        + `(${Object.keys(result.installerPieces).join(', ')}).`
+      warnings.push(
+        `Airgap companion at ${parts.companion.origin || 'the configured address'} filled the imageset and field manual. `
+        + 'Its other files are listed by name only.'
       );
     }
   } catch (err) {
-    result.warnings.push(`Airgap companion generate failed: ${err.message}`);
-    result.remote = { ok: false, error: err.message };
+    warnings.push(`Airgap companion generate failed: ${safeErrorText(err)}`);
+    parts.remote = { ok: false, error: safeErrorText(err), files: [] };
   }
 
-  return result;
+  return finish();
 }
 
 function intToIp(value) {
@@ -4745,12 +4989,16 @@ function buildSanitizedAgentReadme() {
   ].join('\n');
 }
 
-function generateSanitizedAgentInstallerFiles(input) {
-  const validation = validateAgentInstaller(input);
-  if (!validation.valid) return validation;
+function generateSanitizedAgentInstallerFiles(input, options = {}) {
+  const validation = validateAgentInstaller(input, options);
+  if (!validation.valid) {
+    const { config: _config, context: _context, ...failure } = validation;
+    return failure;
+  }
   const sanitized = sanitizeAgentInstallerConfig(validation.config);
-  // Sanitized config uses placeholder secrets that still pass schema checks.
-  const sanitizedValidation = validateAgentInstaller(sanitized);
+  // Sanitized config uses placeholder secrets that still pass schema checks. The
+  // disconnected content checks do not apply to placeholders; the real input passed them above.
+  const sanitizedValidation = validateAgentInstaller(sanitized, { sanitized: true });
   if (!sanitizedValidation.valid) {
     return {
       valid: false,
@@ -4771,7 +5019,7 @@ function generateSanitizedAgentInstallerFiles(input) {
       'Sanitized download redacts customer hostnames, IPs, MACs, secrets, certs, and tokens.'
     ],
     sanitized: true,
-    installConfig: buildInstallConfig(config),
+    installConfig: buildInstallConfig(config, { disconnected: options.disconnected === true }),
     agentConfig: buildAgentConfig(config),
     additionalManifests,
     kernelArgumentsPreview: additionalManifests['openshift/99-assisted-kernel-arguments.yaml'] || '',
@@ -5001,6 +5249,7 @@ function stopActiveRun(signal = 'SIGTERM') {
   if (!child || child.killed) return false;
   try {
     child.kill(signal);
+    releaseRunVaultFile(); // cancel: the password file goes with the process
     return true;
   } catch (err) {
     event(`Failed to stop active run: ${err.message}`);
@@ -5013,6 +5262,7 @@ function flushWorkspace({ wipeCollections = false } = {}) {
   const noted = [];
   bootstrapEpoch += 1;
   const killed = stopActiveRun('SIGTERM');
+  releaseRunVaultFile();
   if (killed) noted.push('stopped active bootstrap/playbook process');
   // Best-effort: leftover ansible from a previous broken run.
   for (const pattern of [
@@ -5125,7 +5375,7 @@ function ensureStarterFiles(repoDir, envName) {
     generate_env_vars_use_aap: true
     generate_env_vars_encrypt_vault_files: true
     bootstrap_generate_env_vars_encrypt_vault_files: true
-    bootstrap_generate_env_vars_vault_password_file: "{{ vault_password_file | default('.vault_pass') }}"
+    bootstrap_generate_env_vars_vault_password_file: "{{ vault_password_file | default(lookup('ansible.builtin.env', 'ANSIBLE_VAULT_PASSWORD_FILE', default='')) }}"
     bootstrap_hub_update_collection_only: "{{ bootstrap_hub_update_collection_only | default(false) | bool }}"
     bootstrap_generate_env_vars_hub_ado_collection_path: "/workspace/ado-source"
 
@@ -6065,7 +6315,7 @@ function componentKeyFromPlaybook(playbookPath) {
 function redactGroupVarsText(fileName, text) {
   const raw = String(text || '');
   if (raw.startsWith('$ANSIBLE_VAULT')) {
-    return '# Ansible Vault encrypted — contents hidden in explain.\n# Decrypt with --vault-password-file .vault_pass when the playbook runs.\n';
+    return '# Ansible Vault encrypted — contents hidden in explain.\n# Decrypt with the Vault mechanism of the run (ANSIBLE_VAULT_PASSWORD_FILE or --vault-password-file) when the playbook runs.\n';
   }
   let out = raw
     .replace(/-----BEGIN [^-]+-----[\s\S]*?-----END [^-]+-----/g, '-----BEGIN …-----\n(redacted PEM)\n-----END …-----')
@@ -6186,6 +6436,10 @@ app.post('/api/components/preview', (req, res) => {
 });
 
 app.post('/api/components/run', async (req, res) => {
+  // A focused run_scope is not executable yet (C1). Rejected here, never run as "everything".
+  const runScopeGuard = guardExecutionRunScope(req.body);
+  if (!runScopeGuard.ok) return res.status(runScopeGuard.status).json(runScopeGuard.body);
+  req.body = runScopeGuard.body;
   if (bootstrapRunning) return res.status(409).json({ error: 'A run is already in progress.' });
   if (latestDebug?.result?.mode === 'simulation') {
     return res.status(403).json({
@@ -6196,11 +6450,27 @@ app.post('/api/components/run', async (req, res) => {
   }
   let request;
   let context;
+  const componentVaultPassword = String(req.body?.vault_password ?? '').trim();
   try {
     request = componentRequestFile(req.body);
     previewComponentCommands(request.file); // Validate every selected step before any mutation.
     context = { ...localComponentContext };
+    const vaultRuntime = await loadVaultRuntime();
+    if (!componentVaultPassword && context.repoDir && vaultRuntime.repoHasVaultEncryptedFiles(context.repoDir)) {
+      const missing = new Error(
+        'The Vault password is required to run selected playbooks. It is kept only for the duration of the run '
+        + '(Credentials → Vault).'
+      );
+      missing.statusCode = 400;
+      throw missing;
+    }
+    if (componentVaultPassword) {
+      releaseRunVaultFile();
+      runVaultHandle = vaultRuntime.createVaultPasswordFile(componentVaultPassword);
+      context.env = { ...context.env, ...vaultRuntime.vaultFileEnv(runVaultHandle) };
+    }
   } catch (err) {
+    releaseRunVaultFile();
     if (request) fs.rmSync(request.directory, { recursive: true, force: true });
     const status = err.statusCode || 400;
     return res.status(status).json({ error: err.stderr ? String(err.stderr).trim() : err.message });
@@ -6248,6 +6518,7 @@ app.post('/api/components/run', async (req, res) => {
     append(`Component execution failed: ${err.message}\n`);
     event('Bootstrap finished exitCode=2');
   } finally {
+    releaseRunVaultFile(); // success, failure and exceptions
     bootstrapRunning = false;
     bootstrapStartedAt = null;
     fs.rmSync(request.directory, { recursive: true, force: true });
@@ -6262,7 +6533,30 @@ app.get('/api/events', (req, res) => {
   res.type('text/plain').send(latestEvents);
 });
 
+/**
+ * kubernetes.core AAP post-install verification result (written during Run AAP Install).
+ * Poll while Bootstrap/components run; never invents Gateway URLs.
+ */
+app.get('/api/bootstrap/aap-install-verify', (req, res) => {
+  const repoDir = latestDebug.repoDir
+    || localComponentContext?.repoDir
+    || path.join(workRoot, 'bootstrap-sample');
+  const read = readAapInstallVerifyResult(repoDir);
+  return res.json({
+    ok: read.ok,
+    path: read.path,
+    result: read.result,
+    error: read.error,
+    bootstrapRunning: Boolean(bootstrapRunning),
+    runId: latestDebug.runSnapshot?.runId || latestDebug.result?.runId || null
+  });
+});
+
 app.get('/api/bootstrap/result', (req, res) => {
+  const repoDirForVerify = latestDebug.repoDir
+    || localComponentContext?.repoDir
+    || path.join(workRoot, 'bootstrap-sample');
+  const aapInstallVerify = readAapInstallVerifyResult(repoDirForVerify);
   if (bootstrapRunning && !latestDebug.result) {
     const snap = latestDebug.runSnapshot || {};
     return res.status(202).json({
@@ -6277,11 +6571,17 @@ app.get('/api/bootstrap/result', (req, res) => {
       environment: snap.environment || '',
       preflightWritten: snap.preflightWritten === true,
       processActive: Boolean(activeRunChild) || bootstrapRunning,
-      persisted: true
+      persisted: true,
+      aapInstallVerify: aapInstallVerify.result || null
     });
   }
   if (latestDebug.result) {
-    return res.json(latestDebug.result);
+    return res.json({
+      ...latestDebug.result,
+      aapInstallVerify: aapInstallVerify.result
+        || latestDebug.result.aapInstallVerify
+        || null
+    });
   }
   // Idle process but a prior run may still be on disk (after restart).
   return getRunStore().then((m) => {
@@ -6909,6 +7209,656 @@ app.post('/api/openshift/ping', async (req, res) => {
     event(`OpenShift ping failed: ${err.message}`);
     return res.status(502).json({ error: err.message });
   }
+});
+
+/**
+ * Read-only OpenShift Virtualization check for the OpenShift Virt VM form.
+ * GET requests only, through a transport that has no other method. API versions
+ * come from API discovery, not from constants. Missing permission, a rejected
+ * token and an unreachable API are reported as what they are (access denied,
+ * unable to verify), never as "not installed". The token is not logged or returned.
+ */
+app.post('/api/openshift/virtualization-check', async (req, res) => {
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  if (!apiHost || !token) {
+    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+  }
+  const { get } = createOpenshiftTransport({ apiHost, token, skipTls });
+  const result = await runVirtualizationCheck({ get });
+  event(`OpenShift Virtualization check @ ${safeApiHost(apiHost)}: ${result.status}`);
+  return res.json({ ...result, apiHost: safeApiHost(apiHost), checkedAt: new Date().toISOString() });
+});
+
+/**
+ * Read-only discovery for the OpenShift Virt VM form (Discover OpenShift resources).
+ * The runner is handed only the transport's GET, so it cannot send anything else.
+ * Each resource ends in its own state (found, none found, API not installed,
+ * authentication failed, access denied, unavailable), so one unreadable list makes
+ * the result partial instead of failing it. Quota, limit range and VM reads happen
+ * only for the namespaces the click names. The token is not logged or returned.
+ */
+app.post('/api/openshift/virt-discovery', async (req, res) => {
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  const sourceNamespace = String(req.body?.source_namespace || '').trim();
+  if (!apiHost || !token) {
+    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+  }
+  const namespaces = cleanNamespaceList(req.body?.namespaces ?? req.body?.namespace);
+  const vmName = String(req.body?.vm_name || '').trim().slice(0, 253);
+  const { get } = createOpenshiftTransport({ apiHost, token, skipTls });
+  const discovery = await runVirtDiscovery({
+    get,
+    sourceNamespace: sourceNamespace || undefined,
+    namespaces,
+    vmName
+  });
+  const unreadable = Object.entries(discovery.resources || {})
+    .filter(([, section]) => ['unauthorized', 'access_denied', 'unavailable'].includes(section.state))
+    .map(([key]) => key);
+  event(
+    `OpenShift Virt discovery @ ${safeApiHost(apiHost)}: ${discovery.status}, `
+    + `${discovery.namespaces.length} namespaces, ${discovery.storageClasses.length} storage classes, `
+    + `${discovery.networkAttachments.length} attachments, ${discovery.guestOsImages.length} images, `
+    + `${discovery.instanceTypes.length} instance types`
+    + (unreadable.length ? `; unreadable: ${unreadable.join(', ')}` : '')
+  );
+  return res.json({ ...discovery, apiHost: safeApiHost(apiHost), checkedAt: discovery.discoveredAt });
+});
+
+/**
+ * Verify create permissions (explicit click only).
+ * The one Preflight request that is not a GET: SelfSubjectAccessReview, POSTed to
+ * the single approved path by the transport, which refuses any other path or body.
+ * The API server answers each review and discards it, so nothing is created. It
+ * checks only the namespaces named in the request (the selected one, plus any the
+ * user added), never every discovered namespace. The token is not logged or returned.
+ */
+app.post('/api/openshift/virt-permissions', async (req, res) => {
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  if (!apiHost || !token) {
+    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+  }
+  const namespaces = cleanNamespaceList(req.body?.namespaces ?? req.body?.namespace, MAX_PERMISSION_NAMESPACES);
+  if (!namespaces.length) {
+    return res.status(400).json({ error: 'Choose a namespace before verifying permissions.' });
+  }
+  const transport = createOpenshiftTransport({ apiHost, token, skipTls });
+  const result = await runPermissionVerification({
+    get: transport.get,
+    selfSubjectAccessReview: transport.selfSubjectAccessReview,
+    namespaces,
+    sourceNamespace: String(req.body?.source_namespace || '').trim() || undefined,
+    networkMode: String(req.body?.network_mode || '').trim() || undefined
+  });
+  event(
+    `OpenShift Virt permission check @ ${safeApiHost(apiHost)}: `
+    + result.namespaces.map((item) => `${item.namespace}=${item.overall}`).join(', ')
+  );
+  return res.json({ ...result, apiHost: safeApiHost(apiHost) });
+});
+
+/**
+ * Is the target cluster's API answering? One unauthenticated GET /version. No Authorization
+ * header and no body are sent, so no credential can reach the target: the hub token belongs to
+ * the hub. TLS is not verified because the cluster's CA is not trusted yet and nothing secret is
+ * sent. Any HTTP answer, even 401 or 403, means the address answers. This is the view from the
+ * Preflight server, not from the hub.
+ */
+function probeTargetApi(target) {
+  return new Promise((resolve) => {
+    const req = https.request({
+      hostname: target.host,
+      port: target.port,
+      path: '/version',
+      method: 'GET',
+      headers: { Accept: 'application/json' },
+      rejectUnauthorized: false,
+      timeout: 8000
+    }, (response) => {
+      response.resume();
+      response.on('end', () => resolve({ state: 'reachable', httpStatus: response.statusCode, scope: 'preflight-server' }));
+    });
+    req.on('timeout', () => { req.destroy(new Error('timeout')); });
+    req.on('error', (err) => resolve({ state: 'unreachable', scope: 'preflight-server', reason: String((err && err.code) || 'error') }));
+    req.end();
+  });
+}
+
+/**
+ * Read-only discovery of the ACM hub (OpenShift, ACM, OpenShift GitOps, ManagedClusterSets,
+ * ManagedClusters, hub prerequisites). GET requests only: no resource is created,
+ * changed or imported, and the token is used for these requests and nowhere else. It is
+ * not logged, stored or returned.
+ *
+ * Each request fails on its own. A 404 is "absent", a 401/403 is "denied", anything else
+ * is "unreachable", and the three are reported separately (src/hubDiscovery.mjs). A fact
+ * that could not be read is never reported as ready.
+ */
+app.post('/api/openshift/hub-discovery', async (req, res) => {
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  const requestedNamespace = String(req.body?.gitops_namespace || '').trim();
+  const gitopsNamespace = requestedNamespace && isKubernetesName(requestedNamespace) ? requestedNamespace : 'openshift-gitops';
+  const targetCluster = String(req.body?.target_cluster || '').trim().slice(0, 253);
+  const labels = String(req.body?.labels || '').slice(0, 20000);
+  if (!apiHost || !token) {
+    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+  }
+  if (requestedNamespace && !isKubernetesName(requestedNamespace)) {
+    return res.status(400).json({ error: 'The GitOps namespace must be a Kubernetes name.' });
+  }
+
+  const probe = async (apiPath, options = {}) => {
+    try {
+      return okProbe(await openshiftApiGetJson(apiHost, token, apiPath, skipTls, { timeoutMs: 20000, ...options }));
+    } catch (err) {
+      return failedProbe(err);
+    }
+  };
+
+  const paths = hubDiscoveryPaths({ gitopsNamespace });
+  const keys = Object.keys(paths);
+  const firstResults = await Promise.all(keys.map((key) => probe(paths[key], { maxBytes: 8000000 })));
+  const probes = Object.fromEntries(keys.map((key, index) => [key, firstResults[index]]));
+
+  const followUps = hubFollowUpPaths(probes);
+  const followKeys = Object.keys(followUps);
+  const followResults = await Promise.all(followKeys.map((key) => probe(followUps[key])));
+  followKeys.forEach((key, index) => { probes[key] = followResults[index]; });
+
+  // ACM enrollment checks (Milestone 3A, Phase 1). Still GET only. Nothing is created, and the
+  // hub token is never sent to the target cluster.
+  let enrollmentFacts = null;
+  if (req.body?.include_enrollment === true) {
+    const extraPaths = enrollmentProbePaths(probes);
+    const extraKeys = Object.keys(extraPaths);
+    const extraResults = await Promise.all(extraKeys.map((key) => probe(extraPaths[key])));
+    extraKeys.forEach((key, index) => { probes[key] = extraResults[index]; });
+    enrollmentFacts = buildEnrollmentFacts(probes);
+    const requested = req.body?.enrollment && typeof req.body.enrollment === 'object' ? req.body.enrollment : {};
+    const target = deriveTargetApi({
+      clusterName: requested.cluster_name,
+      baseDomain: requested.base_domain,
+      port: requested.api_port === undefined || requested.api_port === '' ? 6443 : requested.api_port
+    });
+    // The browser names the cluster, not where the server connects: only the ports the operator
+    // allows (default 6443 and 443, or PREFLIGHT_TARGET_API_PORTS) are probed.
+    const allowedPorts = String(process.env.PREFLIGHT_TARGET_API_PORTS || '6443,443').split(',').map((value) => Number(value.trim())).filter(Number.isInteger);
+    if (target.ok && !allowedPorts.includes(target.port)) {
+      enrollmentFacts.targetApi = { apiUrl: '', state: 'not_checked', reason: 'That API port is not allowed for the target check.' };
+    } else {
+      enrollmentFacts.targetApi = target.ok
+        ? { apiUrl: target.apiUrl, ...(await probeTargetApi(target)) }
+        : { apiUrl: '', state: 'not_checked', reason: target.reason };
+    }
+  }
+
+  const discovery = buildHubDiscovery({ probes, targetCluster, labels });
+  event(`Hub discovery @ ${apiHost}: ${discovery.overall.status}`);
+  return res.json({
+    ...discovery,
+    ...(enrollmentFacts ? { enrollmentFacts } : {}),
+    apiHost,
+    checkedAt: new Date().toISOString()
+  });
+});
+
+/**
+ * Read-only Install AAP discovery for an OpenShift namespace.
+ * Never deletes. Fail closed on 401/403 (permissionDenied).
+ */
+app.post('/api/openshift/aap-install/discover', async (req, res) => {
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  const namespace = String(req.body?.namespace || '').trim();
+  if (!apiHost || !token) {
+    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+  }
+  if (!isKubernetesName(namespace)) {
+    return res.status(400).json({ error: 'AAP namespace must be a Kubernetes name.' });
+  }
+
+  const errors = [];
+  const getSoft = async (apiPath) => {
+    try {
+      return await openshiftApiGetJson(apiHost, token, apiPath, skipTls, { timeoutMs: 20000 });
+    } catch (err) {
+      const message = err.message || String(err);
+      const statusMatch = /HTTP (\d+)/.exec(message);
+      const status = statusMatch ? Number(statusMatch[1]) : undefined;
+      // Missing CRD / empty ns → empty list (not permission denied).
+      if (status === 404) {
+        return { items: [] };
+      }
+      errors.push({ path: apiPath, error: message, status });
+      return { items: [] };
+    }
+  };
+
+  const nsPrefix = `/api/v1/namespaces/${namespace}`;
+  const [
+    platformList,
+    controllerList,
+    hubList,
+    edaList,
+    pvcList,
+    secretList,
+    podList,
+    routeList,
+    csvList
+  ] = await Promise.all([
+    getSoft(`/apis/aap.ansible.com/v1alpha1/namespaces/${namespace}/ansibleautomationplatforms`),
+    getSoft(`/apis/automationcontroller.ansible.com/v1beta1/namespaces/${namespace}/automationcontrollers`),
+    getSoft(`/apis/automationhub.ansible.com/v1beta1/namespaces/${namespace}/automationhubs`),
+    getSoft(`/apis/eda.ansible.com/v1alpha1/namespaces/${namespace}/edas`),
+    getSoft(`${nsPrefix}/persistentvolumeclaims`),
+    getSoft(`${nsPrefix}/secrets`),
+    getSoft(`${nsPrefix}/pods`),
+    getSoft(`/apis/route.openshift.io/v1/namespaces/${namespace}/routes`),
+    getSoft(`/apis/operators.coreos.com/v1alpha1/namespaces/${namespace}/clusterserviceversions`)
+  ]);
+
+  const inventory = buildAapInstallDiscoveryInventory({
+    apiHost,
+    namespace,
+    platformList,
+    controllerList,
+    hubList,
+    edaList,
+    pvcList,
+    secretList,
+    podList,
+    routeList,
+    csvList,
+    errors
+  });
+  const recommended = recommendAapInstallMode(inventory);
+  const cleanupPlan = buildAapCleanReinstallPlan(inventory);
+  const readiness = assessAapInstallReadiness(inventory, req.body?.component_config_aap || {});
+
+  if (inventory.permissionDenied) {
+    event(`Install AAP discovery permission denied for ${namespace} @ ${apiHost}`);
+    return res.status(403).json({
+      error: 'OpenShift token lacked permission for Install AAP discovery.',
+      inventory,
+      recommended,
+      cleanupPlan,
+      readiness
+    });
+  }
+
+  event(
+    `Install AAP discovery ${namespace}: platform=${inventory.platforms.length} `
+    + `pvc=${inventory.postgresPvcs.length} encSecrets=${inventory.encryptionSecrets.length} `
+    + `modeHint=${recommended.mode || 'blocked'}`
+  );
+  return res.json({ inventory, recommended, cleanupPlan, readiness });
+});
+
+/**
+ * Destructive Clean Reinstall cleanup — only when the operator explicitly confirms.
+ * Revalidates UIDs against live discovery immediately before delete. Never deletes the
+ * namespace or AAP Operator CSV by default. Agent sessions must not call this.
+ *
+ * Double-click / duplicate protection: process-local operation lock scoped to
+ * API host + namespace + plan digest, plus client idempotency_key reuse.
+ */
+app.post('/api/openshift/aap-install/cleanup', async (req, res) => {
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  const namespace = String(req.body?.namespace || '').trim();
+  const confirmPhrase = String(req.body?.confirm_phrase || '').trim();
+  const expectedDigest = String(req.body?.plan_digest || '').trim();
+  const expectedApiHost = String(req.body?.confirm_api_host || apiHost).trim();
+  const expectedNamespace = String(req.body?.confirm_namespace || namespace).trim();
+  const planItems = Array.isArray(req.body?.plan_items) ? req.body.plan_items : [];
+  const operationId = String(req.body?.operation_id || '').trim();
+  const idempotencyKey = String(req.body?.idempotency_key || operationId || '').trim();
+
+  if (!apiHost || !token) {
+    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+  }
+  if (!isKubernetesName(namespace)) {
+    return res.status(400).json({ error: 'AAP namespace must be a Kubernetes name.' });
+  }
+  if (confirmPhrase !== `DELETE ${namespace}`) {
+    return res.status(400).json({
+      error: `Confirmation phrase must be exactly: DELETE ${namespace}`
+    });
+  }
+  if (expectedApiHost !== apiHost || expectedNamespace !== namespace) {
+    return res.status(400).json({
+      error: 'Confirmed API host/namespace do not match the cleanup request target.'
+    });
+  }
+  if (!planItems.length || !expectedDigest) {
+    return res.status(400).json({ error: 'Cleanup requires a confirmed plan digest and items.' });
+  }
+
+  const opKey = buildCleanupOperationKey({
+    apiHost, namespace, planDigest: expectedDigest
+  });
+  const begin = aapCleanupOperations.begin({
+    key: opKey,
+    operationId,
+    idempotencyKey,
+    apiHost,
+    namespace,
+    planDigest: expectedDigest
+  });
+  const operation = begin.operation;
+
+  if (!begin.started) {
+    if (operation.status === 'running') {
+      return res.status(409).json({
+        error: 'Cleanup already in progress for this cluster/namespace/plan — not starting a second deletion.',
+        inProgress: true,
+        operationId: operation.operationId,
+        idempotencyKey: operation.idempotencyKey,
+        startedAt: operation.startedAt,
+        cleanupVerified: false
+      });
+    }
+    if (operation.result) {
+      // Idempotent replay of a finished operation (same key / idempotency).
+      return res.status(operation.result.cleanupVerified ? 200 : 409).json({
+        ...operation.result,
+        replay: true,
+        operationId: operation.operationId,
+        historyLine: formatCleanupOperationHistoryLine(operation, operation.result)
+      });
+    }
+    return res.status(409).json({
+      error: 'Cleanup operation is locked for this target — Refresh Discovery before retrying.',
+      operationId: operation.operationId,
+      cleanupVerified: false
+    });
+  }
+
+  // Re-discover live state (same paths as discover).
+  const nsPrefix = `/api/v1/namespaces/${namespace}`;
+  const discoverNow = async () => {
+    const roundErrors = [];
+    const getSoft = async (apiPath) => {
+      try {
+        return await openshiftApiGetJson(apiHost, token, apiPath, skipTls, { timeoutMs: 20000 });
+      } catch (err) {
+        const message = err.message || String(err);
+        const statusMatch = /HTTP (\d+)/.exec(message);
+        const status = statusMatch ? Number(statusMatch[1]) : undefined;
+        if (status === 404) return { items: [] };
+        roundErrors.push({ path: apiPath, error: message, status });
+        return { items: [] };
+      }
+    };
+    const [
+      platformList, controllerList, hubList, edaList, pvcList, secretList, podList, routeList, csvList
+    ] = await Promise.all([
+      getSoft(`/apis/aap.ansible.com/v1alpha1/namespaces/${namespace}/ansibleautomationplatforms`),
+      getSoft(`/apis/automationcontroller.ansible.com/v1beta1/namespaces/${namespace}/automationcontrollers`),
+      getSoft(`/apis/automationhub.ansible.com/v1beta1/namespaces/${namespace}/automationhubs`),
+      getSoft(`/apis/eda.ansible.com/v1alpha1/namespaces/${namespace}/edas`),
+      getSoft(`${nsPrefix}/persistentvolumeclaims`),
+      getSoft(`${nsPrefix}/secrets`),
+      getSoft(`${nsPrefix}/pods`),
+      getSoft(`/apis/route.openshift.io/v1/namespaces/${namespace}/routes`),
+      getSoft(`/apis/operators.coreos.com/v1alpha1/namespaces/${namespace}/clusterserviceversions`)
+    ]);
+    return buildAapInstallDiscoveryInventory({
+      apiHost, namespace, platformList, controllerList, hubList, edaList,
+      pvcList, secretList, podList, routeList, csvList, errors: roundErrors
+    });
+  };
+
+  try {
+    const inventory = await discoverNow();
+    if (inventory.permissionDenied || inventory.discoveryIncomplete) {
+      const body = {
+        error: 'Cleanup aborted — live discovery failed or lacks permission (fail closed).',
+        inventory,
+        operationId: operation.operationId,
+        cleanupVerified: false,
+        noDeletionStarted: true
+      };
+      aapCleanupOperations.fail(opKey, body.error, body);
+      return res.status(403).json(body);
+    }
+
+    const submittedPlan = { items: planItems, planDigest: expectedDigest };
+    const revalidation = revalidateAapCleanReinstallPlan(submittedPlan, inventory);
+    if (!revalidation.ok) {
+      const post = inventory;
+      const allMissing = revalidation.missing.length === planItems.length
+        && revalidation.uidChanged.length === 0;
+      const looksClear = !post.flags.hasPlatform
+        && !post.flags.hasPostgresPvc
+        && !post.flags.hasEncryptionSecrets
+        && !post.flags.hasChildCrs;
+      if (allMissing && looksClear) {
+        // Do not start deletes. Resources already absent (often a double-click after success).
+        const body = {
+          error: 'Cleanup plan resources are already absent. No deletion was started. '
+            + 'Refresh Discovery, then use Fresh Install if verification looks clear.',
+          missing: revalidation.missing,
+          uidChanged: revalidation.uidChanged,
+          alreadyClear: true,
+          noDeletionStarted: true,
+          deleted: [],
+          failed: [],
+          postDiscovery: post,
+          cleanupVerified: true,
+          operationId: operation.operationId,
+          summary: summarizeCleanupResourceResults({ deleted: [], failed: [] })
+        };
+        aapCleanupOperations.complete(opKey, body);
+        body.historyLine = formatCleanupOperationHistoryLine(operation, body);
+        event(body.historyLine);
+        return res.status(200).json(body);
+      }
+      const body = {
+        error: 'Cleanup aborted — live resource UIDs/names changed since confirmation. '
+          + 'Refresh Discovery and confirm a new plan. No deletion was started.',
+        missing: revalidation.missing,
+        uidChanged: revalidation.uidChanged,
+        freshPlan: revalidation.freshPlan,
+        postDiscovery: post,
+        cleanupVerified: false,
+        noDeletionStarted: true,
+        operationId: operation.operationId
+      };
+      aapCleanupOperations.fail(opKey, body.error, body);
+      return res.status(409).json(body);
+    }
+    if (revalidation.freshPlan.planDigest !== expectedDigest) {
+      const body = {
+        error: 'Cleanup aborted — plan digest mismatch after revalidation.',
+        freshPlan: revalidation.freshPlan,
+        cleanupVerified: false,
+        noDeletionStarted: true,
+        operationId: operation.operationId
+      };
+      aapCleanupOperations.fail(opKey, body.error, body);
+      return res.status(409).json(body);
+    }
+
+    const deletePathFor = (item) => {
+      const ns = item.namespace || namespace;
+      const name = item.name;
+      const kind = item.kind;
+      if (kind === 'AnsibleAutomationPlatform') {
+        return `/apis/aap.ansible.com/v1alpha1/namespaces/${ns}/ansibleautomationplatforms/${name}`;
+      }
+      if (kind === 'AutomationController') {
+        return `/apis/automationcontroller.ansible.com/v1beta1/namespaces/${ns}/automationcontrollers/${name}`;
+      }
+      if (kind === 'AutomationHub') {
+        return `/apis/automationhub.ansible.com/v1beta1/namespaces/${ns}/automationhubs/${name}`;
+      }
+      if (kind === 'EDA') {
+        return `/apis/eda.ansible.com/v1alpha1/namespaces/${ns}/edas/${name}`;
+      }
+      if (kind === 'PersistentVolumeClaim') {
+        return `/api/v1/namespaces/${ns}/persistentvolumeclaims/${name}`;
+      }
+      if (kind === 'Secret') {
+        return `/api/v1/namespaces/${ns}/secrets/${name}`;
+      }
+      return null;
+    };
+
+    const deleted = [];
+    const failed = [];
+    const order = (kind) => {
+      if (/AnsibleAutomationPlatform|AutomationController|AutomationHub|EDA/.test(kind)) return 0;
+      if (kind === 'PersistentVolumeClaim') return 1;
+      return 2;
+    };
+    const sorted = [...revalidation.freshPlan.items].sort(
+      (a, b) => order(a.kind) - order(b.kind)
+    );
+
+    for (const item of sorted) {
+      if (item.kind === 'Namespace' || item.kind === 'ClusterServiceVersion') {
+        failed.push({ ...item, error: 'Refusing to delete namespace or Operator CSV by default.' });
+        continue;
+      }
+      const apiPath = deletePathFor(item);
+      if (!apiPath) {
+        failed.push({ ...item, error: `Unsupported kind for cleanup: ${item.kind}` });
+        continue;
+      }
+      try {
+        const result = await openshiftApiSendJson(apiHost, token, apiPath, skipTls, { method: 'DELETE' });
+        const code = result?.statusCode || 0;
+        const kind = classifyCleanupDeleteStatus(code);
+        if (kind === 'already_gone') {
+          // Distinguish from deletes performed by this operation.
+          deleted.push({
+            kind: item.kind, name: item.name, uid: item.uid, alreadyGone: true
+          });
+        } else if (kind === 'forbidden') {
+          failed.push({
+            kind: item.kind,
+            name: item.name,
+            uid: item.uid,
+            error: 'OpenShift token was rejected or lacks delete permission (fail closed).'
+          });
+        } else if (kind === 'error') {
+          failed.push({
+            kind: item.kind,
+            name: item.name,
+            uid: item.uid,
+            error: `OpenShift API returned HTTP ${code}`
+          });
+        } else {
+          deleted.push({ kind: item.kind, name: item.name, uid: item.uid, alreadyGone: false });
+          event(`Install AAP cleanup deleted ${item.kind}/${item.name} in ${namespace}`);
+        }
+      } catch (err) {
+        failed.push({
+          kind: item.kind,
+          name: item.name,
+          uid: item.uid,
+          error: err.message || String(err)
+        });
+      }
+    }
+
+    const post = await discoverNow();
+    const cleanupVerified = !post.flags.hasPlatform
+      && !post.flags.hasPostgresPvc
+      && !post.flags.hasEncryptionSecrets
+      && !post.flags.hasChildCrs;
+    const summary = summarizeCleanupResourceResults({ deleted, failed });
+
+    if (failed.length || !cleanupVerified) {
+      const body = {
+        error: 'Cleanup did not fully clear AAP database/encryption state — install remains blocked. '
+          + 'Refresh Discovery to see remaining resources. Cleanup will not auto-retry deletion.',
+        deleted,
+        failed,
+        summary,
+        retainedPvWarning: revalidation.freshPlan.retainedPvWarning,
+        postDiscovery: post,
+        cleanupVerified: false,
+        operationId: operation.operationId
+      };
+      aapCleanupOperations.fail(opKey, body.error, body);
+      body.historyLine = formatCleanupOperationHistoryLine(operation, body);
+      event(body.historyLine);
+      return res.status(409).json(body);
+    }
+
+    const body = {
+      ok: true,
+      deleted,
+      failed,
+      summary,
+      retainedPvWarning: revalidation.freshPlan.retainedPvWarning,
+      postDiscovery: post,
+      cleanupVerified: true,
+      operationId: operation.operationId,
+      message: 'Cleanup verified — ready for Fresh Install.'
+    };
+    aapCleanupOperations.complete(opKey, body);
+    body.historyLine = formatCleanupOperationHistoryLine(operation, body);
+    event(body.historyLine);
+    return res.json(body);
+  } catch (err) {
+    const body = {
+      error: err.message || String(err),
+      cleanupVerified: false,
+      operationId: operation.operationId,
+      noDeletionStarted: false
+    };
+    aapCleanupOperations.fail(opKey, body.error, body);
+    return res.status(500).json(body);
+  }
+});
+
+/** Read-only status for an in-flight / completed cleanup operation. */
+app.get('/api/openshift/aap-install/cleanup/status', (req, res) => {
+  const apiHost = String(req.query?.api_host || '').trim();
+  const namespace = String(req.query?.namespace || '').trim();
+  const planDigest = String(req.query?.plan_digest || '').trim();
+  const operationId = String(req.query?.operation_id || '').trim();
+  if (!apiHost || !namespace) {
+    return res.status(400).json({ error: 'api_host and namespace are required.' });
+  }
+  const key = buildCleanupOperationKey({ apiHost, namespace, planDigest });
+  let operation = planDigest ? aapCleanupOperations.get(key) : null;
+  if (!operation && operationId) {
+    for (const op of aapCleanupOperations.byKey.values()) {
+      if (op.operationId === operationId) {
+        operation = op;
+        break;
+      }
+    }
+  }
+  if (!operation) {
+    return res.status(404).json({ error: 'No cleanup operation found for that target.' });
+  }
+  return res.json({
+    operationId: operation.operationId,
+    status: operation.status,
+    startedAt: operation.startedAt,
+    finishedAt: operation.finishedAt,
+    apiHost: operation.apiHost,
+    namespace: operation.namespace,
+    planDigest: operation.planDigest,
+    error: operation.error,
+    result: operation.result,
+    historyLine: formatCleanupOperationHistoryLine(operation, operation.result || {})
+  });
 });
 
 /**
@@ -7644,6 +8594,35 @@ function resolveOpenshiftInstallBin() {
   return '';
 }
 
+function resolveOcBin() {
+  for (const candidate of [process.env.OC_BIN, '/usr/local/bin/oc', '/usr/bin/oc'].filter(Boolean)) {
+    if (fs.existsSync(candidate)) return candidate;
+  }
+  try {
+    const found = execFileSync('bash', ['-lc', 'command -v oc'], { encoding: 'utf8' }).trim();
+    if (found && fs.existsSync(found)) return found;
+  } catch {
+    return '';
+  }
+  return '';
+}
+
+/** Read-only probe: can the pod write the install directory? Creates nothing. */
+function probeInstallDirWritable() {
+  let target = process.env.AGENT_INSTALL_DIR || path.join(workRoot, 'agent-install');
+  try {
+    while (target && !fs.existsSync(target)) {
+      const parent = path.dirname(target);
+      if (parent === target) break;
+      target = parent;
+    }
+    fs.accessSync(target, fs.constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function writeAgentInstallDir(generated, clusterName) {
   const safe = String(clusterName || 'cluster').replace(/[^A-Za-z0-9._-]/g, '-') || 'cluster';
   const dir = path.join(agentInstallBaseDir(), safe);
@@ -7687,18 +8666,6 @@ function sha256Text(value) {
   return crypto.createHash('sha256').update(value).digest('hex');
 }
 
-function releaseChannel(version) {
-  const parts = String(version || '').trim().split('.');
-  if (parts.length >= 2 && parts[0] && parts[1]) return `${parts[0]}.${parts[1]}`;
-  return String(version || '').trim();
-}
-
-function exactRelease(version) {
-  const raw = String(version || '').trim();
-  if (/^\d+\.\d+$/.test(raw)) return `${raw}.0`;
-  return raw;
-}
-
 function registryUrlFromAgentConfig(config, explicit) {
   const given = String(explicit || '').trim();
   if (given) return given;
@@ -7710,49 +8677,18 @@ function registryUrlFromAgentConfig(config, explicit) {
   return '';
 }
 
-function buildBundleImageSet(config, registryUrl) {
-  const version = exactRelease(config.openshift_version);
-  const channel = releaseChannel(version);
-  const lines = [
-    '---',
-    'apiVersion: mirror.openshift.io/v2alpha1',
-    'kind: ImageSetConfiguration',
-    'metadata:',
-    `  name: ${config.cluster_name}`,
-    'mirror:',
-    '  platform:',
-    '    channels:',
-    `      - name: stable-${channel}`,
-    '        type: ocp',
-    `        minVersion: ${version}`,
-    `        maxVersion: ${version}`,
-    '    graph: true',
-    '  operators: []',
-    '  additionalImages: []'
-  ];
-  if (registryUrl) {
-    lines.push(
-      'storageConfig:',
-      '  registry:',
-      `    imageURL: ${registryUrl.replace(/\/+$/, '')}/ocp-mirror`,
-      '    skipTLS: true'
-    );
-  }
-  lines.push('');
-  return lines.join('\n');
-}
-
 function buildBundleFieldManual(config, registryUrl, mode) {
-  const release = exactRelease(config.openshift_version);
+  const release = String(config.openshift_version || '').trim();
   return [
     `# Disconnected OpenShift install — ${config.cluster_name}.${config.base_domain}`,
     '',
-    `Release: ${release}`,
+    `Release: ${release} (${config.architecture || 'amd64'})`,
     `Registry mode: ${mode}`,
     `Registry: ${registryUrl || '(unset)'}`,
     '',
     'The install-config.yaml and agent-config.yaml in this directory are authoritative.',
     'Do not regenerate them. Milestone 1A only validates this bundle.',
+    'TRANSFER.md lists what to carry across and the oc-mirror commands. post-install/ holds previews only.',
     'Mirroring and boot media are later stages of infra.automation_development_office.ocp_disconnected_install.',
     '',
     '```bash',
@@ -7766,48 +8702,6 @@ function buildBundleFieldManual(config, registryUrl, mode) {
 
 function yamlQuote(value) {
   return JSON.stringify(String(value ?? ''));
-}
-
-function buildBundleManifest(config, extras) {
-  const release = exactRelease(config.openshift_version);
-  const channel = releaseChannel(release);
-  return [
-    '---',
-    'apiVersion: ado.infra/v1',
-    'kind: OpenShiftDisconnectedInstallBundle',
-    'schema_version: 1',
-    'cluster:',
-    `  name: ${yamlQuote(config.cluster_name)}`,
-    `  base_domain: ${yamlQuote(config.base_domain)}`,
-    'release:',
-    `  version: ${yamlQuote(release)}`,
-    `  channel: ${yamlQuote(`stable-${channel}`)}`,
-    '  architecture: amd64',
-    'install:',
-    '  method: agent',
-    `  media: ${extras.media === 'pxe' ? 'pxe' : 'iso'}`,
-    'registry:',
-    `  mode: ${extras.mode}`,
-    `  url: ${yamlQuote(extras.registryUrl)}`,
-    '  credential_file: credentials/pull-secret.json',
-    'artifacts:',
-    '  install_config: install-config.yaml',
-    '  agent_config: agent-config.yaml',
-    '  imageset_config: imageset-config.yaml',
-    '  manifests_dir: manifests',
-    '  field_manual: FIELD_MANUAL.md',
-    'checksums:',
-    `  install-config.yaml: >-`,
-    `    ${extras.checksums['install-config.yaml']}`,
-    `  agent-config.yaml: >-`,
-    `    ${extras.checksums['agent-config.yaml']}`,
-    `  imageset-config.yaml: >-`,
-    `    ${extras.checksums['imageset-config.yaml']}`,
-    'generated_by:',
-    '  component: ado-preflight-ui',
-    '  generator: openshift-agent',
-    ''
-  ].join('\n');
 }
 
 function resolveInstallationBundleDir(requested, clusterName) {
@@ -7832,25 +8726,29 @@ function writeBundleFile(filePath, contents, mode) {
 
 function exportInstallationBundle(body) {
   const input = extractAgentInstallerInput(body);
-  const generated = generateAgentInstallerFiles(input);
-  if (!generated.valid) return generated;
-  const config = validateAgentInstaller(input).config;
+  const disconnected = body?.disconnected === true;
   const mode = ['existing', 'direct', 'offline'].includes(body.registry_mode)
     ? body.registry_mode
     : 'existing';
+  const config = validateAgentInstaller(input, { disconnected }).config;
   const registryUrl = registryUrlFromAgentConfig(config, body.registry_url);
-  const imageset = buildBundleImageSet(config, registryUrl);
+  // The bundle is written from the same generate result the Install OpenShift preview shows.
+  const generated = generateAgentInstallerFiles(input, {
+    disconnected, registryUrl, registryMode: mode, media: body.media
+  });
+  if (!generated.valid) return generated;
+  const artifacts = generated.artifacts;
   const manual = buildBundleFieldManual(config, registryUrl, mode);
-  const checksums = {
-    'install-config.yaml': sha256Text(generated.installConfig),
-    'agent-config.yaml': sha256Text(generated.agentConfig),
-    'imageset-config.yaml': sha256Text(imageset)
-  };
   const bundleDir = resolveInstallationBundleDir(body.bundle_dir, config.cluster_name);
-  writeBundleFile(path.join(bundleDir, 'install-config.yaml'), generated.installConfig, 0o640);
+  // install-config.yaml embeds the pull secret and SSH key, so it is owner-only like credentials/.
+  writeBundleFile(path.join(bundleDir, 'install-config.yaml'), generated.installConfig, 0o600);
   writeBundleFile(path.join(bundleDir, 'agent-config.yaml'), generated.agentConfig, 0o640);
-  writeBundleFile(path.join(bundleDir, 'imageset-config.yaml'), imageset, 0o640);
+  writeBundleFile(path.join(bundleDir, 'imageset-config.yaml'), artifacts.imageset, 0o640);
   writeBundleFile(path.join(bundleDir, 'FIELD_MANUAL.md'), manual, 0o640);
+  writeBundleFile(path.join(bundleDir, 'TRANSFER.md'), artifacts.transfer, 0o640);
+  // Previews only. They are not under manifests/, which the installer copies into the install dir.
+  if (artifacts.postInstall.idms) writeBundleFile(path.join(bundleDir, 'post-install', 'idms-preflight-preview.yaml'), artifacts.postInstall.idms, 0o640);
+  if (artifacts.postInstall.itms) writeBundleFile(path.join(bundleDir, 'post-install', 'itms-preflight-preview.yaml'), artifacts.postInstall.itms, 0o640);
   Object.entries(generated.additionalManifests || {}).forEach(([rel, content]) => {
     const safeRel = String(rel).split('/').filter(part => part && part !== '.' && part !== '..').join('/');
     if (!safeRel) return;
@@ -7869,8 +8767,7 @@ function exportInstallationBundle(body) {
     'Local credentials only. Do not commit this directory.\n',
     0o600
   );
-  const manifest = buildBundleManifest(config, { mode, registryUrl, media: body.media, checksums });
-  writeBundleFile(path.join(bundleDir, 'manifest.yaml'), manifest, 0o640);
+  writeBundleFile(path.join(bundleDir, 'manifest.yaml'), artifacts.manifest, 0o640);
   return {
     valid: true,
     errors: [],
@@ -7878,7 +8775,8 @@ function exportInstallationBundle(body) {
     bundle_dir: bundleDir,
     schema_version: 1,
     cluster: config.cluster_name,
-    release: exactRelease(config.openshift_version),
+    release: artifacts.release.version,
+    architecture: artifacts.release.architecture,
     registry_mode: mode,
     command: `ansible-playbook -i localhost, -c local validate-bundle.yml -e ocp_disconnected_install_bundle_dir=${bundleDir}`
   };
@@ -7906,6 +8804,17 @@ app.post('/api/openshift-agent/run', (req, res) => {
   const action = String(req.body?.action || '').trim();
   if (!['image', 'pxe', 'install'].includes(action)) {
     res.status(400).json({ error: 'action must be image, pxe, or install.' });
+    return;
+  }
+  // O1: starting the installer from Preflight is not enabled. The gate is a constant in
+  // src/agentInstallChecks.mjs. It is not read from the request, the environment or the UI.
+  // Nothing below this line runs: no directory is written and no process starts.
+  if (AGENT_INSTALL_EXECUTION.enabled !== true) {
+    res.status(409).json({
+      ok: false,
+      code: 'agent-install-execution-not-enabled',
+      error: AGENT_INSTALL_EXECUTION.reason
+    });
     return;
   }
   if (agentInstallJob.running || activeRunChild) {
@@ -7938,22 +8847,72 @@ app.post('/api/openshift-agent/run', (req, res) => {
     });
 });
 
+function agentRequestOptions(body) {
+  return { disconnected: body?.disconnected === true };
+}
+
+function agentInstallerPrerequisites(releaseVersion = '') {
+  return buildInstallerPrerequisites({
+    installerPath: resolveOpenshiftInstallBin(),
+    ocPath: resolveOcBin(),
+    installDirWritable: probeInstallDirWritable(),
+    releaseVersion
+  });
+}
+
 app.post('/api/openshift-agent/validate', (req, res) => {
-  const validation = validateAgentInstaller(req.body);
+  const options = agentRequestOptions(req.body);
+  const validation = validateAgentInstaller(req.body, options);
+  const readiness = buildInstallReadiness({
+    disconnected: options.disconnected,
+    errors: validation.errors,
+    warnings: validation.warnings,
+    releaseChecks: validation.releaseChecks,
+    disconnectedChecks: validation.checks,
+    localArtifacts: null,
+    prerequisites: agentInstallerPrerequisites(validation.config?.openshift_version)
+  });
   res.json({
     valid: validation.valid,
     errors: validation.errors,
-    warnings: validation.warnings
+    warnings: validation.warnings,
+    releaseChecks: validation.releaseChecks || [],
+    readiness
   });
 });
 
+// Read-only: reports what this pod has for the installer. Nothing is started or written.
+app.get('/api/openshift-agent/prerequisites', (_req, res) => {
+  res.json({
+    ...agentInstallerPrerequisites(),
+    executionEnabled: AGENT_INSTALL_EXECUTION.enabled,
+    executionReason: AGENT_INSTALL_EXECUTION.reason
+  });
+});
+
+// ?mask=1 returns a preview with the pull secret, SSH key and trust bundle withheld.
 app.post('/api/openshift-agent/generate', (req, res) => {
-  const result = generateAgentInstallerFiles(req.body);
+  const result = generateAgentInstallerFiles(req.body, {
+    ...agentRequestOptions(req.body),
+    maskSecrets: req.query.mask === '1'
+  });
+  if (result.valid) {
+    const prerequisites = agentInstallerPrerequisites(req.body?.openshift_version);
+    result.readiness = buildInstallReadiness({
+      disconnected: agentRequestOptions(req.body).disconnected,
+      errors: [],
+      warnings: result.warnings,
+      releaseChecks: result.releaseChecks,
+      disconnectedChecks: result.checks,
+      localArtifacts: true,
+      prerequisites
+    });
+  }
   res.status(result.valid ? 200 : 400).json(result);
 });
 
 app.post('/api/openshift-agent/download', (req, res) => {
-  const result = generateAgentInstallerFiles(req.body);
+  const result = generateAgentInstallerFiles(req.body, agentRequestOptions(req.body));
   if (!result.valid) {
     res.status(400).json(result);
     return;
@@ -7971,7 +8930,7 @@ app.post('/api/openshift-agent/download', (req, res) => {
 });
 
 app.post('/api/openshift-agent/download-sanitized', (req, res) => {
-  const result = generateSanitizedAgentInstallerFiles(req.body);
+  const result = generateSanitizedAgentInstallerFiles(req.body, agentRequestOptions(req.body));
   if (!result.valid) {
     res.status(400).json(result);
     return;
@@ -7995,7 +8954,8 @@ app.post('/api/openshift-agent/download-sanitized', (req, res) => {
 app.post('/api/openshift-agent/sanitize-profile', (req, res) => {
   const validation = validateAgentInstaller(req.body || {});
   if (!validation.valid) {
-    res.status(400).json(validation);
+    const { config: _config, ...failure } = validation;
+    res.status(400).json(failure);
     return;
   }
 
@@ -8029,12 +8989,9 @@ app.post('/api/airgap-architect/map', async (req, res) => {
     const result = await mapAirgapArchitectHandoff(req.body || {});
     res.status(200).json(result);
   } catch (err) {
-    event(`Airgap Architect map failed: ${err.message}`);
-    res.status(500).json({
-      valid: false,
-      errors: [err.message],
-      warnings: []
-    });
+    // Neither the log nor the response quotes the request: it can hold credentials.
+    event(`Airgap Architect map failed: ${safeErrorText(err)}`);
+    res.status(500).json(airgapMapFailureResponse());
   }
 });
 
@@ -8774,6 +9731,9 @@ app.post('/api/controller/project-sync', async (req, res) => {
  * guards and returns planned flags without mutating Contoller — safe for redesign tests.
  */
 app.post('/api/controller/apply', async (req, res) => {
+  const runScopeGuard = guardExecutionRunScope(req.body);
+  if (!runScopeGuard.ok) return res.status(runScopeGuard.status).json(runScopeGuard.body);
+  req.body = runScopeGuard.body;
   const approve = req.body?.approve === true || req.body?.confirm === true;
   if (!approve) {
     return res.status(400).json({
@@ -9110,6 +10070,11 @@ function loadVirtGroupVarsSnapshot(repoDir, envName) {
       if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
         value = value.slice(1, -1);
       }
+      // Bootstrap moves internal hostnames and addresses into Ansible Vault and leaves a
+      // "{{ vault_topology_... }}" reference. A reference is not a launch value, and this
+      // reader does not decrypt, so leave it out. The generated playbook then fills the value from
+      // the encrypted environment configuration (blank survey answers fall back to it).
+      if (value.includes('{{')) continue;
       out[m[1]] = value;
     }
     return out;
@@ -9492,6 +10457,72 @@ app.post('/api/controller/jobs/:id/status', async (req, res) => {
   }
 });
 
+// Review tokens: a stale-plan detector, not authorization. The key is random per process and lives
+// only in memory (src/reviewToken.mjs). The app has no authenticated user or session, so nothing
+// is bound to an identity. A restart or another replica cannot honor a token.
+const reviewTokens = createReviewTokenService({
+  ttlSeconds: process.env.PREFLIGHT_REVIEW_TOKEN_TTL_SECONDS
+});
+
+/**
+ * Run plan preview (C1). Resolves what a run scope WOULD do and returns it. Nothing else.
+ *
+ * Body: { payload: <wizard configuration>, run_scope?: { mode, entry, includeActions, excludeActions } }
+ * Reply: included, excluded, dependencies, conflicts, limitations, side effects, issues with
+ * Edit targets, and whether the scope is executable. Never the effective configuration, never a
+ * credential or a hash. Writes no file, starts no Bootstrap, calls no AAP or cluster API.
+ * `execution.enabled` is the server's capability for the scope; `executable` is the plan's.
+ */
+app.post('/api/run-plan/preview', (req, res) => {
+  // Review tokens are in the body of this response: never cache, on any outcome.
+  res.set('Cache-Control', 'no-store');
+  let result;
+  try {
+    result = previewRunScope({
+      payload: req.body?.payload,
+      runScope: req.body?.run_scope,
+      // The server's own selection prune, so the preview shows what a run would really keep.
+      normalizeSelection: (copy) => pruneInactiveComponentApps(copy),
+      // The server's full normalization, applied to a copy, so the plan is verified against
+      // the payload the engine would receive.
+      normalizePayload: (copy) => normalizePreflightPayload(copy),
+      reviewTokens,
+      // Capability only: does this server accept a focused scope on POST /api/bootstrap.
+      focusedExecution: { enabled: focusedEligibleFor('bootstrap') }
+    });
+  } catch (error) {
+    // Do not echo the message: it could quote configuration.
+    return res.status(500).json({ ok: false, code: 'preview-failed', error: 'The run plan could not be resolved.' });
+  }
+  return res.status(result.status).json(result.body);
+});
+
+/**
+ * Is a review still current (C2)? Body: { payload, run_scope?, review_token }.
+ * Resolves the plan again from the submitted request and compares it with the review. Read-only:
+ * it does not consume the token, write a file, call AAP or a cluster, or start anything.
+ * 200 valid; 400 malformed request or token; 409 stale review with a reason. A stale review never
+ * returns a replacement plan or token: ask for a new preview.
+ */
+app.post('/api/run-plan/verify-review', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  let result;
+  try {
+    result = verifyRunScopeReview({
+      payload: req.body?.payload,
+      runScope: req.body?.run_scope,
+      reviewToken: req.body?.review_token,
+      normalizeSelection: (copy) => pruneInactiveComponentApps(copy),
+      normalizePayload: (copy) => normalizePreflightPayload(copy),
+      reviewTokens,
+      consume: false
+    });
+  } catch (error) {
+    return res.status(500).json({ ok: false, code: 'review-check-failed', error: 'The review could not be checked.' });
+  }
+  return res.status(result.status).json(result.body);
+});
+
 app.post('/api/bootstrap', async (req, res) => {
   publicationCandidate = null;
   setGenerationArtifact(null);
@@ -9678,7 +10709,6 @@ async function handlePublishEncryptedJsonRequest(req, res) {
   const vaultFile = `${plainFile}.vault.yml`;
   const plainPath = path.join(repoDir, plainFile);
   const vaultPath = path.join(repoDir, vaultFile);
-  const vaultPassPath = path.join(repoDir, '.vault_pass');
   latestDebug.repoDir = repoDir;
   latestDebug.preflightPath = vaultPath;
 
@@ -9717,16 +10747,29 @@ async function handlePublishEncryptedJsonRequest(req, res) {
 
   event(`Writing plaintext ${plainFile} (local only; will encrypt then remove)`);
   fs.writeFileSync(plainPath, `${JSON.stringify(data, null, 2)}\n`, { mode: 0o600 });
-  fs.writeFileSync(vaultPassPath, `${vaultPassword}\n`, { mode: 0o600 });
 
-  event('Encrypting preflight JSON with ansible-vault');
-  const encryptCode = await runStream(
-    'ansible-vault',
-    ['encrypt', plainFile, '--vault-password-file', '.vault_pass'],
-    repoDir,
-    'Encrypting preflight JSON'
-  );
-  try { fs.rmSync(vaultPassPath, { force: true }); } catch (_err) { /* ignore */ }
+  event('Encrypting preflight JSON with ansible-vault (temporary Vault password file outside the Git checkout)');
+  const vaultRuntime = await loadVaultRuntime();
+  let encryptCode;
+  try {
+    encryptCode = await vaultRuntime.withVaultPasswordFile(vaultPassword, handle => runStream(
+      'ansible-vault',
+      ['encrypt', plainFile, '--vault-password-file', handle.path],
+      repoDir,
+      'Encrypting preflight JSON'
+    ));
+  } catch (err) {
+    try { fs.rmSync(plainPath, { force: true }); } catch (_err) { /* ignore */ }
+    event(`Publish failed: could not prepare the temporary Vault password file: ${err.message}`);
+    latestDebug.result = {
+      status: 'failed',
+      exitCode: 2,
+      mode: 'publish',
+      repoDir,
+      error: 'Could not prepare the temporary Vault password file.'
+    };
+    return res.json(latestDebug.result);
+  }
 
   if (encryptCode !== 0) {
     try { fs.rmSync(plainPath, { force: true }); } catch (_err) { /* ignore */ }
@@ -9770,7 +10813,6 @@ async function handlePublishEncryptedJsonRequest(req, res) {
 
   // Keep vaulted file; never leave plaintext beside it.
   try { fs.rmSync(plainPath, { force: true }); } catch (_err) { /* ignore */ }
-  try { fs.rmSync(vaultPassPath, { force: true }); } catch (_err) { /* ignore */ }
 
   event(`Publish encrypted JSON finished exitCode=${pushed.code}`);
   latestDebug.result = {
@@ -9800,15 +10842,62 @@ async function handlePublishEncryptedJsonRequest(req, res) {
   return res.json(latestDebug.result);
 }
 
+/**
+ * Which execution this request is, for eligibility. Derived the same way the handler derives its
+ * modes below (route option, body flag or query), so a body flag cannot move a request to a more
+ * permissive label: only a plain Bootstrap request is 'bootstrap'.
+ */
+function resolveExecutionEndpoint(options, body, query) {
+  const flag = (value) => value === true || value === '1' || value === 'true';
+  const applyOnly = options.applyOnly === true || body?._applyOnly === true || body?.apply_only === true;
+  if (applyOnly) return 'apply-only';
+  if (options.generateOnly === true || body?.generate_only === true || body?.generateOnly === true || flag(query?.generate_only)) {
+    return 'generate-only';
+  }
+  if (options.simulation === true || body?.simulation === true || body?._simulation === true || flag(query?.simulation)) {
+    return 'simulation';
+  }
+  return 'bootstrap';
+}
+
+const focusedEligibleFor = (endpoint) => FOCUSED_EXECUTION_ENABLED === true && FOCUSED_EXECUTION_ENDPOINTS.includes(endpoint);
+
+/**
+ * Admission lock. The handler awaits (imports, AAP ping) between its first busy check and the
+ * moment it marks Bootstrap running, and it writes shared run state (`latestLog`, `latestDebug`)
+ * on the way. Without this, a second request could pass the first check, reset that state under
+ * the first, and only then be told Bootstrap is busy. Held from entry until the run is accepted
+ * (the same synchronous step that sets `bootstrapRunning`) or the request is rejected.
+ */
+let bootstrapAdmissionHeld = false;
+
 async function handleScaffoldingRequest(req, res, options = {}) {
-  if (bootstrapRunning) {
+  if (bootstrapRunning || bootstrapAdmissionHeld) {
     return res.status(409).json({
       status: 'running',
       error: 'Bootstrap already in progress. Poll /api/logs and /api/bootstrap/result.'
     });
   }
+  bootstrapAdmissionHeld = true;
+  let admissionReleased = false;
+  const releaseAdmission = () => {
+    if (admissionReleased) return;
+    admissionReleased = true;
+    bootstrapAdmissionHeld = false;
+  };
+  try {
+    return await runScaffoldingRequest(req, res, { ...options, releaseAdmission });
+  } finally {
+    releaseAdmission();
+  }
+}
 
-  const body = req.body && typeof req.body === 'object' ? { ...req.body } : {};
+async function runScaffoldingRequest(req, res, options = {}) {
+  const requestedEndpoint = resolveExecutionEndpoint(options, req.body, req.query);
+  const runScopeGuard = guardExecutionRunScope(req.body, { focusedExecutionEnabled: focusedEligibleFor(requestedEndpoint) });
+  if (!runScopeGuard.ok) return res.status(runScopeGuard.status).json(runScopeGuard.body);
+
+  const body = runScopeGuard.body && typeof runScopeGuard.body === 'object' ? { ...runScopeGuard.body } : {};
   const applyOnlyRequested = options.applyOnly === true
     || body._applyOnly === true
     || body.apply_only === true;
@@ -9873,7 +10962,30 @@ async function handleScaffoldingRequest(req, res, options = {}) {
         ? 'Simulation Mode started (local generation only)'
         : 'Bootstrap started')));
 
-  let data = normalizePreflightPayload(body);
+  // Canonical preparation (C3B-1): Step 4 selection is authoritative, cluster-prep and hub-only
+  // flags are explicit, and the result is verified to survive normalization again. Legacy
+  // requests need no review token. A focused scope never reaches here while it is disabled.
+  const executionEndpoint = applyOnlyRequested ? 'apply-only'
+    : generateOnlyRequested ? 'generate-only'
+      : simulationRequested ? 'simulation' : 'bootstrap';
+  if (executionEndpoint !== requestedEndpoint) {
+    // Cannot happen while both derive from the same inputs. Fail closed if they ever disagree.
+    return res.status(409).json({ ok: false, code: 'scoped-execution-not-enabled', error: 'The execution mode of this request is ambiguous.' });
+  }
+  const acceptance = prepareExecution({
+    body,
+    endpoint: executionEndpoint,
+    reviewTokens,
+    normalizeSelection: (copy) => pruneInactiveComponentApps(copy),
+    normalizePayload: (copy) => normalizePreflightPayload(copy),
+    focusedExecutionEnabled: FOCUSED_EXECUTION_ENABLED,
+    eligibleEndpoints: FOCUSED_EXECUTION_ENDPOINTS
+  });
+  if (!acceptance.ok) {
+    event(`Bootstrap rejected: ${acceptance.body?.code || 'not accepted'}`);
+    return res.status(acceptance.status).json(acceptance.body);
+  }
+  let data = acceptance.payload;
   {
     const { emptyBootstrapPayloadRejection } = await import('./src/bootstrapRunState.mjs');
     const afterNorm = emptyBootstrapPayloadRejection(body, data);
@@ -10049,8 +11161,7 @@ async function handleScaffoldingRequest(req, res, options = {}) {
       exitCode: 2,
       error:
         'Vault password is required (Credentials → Vault). '
-        + 'It is written to .vault_pass and must match aap.vault_password in the preflight JSON. '
-        + 'There is no silent redhat123 default.'
+        + 'It is used through a temporary file that is removed when the run ends, and must match aap.vault_password in the preflight JSON.'
     });
   }
 
@@ -10383,6 +11494,7 @@ async function handleScaffoldingRequest(req, res, options = {}) {
       : (generateOnlyRequested ? 'generate_only' : (simulationRequested ? 'simulation' : 'bootstrap'));
     latestDebug.runSnapshot = buildAcceptedRunSnapshot({
       data,
+      submittedData: body,
       mode: modeLabel,
       startedAt: Date.now()
     });
@@ -10580,7 +11692,71 @@ async function handleScaffoldingRequest(req, res, options = {}) {
   }
 
   localComponentContext = null;
-  bootstrapRunning = true;
+
+  // Scope Install AAP to cluster+namespace so a second click cannot overlap the same target.
+  let installScopeKeyForRun = null;
+  const installScope = resolveInstallAapScope(data);
+  if (
+    installScope.isInstallAap
+    && !simulationRequested
+    && !generateOnlyRequested
+    && !applyOnlyRequested
+  ) {
+    if (!installScope.apiHost || !installScope.namespace) {
+      return res.status(400).json({
+        status: 'failed',
+        exitCode: 2,
+        error:
+          'Install AAP requires OpenShift API host and AAP namespace before starting. '
+          + 'Fill Install AAP configuration, then retry.'
+      });
+    }
+    const beginInstall = aapInstallOperations.begin({
+      key: installScope.key,
+      apiHost: installScope.apiHost,
+      namespace: installScope.namespace,
+      runId: latestDebug.runSnapshot?.runId || null
+    });
+    if (beginInstall.blocked) {
+      event(`Install AAP blocked (duplicate scope): ${beginInstall.reason}`);
+      return res.status(409).json({
+        status: 'running',
+        error: beginInstall.reason,
+        installScope: {
+          apiHost: beginInstall.operation?.apiHost || installScope.apiHost,
+          namespace: beginInstall.operation?.namespace || installScope.namespace,
+          operationId: beginInstall.operation?.operationId || null
+        }
+      });
+    }
+    installScopeKeyForRun = installScope.key;
+  }
+
+  // Acceptance boundary: every validation above has passed. A focused scope consumes its review
+  // token here and nowhere earlier. A legacy request consumes nothing.
+  //
+  // This block is one synchronous decision (no await): seal the exact payload that will be
+  // persisted, check the busy flag, consume the token, mark Bootstrap running. A request that
+  // loses to another run, or whose payload no longer matches the review, consumes nothing.
+  const sealed = acceptance.seal(data);
+  const accepted = sealed.ok
+    ? acceptAtBoundary({
+      acceptance,
+      isBusy: () => bootstrapRunning,
+      begin: () => {
+        bootstrapRunning = true;
+        if (typeof options.releaseAdmission === 'function') options.releaseAdmission();
+      }
+    })
+    : sealed;
+  if (!accepted.ok) {
+    if (installScopeKeyForRun) {
+      aapInstallOperations.complete(installScopeKeyForRun, { status: 'interrupted', runId: null });
+    }
+    event(`Bootstrap rejected at acceptance: ${accepted.body?.code || accepted.body?.status || 'not accepted'}`);
+    return res.status(accepted.status).json(accepted.body);
+  }
+
   bootstrapStartedAt = latestDebug.runSnapshot?.startedAt || Date.now();
   const scaffoldingEpoch = bootstrapEpoch;
   res.status(202).json({
@@ -10589,7 +11765,10 @@ async function handleScaffoldingRequest(req, res, options = {}) {
     runId: latestDebug.runSnapshot?.runId || null,
     fingerprintDigest: latestDebug.runSnapshot?.fingerprintDigest || null,
     mode: latestDebug.runSnapshot?.mode || null,
-    startedAt: bootstrapStartedAt
+    startedAt: bootstrapStartedAt,
+    installScope: installScopeKeyForRun
+      ? { apiHost: installScope.apiHost, namespace: installScope.namespace, key: installScopeKeyForRun }
+      : null
   });
 
   try {
@@ -10606,7 +11785,6 @@ async function handleScaffoldingRequest(req, res, options = {}) {
   const preflightFile = `ado-preflight-${envName}.json`;
   const preflightPath = path.join(repoDir, preflightFile);
   const extraVarsPath = path.join(repoDir, 'ado-extra-vars.json');
-  const vaultPassPath = path.join(repoDir, '.vault_pass');
   latestDebug.repoDir = repoDir;
   latestDebug.preflightPath = preflightPath;
   latestDebug.extraVarsPath = extraVarsPath;
@@ -10960,7 +12138,11 @@ for generated_file in ('MANIFEST.json', 'FILES.json'):
 
   event(`Writing preflight JSON ${preflightFile}`);
   // On-disk file keeps real secrets for Ansible; logs/API get a redacted view only.
-  fs.writeFileSync(preflightPath, JSON.stringify(data, null, 2));
+  // A focused run persists exactly the payload that was verified and sealed at acceptance.
+  if (!acceptance.matchesSealed(data)) {
+    throw new Error('The payload to persist differs from the payload that was verified at acceptance.');
+  }
+  fs.writeFileSync(preflightPath, serializePersistedPayload(data));
   if (latestDebug.runSnapshot) {
     latestDebug.runSnapshot.preflightWritten = true;
   }
@@ -11005,8 +12187,11 @@ for generated_file in ('MANIFEST.json', 'FILES.json'):
     bootstrap_controller_vars_only: varsOnly
   }, null, 2));
 
-  event('Writing vault password file (.vault_pass from aap.vault_password)');
-  fs.writeFileSync(vaultPassPath, `${vaultPassword}\n`, { mode: 0o600 });
+  const vaultRuntime = await loadVaultRuntime();
+  releaseRunVaultFile();
+  runVaultHandle = vaultRuntime.createVaultPasswordFile(vaultPassword);
+  const vaultPassFileQuoted = vaultRuntime.shellQuote(runVaultHandle.path);
+  event(`Temporary Vault password file ready outside the Git checkout (storage: ${runVaultHandle.storage}); removed when the run ends`);
 
   const gitPrepBash = overrideAll
     ? `echo "Git override (all): removing group_vars, playbooks, and configs"
@@ -11076,7 +12261,7 @@ export ANSIBLE_FORCE_COLOR=false
 ${ansibleTlsShellLines({ controllerSkipTls: skipTlsVerify, gitSkipTls: gitSkipTlsVerify })}
 
 cd ${repoDir}
-export ANSIBLE_VAULT_PASSWORD_FILE=.vault_pass
+export ANSIBLE_VAULT_PASSWORD_FILE=${vaultPassFileQuoted}
 
 git config --local http.sslVerify ${gitHttpSslVerifyValue(gitSkipTlsVerify)} || true
 ${gitToken ? gitBashAuthSetup(repoUrl) : ''}
@@ -11091,7 +12276,7 @@ ${gitPrepBash}
 
 echo ""
 echo "=== Ignore plaintext preflight JSON / vault pass (never commit secrets) ==="
-git ls-files -z -- 'ado-preflight-*.json' 'ado-extra-vars.json' '.vault_pass' 2>/dev/null \
+git ls-files -z -- 'ado-preflight-*.json' 'tmp-ado-preflight-*.json' 'ado-extra-vars.json' '.vault_pass' '.vault_pass.*' '.vault-pass' '.vault-pass.*' 2>/dev/null \
   | while IFS= read -r -d '' f; do
       case "$f" in
         *.json.vault.yml) continue ;;
@@ -11158,11 +12343,14 @@ ansible-playbook \\
   -e bootstrap_controller_generate_aap_configs_force_job_workflows=${overrideJtWf ? 'true' : 'false'} \\
   -e generate_env_vars_encrypt_vault_files=${encryptVaultFiles ? 'true' : 'false'} \\
   -e bootstrap_generate_env_vars_encrypt_vault_files=${encryptVaultFiles ? 'true' : 'false'} \\
-  -e bootstrap_generate_env_vars_vault_password_file=.vault_pass \\
+  -e bootstrap_generate_env_vars_vault_password_file=${vaultPassFileQuoted} \\
   -e bootstrap_generate_playbook_repo_write_galaxy_requirements=${hubPublishRequested ? 'true' : 'false'} \\
-  --vault-password-file .vault_pass${ansibleExtraArgsShell ? ` \\
+  --vault-password-file ${vaultPassFileQuoted}${ansibleExtraArgsShell ? ` \\
   ${ansibleExtraArgsShell}` : ''}
-`], workRoot, 'Running ansible-playbook', bootstrapEnv);
+`], workRoot, 'Running ansible-playbook', {
+    ...bootstrapEnv,
+    ...aapVerifyEnvForRepo(repoDir)
+  });
   } finally {
     if (applyQuarantine?._restore) {
       try {
@@ -11194,6 +12382,7 @@ ansible-playbook \\
         || null,
       env: {
         ...bootstrapEnv,
+        ...aapVerifyEnvForRepo(repoDir),
         ANSIBLE_COLLECTIONS_PATH: '/workspace/collections:/usr/share/ansible/collections',
         ANSIBLE_COLLECTIONS_PATHS: '/workspace/collections:/usr/share/ansible/collections',
         ANSIBLE_FORCE_COLOR: 'false'
@@ -11387,9 +12576,19 @@ ansible-playbook \\
     persistLatestResultToDisk();
     append(`\n\nRESULT:\n${JSON.stringify(latestDebug.result, null, 2)}\n`);
   } finally {
+    releaseRunVaultFile(); // success, failure and cancel (epoch change) all land here
     if (scaffoldingEpoch === bootstrapEpoch) {
       bootstrapRunning = false;
       bootstrapStartedAt = null;
+      if (installScopeKeyForRun) {
+        const terminal = String(latestDebug?.result?.status || '').trim();
+        aapInstallOperations.complete(installScopeKeyForRun, {
+          status: terminal === 'complete' || terminal === 'failed' || terminal === 'interrupted'
+            ? terminal
+            : 'interrupted',
+          runId: latestDebug?.result?.runId || latestDebug?.runSnapshot?.runId || null
+        });
+      }
     }
   }
 }
@@ -11415,6 +12614,18 @@ try {
 }
 
 loadGenerationArtifactFromDisk();
+
+// Vault password files never outlive a run: sweep anything a crash left behind, and clean on exit.
+const vaultRuntimeReady = (async () => {
+  try {
+    const vaultRuntime = await loadVaultRuntime();
+    vaultRuntime.installVaultExitCleanup();
+    const swept = vaultRuntime.sweepVaultRuntime();
+    event(`Vault runtime directory ${swept.root} (${vaultRuntime.resolveVaultRuntime().storage}); removed ${swept.removed} abandoned password file(s) at startup`);
+  } catch (err) {
+    event(`Warning: Vault runtime startup sweep failed: ${err.message}`);
+  }
+})();
 
 /** Restore last Bootstrap run (logs/events/result) after Preflight restart. */
 async function restorePersistedBootstrapRunOnStartup() {
@@ -11500,6 +12711,7 @@ async function recoverOrphanedApplyQuarantinesOnStartup() {
 recoverOrphanedApplyQuarantinesOnStartup();
 
 Promise.resolve()
+  .then(() => vaultRuntimeReady) // abandoned password files are gone before the UI accepts a run
   .then(() => restorePersistedBootstrapRunOnStartup())
   .finally(() => {
     server.listen(port, '0.0.0.0', () => {

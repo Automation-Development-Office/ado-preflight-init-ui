@@ -1,11 +1,25 @@
 /**
  * Stable documentation IDs for Preflight Init UI controls.
- * Content lives in docs/preflight-user-guide/*.md — do not duplicate long prose here.
- * When adding a control: add an entry here, a matching <!-- help-id: ... --> section
- * in the guide, and keep tests/ui-help-coverage.test.mjs green.
+ * Content lives in docs/preflight-user-guide/*.md and docs/components/*.md — do not
+ * duplicate long prose here. When adding a control: add an entry here, a matching
+ * <!-- help-id: ... --> marker in the guide, and keep tests/ui-help-coverage.test.mjs
+ * and tests/docs-alignment.test.mjs green.
  *
- * Prefer one help affordance per workspace/step/section — not per field.
+ * Steps, workspaces, platform tabs, and components get one entry each. Individual form
+ * fields resolve their help dynamically (see src/componentHelp.mjs fieldHelpEntry).
  */
+import { componentHelpEntries } from './componentHelp.mjs';
+
+/** Preserve the question wording earlier releases seeded for these components. */
+const COMPONENT_ASK_OVERRIDES = {
+  'component.acm': 'What happens when I select ACM?',
+  'component.grafana': 'What happens when I select Grafana?',
+  'component.rhbk': 'What happens when I select RHBK?',
+  'component.cert_manager': 'What happens when I select cert-manager?',
+  'component.update_default_ingress': 'What will ADO Bootstrap do for Configure Default Ingress Certificate with the current selections?',
+  'component.storage_class': 'What will ADO Bootstrap do for NFS CSI StorageClass with the current selections?',
+  'component.gitlab': 'What happens when I select GitLab?'
+};
 
 export const UI_HELP_ENTRIES = [
   // —— Toolbar ——
@@ -80,6 +94,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Step 1 — Environment & Platform Selection',
     locations: ['wizard-step-1'],
     doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'step-1-environment-platform-selection',
     summary: 'Environment name, domain, connectivity, platform checkboxes, and vault password.',
     ask: 'What do I configure on Step 1?'
   },
@@ -88,6 +103,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Step 2 — Git configuration',
     locations: ['wizard-step-2'],
     doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'step-2-git-configuration',
     summary: 'Repository URL, credentials, auto-push, and Git tools for the bootstrap project.',
     ask: 'What do I configure on Step 2 Git?'
   },
@@ -96,6 +112,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Step 3 — Platform Configuration',
     locations: ['wizard-step-3'],
     doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'step-3-platform-configuration',
     summary: 'Per-platform connection tabs (AAP, OpenShift, and other selected platforms). Profiles live on Step 4.',
     ask: 'What do I configure on Step 3?'
   },
@@ -104,7 +121,8 @@ export const UI_HELP_ENTRIES = [
     label: 'Step 4 — Components & Profiles',
     locations: ['wizard-step-4'],
     doc: 'docs/preflight-user-guide/wizard.md',
-    summary: 'Automation profiles plus searchable component catalog with Ready / Needs configuration / Not validated / Under Construction status.',
+    section: 'step-4-components-profiles',
+    summary: 'Automation profiles plus a searchable component catalog. Each component shows Ready, Attention Needed, Not validated, or Under Construction. Choosing components is optional; a red asterisk marks a field that is required for an option you turned on.',
     ask: 'What do I do on Step 4 Components and Profiles?'
   },
   {
@@ -112,16 +130,103 @@ export const UI_HELP_ENTRIES = [
     label: 'Step 5 — Review & Validate',
     locations: ['wizard-step-5'],
     doc: 'docs/preflight-user-guide/wizard.md',
-    summary: 'Review effective selection and the Bootstrap execution plan (same flags as Step 6). Not using AAP hides Contoller details and shows Local / No AAP.',
-    ask: 'What does Review and Generate do?'
+    section: 'step-5-review-validate',
+    summary: 'Review effective selection and the Bootstrap execution plan (same flags as Step 6). Not using AAP hides Controller details and shows Local / No AAP.',
+    ask: 'What does Review & Validate do?'
   },
   {
     id: 'wizard.step6',
     label: 'Step 6 — Bootstrap Execution',
     locations: ['wizard-step-6', 'bootstrap-execution'],
     doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'step-6-bootstrap-execution',
     summary: 'Live Run Bootstrap console, logs, flush, workflow preview, and optional local playbook runs.',
     ask: 'What happens on Bootstrap Execution?'
+  },
+
+  // —— Step 1 sections ——
+  {
+    id: 'step1.environment',
+    label: 'Environment name and domain',
+    locations: ['wizard-step-1'],
+    doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'environment',
+    summary: 'Primary environment name (group_vars/all/<name>) and the base domain used for derived hostnames.',
+    ask: 'What are the Environment name and Domain fields for?'
+  },
+  {
+    id: 'step1.additional_environments',
+    label: 'Additional environments',
+    locations: ['wizard-step-1'],
+    doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'additional-environments',
+    summary: 'Extra job-template survey choices; optionally copy the primary environment group_vars into each.',
+    ask: 'What does Additional environments do?'
+  },
+  {
+    id: 'step1.deployment_setup',
+    label: 'Connectivity (connected / disconnected)',
+    locations: ['wizard-step-1'],
+    doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'deployment-setup',
+    summary: 'Connected or Disconnected / Air-gapped. Independent of TLS certificate verification.',
+    ask: 'What does Connectivity change in Preflight Init?'
+  },
+  {
+    id: 'step1.aap_mode',
+    label: 'Using AAP / Not using AAP',
+    locations: ['wizard-step-1'],
+    doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'using-aap-or-not-using-aap',
+    summary: 'Using AAP applies Controller objects. Not using AAP only generates the playbook repo and lets you run playbooks locally. Install AAP and Install OpenShift stay under Quick Actions.',
+    ask: 'What is the difference between Using AAP and Not using AAP?'
+  },
+  {
+    id: 'step1.target_platforms',
+    label: 'Target Platforms',
+    locations: ['wizard-step-1'],
+    doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'target-platforms',
+    summary: 'Platform checkboxes that unlock Step 3 tabs and Step 4 catalog entries.',
+    ask: 'What do the Target Platforms checkboxes do?'
+  },
+
+  // —— Step 3 platform tabs ——
+  {
+    id: 'platforms.tabs',
+    label: 'Step 3 platform tabs',
+    locations: ['wizard-step-3'],
+    doc: 'docs/preflight-user-guide/platforms.md',
+    section: 'step-3-tabs',
+    summary: 'One tab per platform chosen in Step 1. Only AAP and OpenShift have connection fields; status shows Ready, Attention Needed, or Not configured.',
+    ask: 'How do the Step 3 platform tabs work?'
+  },
+  {
+    id: 'platform.aap',
+    label: 'Step 3 — AAP tab',
+    locations: ['wizard-step-3'],
+    doc: 'docs/preflight-user-guide/platforms.md',
+    section: 'aap-tab',
+    summary: 'AAP hostname, Controller authentication, TLS, organization, inventory, project, execution environment, and Test connection.',
+    ask: 'What do I configure on the Step 3 AAP tab?'
+  },
+  {
+    id: 'platform.openshift',
+    label: 'Step 3 — OpenShift tab',
+    locations: ['wizard-step-3'],
+    doc: 'docs/preflight-user-guide/platforms.md',
+    section: 'openshift-tab',
+    summary: 'OpenShift API URL, token, apps domain, and TLS verification used by every OpenShift component.',
+    ask: 'What do I configure on the Step 3 OpenShift tab?'
+  },
+  {
+    id: 'platform.other',
+    label: 'Step 3 — RHEL, Satellite, Patching, AWS, and Provisioning tabs',
+    locations: ['wizard-step-3'],
+    doc: 'docs/preflight-user-guide/platforms.md',
+    section: 'rhel-satellite-patching-aws-and-provisioning-tabs',
+    summary: 'These tabs have no connection fields; they are configured through the component catalog in Step 4.',
+    ask: 'Why does the Satellite or RHEL tab on Step 3 have no fields?'
   },
 
   // —— Execution ——
@@ -130,7 +235,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Flush pod workspace',
     locations: ['bootstrap-execution-actions'],
     doc: 'docs/preflight-user-guide/bootstrap-execution.md',
-    summary: 'Deletes the pod bootstrap clone. Does not delete remote Git or Contoller objects. Form values stay.',
+    summary: 'Deletes the pod bootstrap clone. Does not delete remote Git or Controller objects. Form values stay.',
     ask: 'What does Flush Workspace delete?'
   },
   {
@@ -155,7 +260,7 @@ export const UI_HELP_ENTRIES = [
     locations: ['bootstrap-execution'],
     doc: 'docs/preflight-user-guide/bootstrap-execution.md',
     summary:
-      'Real local Ansible scaffolding in a disposable workspace. Blocks Contoller apply, Git push, Hub, and cluster changes. Not saved in exported JSON.',
+      'Real local Ansible scaffolding in a disposable workspace. Blocks Controller apply, Git push, Hub, and cluster changes. Not saved in exported JSON.',
     ask: 'What is Simulation Mode?'
   },
   {
@@ -163,7 +268,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Workflow preview',
     locations: ['bootstrap-execution', 'git-tools'],
     doc: 'docs/preflight-user-guide/bootstrap-execution.md',
-    summary: 'Shows expected Contoller/bootstrap workflow rows from the current form. Does not execute jobs.',
+    summary: 'Shows expected Controller/bootstrap workflow rows from the current form. Does not execute jobs.',
     ask: 'What is Workflow preview?'
   },
   {
@@ -175,13 +280,23 @@ export const UI_HELP_ENTRIES = [
     ask: 'What does Run selected playbooks do?'
   },
 
+  {
+    id: 'execution.errors',
+    label: 'Bootstrap errors and failure summary',
+    locations: ['wizard-step-6', 'bootstrap-execution'],
+    doc: 'docs/preflight-user-guide/troubleshooting.md',
+    section: 'common-failures',
+    summary: 'What the failure summary on Step 6 shows (failed playbook, task, reason, exit code) and where to look next.',
+    ask: 'My Bootstrap run failed. How do I read the failure summary and what should I check?'
+  },
+
   // —— Git ——
   {
     id: 'git.repository_url',
     label: 'Repository URL',
     locations: ['wizard-step-2'],
     doc: 'docs/preflight-user-guide/git-configuration.md',
-    summary: 'Bootstrap clone and Contoller project SCM URL (aap.git_url).',
+    summary: 'Bootstrap clone and Controller project SCM URL (aap.git_url).',
     ask: 'How do I configure Git?'
   },
   {
@@ -189,7 +304,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Automatically push generated automation to Git',
     locations: ['wizard-step-2-advanced'],
     doc: 'docs/preflight-user-guide/git-configuration.md',
-    summary: 'Default off. When on, Run Bootstrap may commit/push unattended (experienced/pipeline). When off, review results after Run Bootstrap and push from your normal Git workflow. Off for Hub-only / standalone runs by design.',
+    summary: 'Default on for new configurations. When on, Run Bootstrap may commit and push unattended. When off, review the pod clone after Run Bootstrap and publish with your normal Git workflow. Off for Hub-only / standalone runs by design.',
     ask: 'What does auto-push to Git do?'
   },
   {
@@ -197,7 +312,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Git publish after Bootstrap',
     locations: ['documentation'],
     doc: 'docs/preflight-user-guide/git-integration.md',
-    summary: 'Normal path: configure, validate, Run Bootstrap, then publish generated automation from your Git workflow or Contoller project sync. Staged Review & Publish UI was removed from Preflight Init.',
+    summary: 'Normal path: configure, validate, Run Bootstrap, then publish generated automation from your Git workflow or Controller project sync. There is no Review & Publish panel in Preflight Init.',
     ask: 'How do I publish generated automation to Git after Bootstrap?'
   },
   {
@@ -221,7 +336,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Vars-only bootstrap',
     locations: ['wizard-step-2-advanced', 'wizard-step-3'],
     doc: 'docs/preflight-user-guide/git-configuration.md',
-    summary: 'Updates generated vars without rewriting the full Contoller object set. Use when shared Contoller objects already exist.',
+    summary: 'Updates generated vars without rewriting the full Controller object set. Use when shared Controller objects already exist.',
     ask: 'What does vars-only bootstrap do?'
   },
   {
@@ -229,14 +344,15 @@ export const UI_HELP_ENTRIES = [
     label: 'Hub-only / standalone collection update',
     locations: ['wizard-step-3'],
     doc: 'docs/preflight-user-guide/git-configuration.md',
-    summary: 'Publishes or refreshes the collection on Hub without a full Git-driven Contoller rewrite.',
+    summary: 'Publishes or refreshes the collection on Hub without a full Git-driven Controller rewrite.',
     ask: 'What does Hub-only bootstrap do?'
   },
   {
     id: 'step1.automation_security',
     label: 'Automation Security (vault)',
     locations: ['wizard-step-1'],
-    doc: 'docs/preflight-user-guide/git-configuration.md',
+    doc: 'docs/preflight-user-guide/wizard.md',
+    section: 'automation-security',
     summary: 'Ansible Vault password required for every bootstrap encrypt path.',
     ask: 'Where is the vault password configured?'
   },
@@ -303,7 +419,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Configure AAP',
     locations: ['sidebar'],
     doc: 'docs/preflight-user-guide/configure-aap.md',
-    summary: 'Sidebar shortcut for Contoller/Hub/Galaxy/auth forms. Save & Continue → Step 5 Review & Validate → Step 6 Run Bootstrap.',
+    summary: 'Sidebar shortcut for Controller/Hub/Galaxy/auth forms. Save & Continue → Step 5 Review & Validate → Step 6 Run Bootstrap.',
     ask: 'What is the difference between Install AAP and Configure AAP?'
   },
   {
@@ -339,6 +455,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Run History',
     locations: ['sidebar', 'support'],
     doc: 'docs/preflight-user-guide/bootstrap-execution.md',
+    section: 'run-history',
     summary: 'AAP-style jobs table of retained Bootstrap and playbook runs with logs, events, redacted config, and results on this container filesystem.',
     ask: 'What does Run History show?'
   },
@@ -405,7 +522,7 @@ export const UI_HELP_ENTRIES = [
     label: 'OpenShift TLS Certificate Verification',
     locations: ['wizard-step-3'],
     doc: 'docs/preflight-user-guide/configure-openshift.md',
-    summary: 'Per-connection Skip TLS for the OpenShift API. Global apply-to-all is Under Construction.',
+    summary: 'Skip TLS for the OpenShift API. The Step 1 checkbox sets this and the other connections at once; this field still wins when changed afterwards.',
     ask: 'When should I skip OpenShift TLS certificate verification?'
   },
 
@@ -427,61 +544,20 @@ export const UI_HELP_ENTRIES = [
     ask: 'What does readiness status mean for Ready Needs configuration and Not validated?'
   },
   {
-    id: 'component.acm',
-    label: 'Advanced Cluster Management (ACM)',
+    id: 'components.index',
+    label: 'Component guides',
+    locations: ['wizard-step-4'],
+    doc: 'docs/components/README.md',
+    summary: 'One guide per Step 4 component: what it does, required fields, defaults, what Bootstrap generates, and implementation status.',
+    ask: 'Which components does ADO Preflight support and what is the status of each?'
+  },
+  // One entry per Step 4 catalog component (docs/components/<id>.md). Generated from the
+  // catalog so a new component cannot ship without a help entry and a page.
+  ...componentHelpEntries().map(entry => ({
+    ...entry,
     locations: ['wizard-step-4', 'components'],
-    doc: 'docs/preflight-user-guide/components.md',
-    summary: 'Selects ACM install automation. Observability needs S3 settings; policy mode validation is still incomplete.',
-    ask: 'What happens when I select ACM?'
-  },
-  {
-    id: 'component.grafana',
-    label: 'Grafana',
-    locations: ['wizard-step-4', 'components'],
-    doc: 'docs/preflight-user-guide/components.md',
-    summary: 'Selects Grafana install/configure automation (infra.ado.install_grafana). Admin password is required for Ready.',
-    ask: 'What happens when I select Grafana?'
-  },
-  {
-    id: 'component.rhbk',
-    label: 'RHBK (Keycloak)',
-    locations: ['wizard-step-4', 'components'],
-    doc: 'docs/preflight-user-guide/components.md',
-    summary: 'Selects Red Hat Build of Keycloak automation (infra.ado.install_rhbk). Admin password is required for Ready.',
-    ask: 'What happens when I select RHBK?'
-  },
-  {
-    id: 'component.cert_manager',
-    label: 'cert-manager',
-    locations: ['wizard-step-4', 'components'],
-    doc: 'docs/preflight-user-guide/components.md',
-    summary: 'Deploys cert-manager. Optional issuer (IdM ACME, AWS PCA, custom). Router wildcard uses Default Ingress Cert.',
-    ask: 'What happens when I select cert-manager?'
-  },
-  {
-    id: 'component.update_default_ingress',
-    label: 'Configure Default Ingress Certificate',
-    locations: ['wizard-step-4', 'components', 'configure-openshift'],
-    doc: 'docs/preflight-user-guide/components.md',
-    summary: 'Replaces OpenShift default IngressController TLS via ocp_default_ingress_cert. PEMs under cert_manager config. Cluster change runs with the Contoller JT after publish/sync — not during Generate Only.',
-    ask: 'What will ADO Bootstrap do for Configure Default Ingress Certificate with the current selections?'
-  },
-  {
-    id: 'component.storage_class',
-    label: 'Storage class / NFS CSI',
-    locations: ['wizard-step-4', 'components', 'configure-openshift'],
-    doc: 'docs/preflight-user-guide/components.md',
-    summary: 'Installs NFS CSI (ocp_nfs_storage) and/or Synology iSCSI from the Storage class option.',
-    ask: 'What will ADO Bootstrap do for NFS CSI StorageClass with the current selections?'
-  },
-  {
-    id: 'component.gitlab',
-    label: 'GitLab',
-    locations: ['wizard-step-4', 'components'],
-    doc: 'docs/preflight-user-guide/components.md',
-    summary: 'Selects GitLab automation (infra.ado.install_gitlab). Root/admin password is required for Ready.',
-    ask: 'What happens when I select GitLab?'
-  },
+    ask: COMPONENT_ASK_OVERRIDES[entry.id] || entry.ask
+  })),
 
   // —— Under Construction features ——
   {
@@ -498,9 +574,8 @@ export const UI_HELP_ENTRIES = [
     label: 'Global TLS apply to all connections',
     locations: ['wizard-step-1'],
     doc: 'docs/preflight-user-guide/wizard.md',
-    summary: 'Under Construction — preference overview only; does not mutate per-connection Skip TLS yet.',
-    ask: 'What does Apply TLS to all connections do?',
-    implemented: false
+    summary: 'Sets Skip TLS verify to yes or no on every connection in one step. Each connection can still be changed afterwards.',
+    ask: 'What does Apply TLS to all connections do?'
   },
   {
     id: 'feature.run_history_archive',

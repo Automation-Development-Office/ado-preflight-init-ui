@@ -4,6 +4,7 @@ import {
   buildContextualAssistantAnswer,
   sessionRetrievalNeedles
 } from './assistantSessionContext.mjs';
+import { plainInline, slugifyHeading } from './docSlug.mjs';
 
 const STOP = new Set([
   'how', 'can', 'the', 'use', 'does', 'what', 'with', 'show', 'readme', 'examples',
@@ -29,7 +30,7 @@ const SYNONYM_GROUPS = [
   ['inherited from rhbk', 'oauth hostname', 'rhbk tab', 'realm not selected', 'grafana oidc issuer', 'leftover grafana issuer'],
   ['grafana absent', 'namespace grafana is still present', 'terminating grafana'],
   ['download json', 'download scrubbed', 'scrubbed json', 'import json', 'flush workspace', 'workflow preview'],
-  ['roadmap', 'product roadmap', 'ado roadmap', 'stig', 'virtualization networking', 'multus', 'nmstate', 'acm policy', 'tabled', 'gap analysis'],
+  ['roadmap', 'product roadmap', 'ado roadmap', 'virtualization networking', 'multus', 'nmstate', 'acm policy', 'tabled', 'gap analysis'],
   ['install aap', 'configure aap', 'install openshift', 'configure openshift', 'onboard', 'git configuration', 'git integration', 'auto-push', 'review and publish'],
   ['galaxy cache', 'galaxy_cache', 'api.json', 'dependencies map', 'failed to resolve the requested dependencies map', 'middleware_automation.keycloak'],
   ['ingress', 'ingress certificate', 'default ingress', 'update_default_ingress', 'ocp_default_ingress_cert', 'router', 'wildcard'],
@@ -48,9 +49,64 @@ function isTroubleshootingPath(docPath) {
   return /\/docs\/troubleshooting\/[a-z0-9-]+\.md$/i.test(String(docPath || '').replace(/\\/g, '/'));
 }
 
-function isUiGuidePath(docPath) {
-  return /\/docs\/preflight-user-guide\//i.test(String(docPath || '').replace(/\\/g, '/'));
+function normalizedDocPath(docPath) {
+  return String(docPath || '').replace(/\\/g, '/');
 }
+
+/** docs/components/<id>.md — one maintained page per catalog component (not the README index). */
+export function isComponentGuidePath(docPath) {
+  const p = normalizedDocPath(docPath);
+  return /\/docs\/components\/[^/]+\.md$/i.test(p) && !/\/readme\.md$/i.test(p);
+}
+
+/**
+ * Documents that describe the current Preflight Init UI: the six-step user guide,
+ * the per-component pages, and the root README. All three are the same files the
+ * Documentation workspace shows, so the Assistant never keeps a separate copy.
+ */
+function isUiGuidePath(docPath) {
+  const p = normalizedDocPath(docPath);
+  return /\/docs\/preflight-user-guide\//i.test(p)
+    || /\/docs\/components\/[^/]+\.md$/i.test(p)
+    || /^ado-preflight-ui\/README\.md$/i.test(p);
+}
+
+// Which component-page section answers which kind of question.
+const COMPONENT_SECTION_INTENTS = [
+  [/\b(required|mandatory|must (fill|set|enter)|need to (fill|enter|set)|what do i (fill|enter|set))\b/, 'Required fields'],
+  [/\b(defaults?(?!\s+ingress)|fields?|settings?|variables?|values?)\b/, 'Field reference'],
+  [/\b(options?|toggles?|checkbox(es)?)\b/, 'Options'],
+  [/\b(connected|disconnected|air-?gap(ped)?|offline|mirror(ed)?|internet|registry)\b/, 'Connected and disconnected'],
+  [/\b(prerequisites?|requirements?|before i|need first)\b/, 'Prerequisites'],
+  [/\b(playbooks?|job templates?|roles?|workflow|what runs|which)\b/, 'What runs'],
+  [/\b(what happens|when i (click|run)|run bootstrap)\b/, 'What happens on run'],
+  [/\b(verify|verified|confirm|did it work|worked|validate)\b/, 'Verify'],
+  [/\b(error|errors|fail|fails|failed|failing|trouble|troubleshoot|troubleshooting|problem|stuck|fix)\b/, 'Troubleshooting'],
+  [/\b(status|implemented|supported|ready|not validated|under construction)\b/, 'Implementation status'],
+  [/\b(what is|what does|purpose|overview|about|install|configure|set ?up)\b/, 'Purpose']
+];
+
+function componentTitle(doc) {
+  const match = String(doc.text || '').match(/^#\s+(.+)$/m);
+  return match ? match[1].trim().toLowerCase() : '';
+}
+
+/** True when the question names this component (page id or title), as whole words. */
+function componentNamed(doc, question) {
+  if (!isComponentGuidePath(doc.path)) return false;
+  const stem = normalizedDocPath(doc.path).split('/').pop().replace(/\.md$/i, '').toLowerCase();
+  const names = new Set([stem, stem.replace(/[_-]+/g, ' '), componentTitle(doc)].filter(name => name.length > 1));
+  const q = String(question || '').toLowerCase().replace(/[_-]+/g, ' ');
+  return [...names].some(name => {
+    const flat = name.replace(/[_-]+/g, ' ').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(^|[^a-z0-9])${flat}($|[^a-z0-9])`).test(q);
+  });
+}
+
+const ABOUT_ASK = /\b(what (does|is)|tell me about|explain)\b/;
+// "What are the fields / settings / options for X" asks for the component page, not a failure report.
+const CONFIG_ASK = /\b(fields?|settings?|options?|variables?|parameters?|configuration|configure)\b/;
+const ERROR_ASK = /\b(error|errors|fail|fails|failed|failing|broken|not working|cannot|can't|unable|timeout|timed out|denied|invalid|stuck|crash(ed)?)\b/;
 
 function isUiIntentQuestion(question) {
   const q = String(question || '').toLowerCase();
@@ -83,11 +139,15 @@ function parseFrontmatter(text) {
 }
 
 /** Best ## section inside a Preflight user-guide doc for this question. */
-export function pickUiGuideSection(doc, question) {
+export function pickUiGuideSection(doc, question, { fallbackPurpose = false } = {}) {
   if (!doc || !isUiGuidePath(doc.path)) return null;
   const text = String(doc.text || '');
   const q = String(question || '').toLowerCase();
   const parts = text.split(/\n## /).slice(1);
+  const named = componentNamed(doc, q);
+  const intentHeadings = named
+    ? COMPONENT_SECTION_INTENTS.filter(([pattern]) => pattern.test(q)).map(([, heading]) => heading.toLowerCase())
+    : [];
   let best = null;
   let bestScore = 0;
   parts.forEach(chunk => {
@@ -100,9 +160,12 @@ export function pickUiGuideSection(doc, question) {
     const titleWords = title.toLowerCase().match(/[a-z0-9]+/g) || [];
     titleWords.forEach(word => {
       // Whole-word match only — avoid "all" hitting inside "baseball".
-      if (word.length > 2 && new RegExp(`\\b${word}\\b`, 'i').test(q)) score += 12;
+      if (word.length > 2 && !STOP.has(word) && new RegExp(`\\b${word}\\b`, 'i').test(q)) score += 12;
     });
     if (q.includes(title.toLowerCase())) score += 40;
+    // On a component page, the question's wording picks the section (first matching intent wins).
+    if (named && intentHeadings.length && title.toLowerCase() === intentHeadings[0]) score += 45;
+    else if (named && intentHeadings.includes(title.toLowerCase())) score += 20;
     if (help && q.includes(help[1].toLowerCase().replace(/\./g, ' '))) score += 20;
     ['download json — with secrets', 'download json — without secrets', 'download json with secrets',
       'download json without secrets', 'download scrubbed json', 'scrubbed', 'without secrets', 'with secrets',
@@ -133,17 +196,48 @@ export function pickUiGuideSection(doc, question) {
       };
     }
   });
-  if (!best || bestScore < 12) return null;
-  return best;
+  if (best && bestScore >= 12) return best;
+  // Asked about a component by name without a section cue: lead with its Purpose.
+  if (fallbackPurpose && named) {
+    const purpose = parts
+      .map(chunk => {
+        const nl = chunk.indexOf('\n');
+        return {
+          title: (nl >= 0 ? chunk.slice(0, nl) : chunk).trim(),
+          body: (nl >= 0 ? chunk.slice(nl + 1) : '').trim()
+        };
+      })
+      .find(item => item.title.toLowerCase() === 'purpose');
+    if (purpose) {
+      return { doc, title: purpose.title, helpId: '', body: purpose.body, score: 12, meta: parseFrontmatter(text) };
+    }
+  }
+  return null;
 }
 
+/** A source entry that carries the section to open, so a citation lands on the right heading. */
+export function documentWithSection(doc, hit) {
+  if (!hit) return doc;
+  return { ...doc, section: slugifyHeading(hit.title), sectionTitle: hit.title };
+}
+
+const MAX_GUIDE_ANSWER = 2400;
+
 function formatUiGuideAnswer(sectionHit) {
-  const cleaned = prose(sectionHit.body.replace(/<!--\s*help-id:[^>]+-->/gi, '').trim());
+  const full = prose(
+    sectionHit.body
+      .replace(/<!--[\s\S]*?-->/g, '')
+      .trim()
+  );
+  const clipped = full.length > MAX_GUIDE_ANSWER;
+  const cleaned = clipped
+    ? `${full.slice(0, MAX_GUIDE_ANSWER).replace(/\n[^\n]*$/, '').trimEnd()}\n\nThis section continues in the source below. Open it for the rest.`
+    : full;
   return [
     sectionHit.title,
     cleaned,
     '',
-    'This answer is from the Preflight Init user guide (local documentation), not a language model.'
+    'This answer is from the Preflight Init documentation (the same files as the Documentation workspace), not a language model.'
   ].join('\n');
 }
 
@@ -192,7 +286,7 @@ export function parseTroubleshooting(doc) {
 }
 
 export function expandNeedles(question) {
-  const q = question.toLowerCase();
+  const q = question.toLowerCase().replace(/contoller/g, 'controller');
   const words = q.match(/[a-z0-9_'.]+/g) || [];
   const needles = new Set(words.filter(word => word.length > 2 && !STOP.has(word)));
   SYNONYM_GROUPS.forEach(group => {
@@ -228,6 +322,26 @@ function scoreDoc(doc, question, needles, sessionNeedles = new Set()) {
     if (isUiIntentQuestion(q) && !componentSpecificAsk) score += 40;
     const sectionHit = pickUiGuideSection(doc, question);
     if (sectionHit) score += sectionHit.score;
+    // The page for a component the question names beats generic wizard pages.
+    // Connecting to an existing AAP is a Step 3 question, not the AAP install component.
+    const connectionAsk = /\b(connect|connecting|connection|api url|token|credentials?|log ?in|oauth)\b/.test(q);
+    const aapInstallPage = /\/docs\/components\/aap\.md$/i.test(path);
+    if (componentNamed(doc, q) && !(connectionAsk && aapInstallPage)) {
+      score += 60;
+      // "What does <component> do?" wants the component guide even when a troubleshooting
+      // entry or role README mentions the same component name more often.
+      if (ABOUT_ASK.test(q) || CONFIG_ASK.test(q)) score += 50;
+    }
+    if (connectionAsk && /\/platforms\.md$/i.test(path)) score += 60;
+    // A question that names a guide by its title ("the Install AAP workspace") wants that guide,
+    // not the component page that shares one of its words.
+    const guideTitle = String((doc.text || '').match(/^# (.+)$/m)?.[1] || '').trim().toLowerCase();
+    if (!isComponentGuidePath(path) && guideTitle.length >= 8 && q.includes(guideTitle)) score += 90;
+    // Roadmap pages answer roadmap questions only; they must not outrank the live component page.
+    if (/\/(ado-product-roadmap|ado-roadmap-gap-analysis)\.md$/i.test(path)
+      && !/\b(roadmap|phase|planned|plan|future|gap|tabled|maturity|priority)\b/.test(q)) {
+      score -= 150;
+    }
     // Prefer UI guide over loosely related troubleshooting for UI questions —
     // but not when the user asked about a selected component / execution plan.
     if (isUiIntentQuestion(q) && score > 0 && !componentSpecificAsk) score += 50;
@@ -285,6 +399,8 @@ function scoreDoc(doc, question, needles, sessionNeedles = new Set()) {
   if (entry.meta.component && q.includes(String(entry.meta.component).toLowerCase())) extra += 40;
   // Demote troubleshooting when the user clearly asked a Preflight UI question.
   if (isUiIntentQuestion(q) && !componentSpecificAsk) extra -= 30;
+  // "What does <thing> do?" is a how-it-works question, not a failure report.
+  if ((ABOUT_ASK.test(q) || CONFIG_ASK.test(q)) && !ERROR_ASK.test(q)) extra -= 80;
   if (score === 0 && extra <= 0) return 0;
   return score + extra + 15;
 }
@@ -421,6 +537,96 @@ function fromEntry(entry, mode, extraDocs) {
   };
 }
 
+// ---------------------------------------------------------------------------
+// Questions that come from an open article ("Ask about this guide", "Explain this component").
+// The Documentation workspace seeds the Assistant with the article's path. Those asks are
+// answered from that one article. Searching on the seed text instead pulls in whatever other
+// page shares words with the excerpt, which is how unrelated content ended up in answers.
+// ---------------------------------------------------------------------------
+const DOC_ASK_HEADER = /^Using the local documentation article "([^"\n]+)" \(([^)\n]+)\)\./;
+const DOC_ASK_ARTICLE = /^([^\n]*)\nArticle: (\S+\.md)\s*$/;
+const DOC_ASK_CONTEXT_LINE = /^(Using the local documentation article|Ansible role:|Article context:)/;
+
+/** { kind, title, path, instruction } for an article-seeded ask, otherwise null. */
+export function parseDocumentAsk(asked) {
+  const text = String(asked || '').trim();
+  const header = text.match(DOC_ASK_HEADER);
+  if (header) {
+    const instruction = text.split('\n').filter(line => line && !DOC_ASK_CONTEXT_LINE.test(line)).join(' ').trim();
+    return { kind: 'guide', title: header[1], path: header[2], instruction };
+  }
+  const article = text.match(DOC_ASK_ARTICLE);
+  if (article) return { kind: 'component', title: '', path: article[2], instruction: article[1].trim() };
+  return null;
+}
+
+/** What the transcript shows for the user's turn: a short label, not the seed text. */
+export function describeAsk(asked) {
+  const ask = parseDocumentAsk(asked);
+  if (!ask) return asked;
+  return ask.kind === 'guide' ? `Explain “${ask.title}”` : ask.instruction;
+}
+
+/** Heading ids a document exposes (same slug rule as the Documentation viewer). */
+function headingSlugs(text) {
+  const ids = new Set();
+  let fenced = false;
+  String(text || '').split('\n').forEach(line => {
+    if (/^\s*```/.test(line)) { fenced = !fenced; return; }
+    const heading = !fenced && line.match(/^#{1,6}\s+(.+?)\s*#*\s*$/);
+    if (heading) ids.add(slugifyHeading(plainInline(heading[1])));
+  });
+  return ids;
+}
+
+function docParts(doc) {
+  const body = String(doc.text || '').replace(/^---\n[\s\S]*?\n---\n?/, '');
+  const [intro, ...rest] = body.split(/\n## /);
+  return {
+    intro,
+    sections: rest.map(chunk => {
+      const nl = chunk.indexOf('\n');
+      return { title: (nl >= 0 ? chunk.slice(0, nl) : chunk).trim(), body: (nl >= 0 ? chunk.slice(nl + 1) : '').trim() };
+    })
+  };
+}
+
+function answerAboutDocument(ask, docs) {
+  const doc = docs.find(item => item.path === ask.path);
+  if (!doc) return null;
+  const { sections } = docParts(doc);
+  if (!sections.length) return null;
+  const overview = /^(what is it|purpose|overview|introduction)/i;
+  const wantsOverview = /^explain this guide\b/i.test(ask.instruction);
+  let hit = !wantsOverview && isUiGuidePath(doc.path)
+    ? pickUiGuideSection(doc, ask.instruction, { fallbackPurpose: true })
+    : null;
+  if (!hit) {
+    const chosen = sections.find(item => overview.test(item.title)) || sections[0];
+    hit = { doc, title: chosen.title, helpId: '', body: chosen.body, score: 0, meta: {} };
+  }
+  const others = sections.map(item => item.title).filter(title => title !== hit.title).slice(0, 8);
+  const body = others.length ? `${hit.body}\n\nOther sections in this article: ${others.join('; ')}.` : hit.body;
+  const anchored = headingSlugs(doc.text).has(slugifyHeading(plainInline(hit.title))) ? documentWithSection(doc, hit) : doc;
+  return {
+    kind: 'documented',
+    topic: hit.helpId || 'document',
+    answer: formatUiGuideAnswer({ ...hit, body }),
+    documents: [anchored],
+    commands: []
+  };
+}
+
+/** Ranked [{ doc, score }] for a question. Exposed so tests can assert retrieval, not just wording. */
+export function rankDocuments(question, documents, sessionContext = null) {
+  const needles = expandNeedles(String(question || ''));
+  const sessionNeedles = sessionRetrievalNeedles(sessionContext);
+  return (documents || [])
+    .map(doc => ({ doc, score: scoreDoc(doc, String(question || ''), needles, sessionNeedles) }))
+    .filter(item => item.score > 0)
+    .sort((a, b) => b.score - a.score);
+}
+
 export function answerQuestion(question, documents, history, sessionContext = null) {
   const docs = Array.isArray(documents) ? documents : null;
   if (!docs) {
@@ -435,6 +641,13 @@ export function answerQuestion(question, documents, history, sessionContext = nu
   const asked = String(question || '').trim();
   const q = asked.toLowerCase();
   if (!q) return noneAnswer();
+
+  // An ask seeded from an open article is answered from that article only.
+  const documentAsk = parseDocumentAsk(asked);
+  if (documentAsk) {
+    const fromArticle = answerAboutDocument(documentAsk, docs);
+    if (fromArticle) return fromArticle;
+  }
 
   // Live selection + execution plan first — never confuse with generic Step 6 docs.
   const contextual = buildContextualAssistantAnswer(asked, sessionContext, docs);
@@ -493,7 +706,7 @@ export function answerQuestion(question, documents, history, sessionContext = nu
       kind: 'guide',
       guide: 'local',
       topic: 'not-using-aap',
-      answer: 'Let’s walk through Not using AAP: generate the playbook repo in this pod, then run the generated playbooks here (no Contoller). Use “Show me” to jump to each form section. After Bootstrap, use each playbook’s Options (state / channel / -e) and Preview ? for a step-through explain.',
+      answer: 'Let’s walk through Not using AAP: generate the playbook repo in this pod, then run the generated playbooks here (no Controller). Use “Show me” to jump to each form section. After Bootstrap, use each playbook’s Options (state / channel / -e) and Preview ? for a step-through explain.',
       documents: [],
       commands: []
     };
@@ -508,7 +721,7 @@ export function answerQuestion(question, documents, history, sessionContext = nu
       commands: []
     };
   }
-  if (/fleet management|all clusters|acm console|console plug-?in|multiclusterhub.*(ui|console)|why.*(acm|fleet).*(not|missing|show)/.test(q)) {
+  if (/fleet management|all clusters|acm console|(acm|mce|fleet).*console plug-?in|console plug-?in.*(acm|mce|fleet)|multiclusterhub.*(ui|console)|why.*(acm|fleet).*(not|missing|show)/.test(q)) {
     const doc = roleReadme(docs, 'ocp_acm');
     return {
       kind: 'documented',
@@ -528,37 +741,31 @@ export function answerQuestion(question, documents, history, sessionContext = nu
       commands: []
     };
   }
-  if (/nfs[_\s-]?csi|csi[_\s-]?driver[_\s-]?nfs|nfs[_\s-]?storage|synology[_\s-]?nfs|ocp_nfs_storage|install.*nfs|nfs.*storage\s*class|storage\s*class.*nfs/.test(q)) {
-    const doc = roleReadme(docs, 'ocp_nfs_storage');
+  // NFS and default-ingress questions are answered from the current component pages,
+  // so the wording always matches the form (no copy of the text lives here).
+  const grounded = [
+    {
+      pattern: /nfs[_\s-]?csi|csi[_\s-]?driver[_\s-]?nfs|nfs[_\s-]?storage|synology[_\s-]?nfs|ocp_nfs_storage|install.*nfs|nfs.*storage\s*class|storage\s*class.*nfs/,
+      page: 'storage_class',
+      role: 'ocp_nfs_storage'
+    },
+    {
+      pattern: /default ingress|ingress certificate|update_default_ingress|ocp_default_ingress_cert|router wildcard|wildcard cert/,
+      page: 'update_default_ingress',
+      role: 'ocp_default_ingress_cert'
+    }
+  ];
+  for (const item of grounded) {
+    if (!item.pattern.test(q)) continue;
+    const page = docs.find(doc => isComponentGuidePath(doc.path) && doc.path.toLowerCase().endsWith(`/docs/components/${item.page}.md`));
+    const hit = page ? pickUiGuideSection(page, `${item.page.replace(/_/g, ' ')} ${asked}`, { fallbackPurpose: true }) : null;
+    if (!hit) continue;
+    const readme = roleReadme(docs, item.role);
     return {
       kind: 'documented',
-      topic: 'ocp_nfs_storage',
-      answer: [
-        'NFS CSI is under OpenShift Options → Storage class → NFS CSI tab (infra.automation_development_office.ocp_nfs_storage).',
-        'Enable NFS CSI, set nfs_server + nfs_share (optional StorageClass name, default synology-nfs-csi). Install during Bootstrap is on by default.',
-        'Synology iSCSI is the sibling tab under the same Storage class option.',
-        'Bootstrap expands to component_options nfs_csi / iscsi_csi for the collection. Contoller / local playbook: playbooks/openshift/ado-install-nfs-csi-bootstrap.yml.',
-        'App storage fields (RHBK/Grafana/…) only Look up an existing StorageClass after the driver is installed.',
-        'Open the bundled README for exact variables and examples.'
-      ].join(' '),
-      documents: doc ? [doc] : [],
-      commands: []
-    };
-  }
-  if (/default ingress|ingress certificate|update_default_ingress|ocp_default_ingress_cert|router wildcard|wildcard cert/.test(q)) {
-    const doc = roleReadme(docs, 'ocp_default_ingress_cert');
-    return {
-      kind: 'documented',
-      topic: 'ocp_default_ingress_cert',
-      answer: [
-        'Configure Default Ingress Certificate is an OpenShift option (update_default_ingress).',
-        'It uses infra.automation_development_office.ocp_default_ingress_cert via playbooks/cert-manager/ado-update-default-ingress-cert-bootstrap.yml.',
-        'Required PEMs live under component_config.cert_manager (ingress_tls_crt / ingress_tls_key; ingress_ca_crt when trust CA cluster-wide is on).',
-        'Selecting the option does not select Certificate Manager. Bootstrap still scaffolds cert_manager vars when the ingress flag is set; the local runner must execute ado-update-default-ingress-cert-bootstrap.yml, not ado-deploy-and-configure-bootstrap.yml.',
-        'Live Bootstrap generates Contoller JT/workflow objects; the cluster certificate change runs when that JT/workflow executes after Git publish + project sync.',
-        'Open the bundled ocp_default_ingress_cert README for variables and examples.'
-      ].join(' '),
-      documents: doc ? [doc] : [],
+      topic: item.role,
+      answer: formatUiGuideAnswer(hit),
+      documents: [documentWithSection(page, hit), ...(readme ? [readme] : [])],
       commands: []
     };
   }
@@ -600,13 +807,16 @@ export function answerQuestion(question, documents, history, sessionContext = nu
 
   const topDoc = ranked[0].doc;
   if (isUiGuidePath(topDoc.path)) {
-    const sectionHit = pickUiGuideSection(topDoc, asked);
+    const sectionHit = pickUiGuideSection(topDoc, asked, { fallbackPurpose: true });
     if (sectionHit) {
       return {
         kind: 'documented',
-        topic: sectionHit.helpId || 'preflight-user-guide',
+        topic: sectionHit.helpId || (isComponentGuidePath(topDoc.path) ? 'component-guide' : 'preflight-user-guide'),
         answer: formatUiGuideAnswer(sectionHit),
-        documents: ranked.slice(0, 3).map(item => item.doc),
+        documents: [
+          documentWithSection(topDoc, sectionHit),
+          ...ranked.slice(1, 3).map(item => item.doc)
+        ],
         commands: []
       };
     }

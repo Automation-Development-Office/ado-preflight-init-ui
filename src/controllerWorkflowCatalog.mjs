@@ -492,6 +492,67 @@ const BOOTSTRAP_TASK_TOTALS = {
   'bs-playbooks': 12,
 };
 
+export const WORKFLOW_GROUP_BOOTSTRAP = 'Bootstrap';
+export const WORKFLOW_GROUP_AAP_INSTALL = 'AAP install';
+
+/** Bootstrap rows an Install AAP run actually uses. */
+const INSTALL_AAP_BOOTSTRAP_STEP_IDS = new Set([
+  'bs-preflight',
+  'bs-env',
+  'bs-cluster-prep',
+  'bs-hub',
+]);
+
+/**
+ * Install AAP stages, in the order infra.aap_utilities.aap_ocp_install runs them.
+ * Each row is matched from its Ansible task names in classifyActivity().
+ */
+export const AAP_INSTALL_WORKFLOW_ROWS = Object.freeze([
+  {
+    id: 'aap-prep',
+    label: 'Prepare namespace and connection',
+    detail: 'aap_ocp_install: validate inputs, log in to OpenShift, create the namespace',
+    kind: 'aap-install',
+    group: WORKFLOW_GROUP_AAP_INSTALL,
+    expected: 16,
+  },
+  {
+    id: 'aap-operator',
+    label: 'Install AAP operator',
+    detail: 'aap_ocp_install: operator group, subscription, install plan, wait for the CSV to succeed',
+    kind: 'aap-install',
+    group: WORKFLOW_GROUP_AAP_INSTALL,
+    expected: 16,
+  },
+  {
+    id: 'aap-platform',
+    label: 'Create AAP platform',
+    detail: 'aap_ocp_install: build and apply the AnsibleAutomationPlatform custom resource',
+    kind: 'aap-install',
+    group: WORKFLOW_GROUP_AAP_INSTALL,
+    expected: 14,
+  },
+  {
+    id: 'aap-ready',
+    label: 'Wait for AAP to answer',
+    detail: 'aap_ocp_install: wait for the platform route and login page, then verify the install',
+    kind: 'aap-install',
+    group: WORKFLOW_GROUP_AAP_INSTALL,
+    expected: 8,
+  },
+]);
+
+/** Map an aap_ocp_install / install_aap task header to an AAP install row id. */
+function classifyAapInstallActivity(text) {
+  if (/install_aap\s*:\s*(?:Verify|Accept|Record|Fail when)/i.test(text)) return 'aap-ready';
+  if (!/aap_ocp_install\s*:/i.test(text)) return null;
+  if (/install-operator\b/i.test(text)) return 'aap-operator';
+  if (/build-platform-cr\b|install-platform\s*\|\s*Create automation platform/i.test(text)) return 'aap-platform';
+  if (/install-platform\b/i.test(text)) return 'aap-ready';
+  if (/finalization\b/i.test(text)) return 'aap-ready';
+  return 'aap-prep';
+}
+
 /** Bootstrap / Contoller steps that Simulation Mode must never show as complete. */
 export const SIMULATION_EXTERNAL_STEP_IDS = new Set([
   'bs-hub',
@@ -511,6 +572,8 @@ export function isSimulationExternalRow(row) {
   if (!row) return false;
   // Contoller JT/WF nodes are Contoller job launches — not local YAML generation.
   if (row.kind === 'controller') return true;
+  // Simulation never installs AAP on a cluster.
+  if (row.kind === 'aap-install') return true;
   return SIMULATION_EXTERNAL_STEP_IDS.has(row.id);
 }
 
@@ -535,6 +598,13 @@ function controllerExecuted(header, row) {
 /** Map one Ansible header to the workflow row it actually belongs to. */
 function classifyActivity(header, rows) {
   const text = String(header || '');
+  // Install AAP runs: attribute aap_ocp_install tasks to their own rows. Without
+  // this they were counted against whichever bootstrap row logged last
+  // (usually "Generate env vars and vault"), which then showed as the failure.
+  if ((rows || []).some((row) => row.kind === 'aap-install')) {
+    const aapId = classifyAapInstallActivity(text);
+    if (aapId) return aapId;
+  }
   const controllers = (rows || [])
     .filter((row) => row.kind === 'controller')
     .sort((a, b) => String(b.label || '').length - String(a.label || '').length);
@@ -583,8 +653,12 @@ function stepPercent(state, seen, expected) {
  * Contoller nodes this form will actually generate.
  */
 export function bootstrapWorkflowRows(preflight = {}, ctx = {}) {
-  const steps = buildBootstrapSteps(ctx).filter((step) => step.id !== 'bs-launch');
-  const controller = ctx.usingAap === false
+  const installAap = preflight?.pre_installs?.install_aap === true;
+  let steps = buildBootstrapSteps(ctx).filter((step) => step.id !== 'bs-launch');
+  // Install AAP does not scaffold playbooks, push Git, or apply Contoller objects.
+  // Showing those rows at 0% (or ticking "Git push") hides what really ran.
+  if (installAap) steps = steps.filter((step) => INSTALL_AAP_BOOTSTRAP_STEP_IDS.has(step.id));
+  const controller = (ctx.usingAap === false || installAap)
     ? []
     : filterOpenShiftWorkflow(preflight, ctx).nodes;
   return [
@@ -593,6 +667,7 @@ export function bootstrapWorkflowRows(preflight = {}, ctx = {}) {
       label: step.label,
       detail: step.detail,
       kind: 'bootstrap',
+      ...(installAap ? { group: WORKFLOW_GROUP_BOOTSTRAP } : {}),
       expected: BOOTSTRAP_TASK_TOTALS[step.id] || 8,
     })),
     ...controller.map((node) => ({
@@ -602,6 +677,7 @@ export function bootstrapWorkflowRows(preflight = {}, ctx = {}) {
       kind: 'controller',
       expected: 10,
     })),
+    ...(installAap ? AAP_INSTALL_WORKFLOW_ROWS.map((row) => ({ ...row })) : []),
   ];
 }
 

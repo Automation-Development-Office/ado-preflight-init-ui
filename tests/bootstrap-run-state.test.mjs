@@ -181,3 +181,21 @@ test('markWorkflowRows: empty logs stay 0%; activity advances without inventing 
   assert.ok(write.state === 'running' || write.state === 'done');
   assert.ok(write.percent > 0);
 });
+
+test('Install OpenShift is install-only work: the empty-payload check accepts it (Review already did)', () => {
+  const body = {
+    environment: 'prod',
+    components: [],
+    platform: [],
+    pre_installs: { install_aap: false, openshift_agent_enabled: true, openshift_agent_flag: true },
+    aap: { enabled: false }
+  };
+  assert.equal(emptyBootstrapPayloadRejection(body), null);
+  // Still rejected when nothing at all is selected, and the message names both installs.
+  const none = emptyBootstrapPayloadRejection({
+    environment: 'prod',
+    components: [],
+    pre_installs: { install_aap: false, openshift_agent_enabled: false }
+  });
+  assert.match(none.error, /Install AAP, or Install OpenShift/);
+});

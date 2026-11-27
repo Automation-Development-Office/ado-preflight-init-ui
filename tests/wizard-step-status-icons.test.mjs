@@ -12,6 +12,7 @@ import {
 import { hasConfiguredSecret } from '../src/preflightSecrets.mjs';
 import { openshiftConnectionMissing } from '../src/componentReadiness.mjs';
 import { operationReviewCanContinue } from '../src/quickOperationRecap.mjs';
+import { installReadyHelpers } from './helpers/installAapDiscovery.mjs';
 
 const baseHelpers = {
   hasConfiguredSecret,
@@ -39,6 +40,8 @@ function installAapReadySource(overrides = {}) {
     component_config: {
       aap: {
         namespace: 'aap-chad',
+        // Discover ran and a mode is chosen (Install AAP gate); the helpers carry the inventory.
+        install_mode: 'fresh',
         storage: 'nfs-csi',
         deployment_version: '2.7',
         install_controller: true,
@@ -71,8 +74,8 @@ test('Install AAP focused: Review green when operation ready even if Git empty',
   const data = installAapReadySource();
   const helpers = {
     ...baseHelpers,
+    ...installReadyHelpers(data),
     preferredOperation: 'install-aap',
-    installAapTarget: () => 'openshift',
     bootstrapStatus: 'idle'
   };
   assert.equal(operationReviewCanContinue('install-aap', data, helpers), true);
@@ -187,7 +190,7 @@ test('all four Quick Actions: Review status tracks operationReviewCanContinue', 
     {
       op: 'install-aap',
       data: installAapReadySource(),
-      helpers: { installAapTarget: () => 'openshift' },
+      helpers: installReadyHelpers(installAapReadySource()),
       expectReady: true
     },
     {
@@ -274,8 +277,8 @@ test('visited flag is not an input to wizardInitStepStatuses', () => {
   const data = installAapReadySource();
   const helpers = {
     ...baseHelpers,
+    ...installReadyHelpers(data),
     preferredOperation: 'install-aap',
-    installAapTarget: () => 'openshift',
     bootstrapStatus: 'idle',
     visitedInit: new Set(['setup', 'path', 'platforms', 'configure', 'review', 'execution'])
   };

@@ -11,7 +11,7 @@ keywords: satellite install, satellite server, sat.server.lab, rhev-vms, satelli
 
 ## What is it?
 
-Install and configure Red Hat Satellite **6.19** via existing collection roles and Contoller JTs (`ADO | Satellite Server Install`, `ADO | Satellite Server Configure`), driven by Preflight Satellite server options.
+Install and configure Red Hat Satellite **6.19** via existing collection roles and Controller JTs (`ADO | Satellite Server Install`, `ADO | Satellite Server Configure`), driven by Preflight Satellite server options.
 
 ## Lab target (reuse)
 

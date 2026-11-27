@@ -155,8 +155,12 @@ test('markdown blocks: headings, lists, code, tables, no raw HTML', () => {
   assert.ok(!JSON.stringify(blocks).includes('help-id'));
 
   const inl = parseDocInlines(blocks[1].text);
-  assert.deepEqual(inl.map(t => t.type), ['text', 'code', 'text', 'strong', 'text', 'link', 'text', 'text', 'text']);
-  assert.equal(inl.find(t => t.type === 'link').href, 'https://x.test');
+  // A relative link to another document is a link (the viewer opens it in the workspace).
+  assert.deepEqual(inl.map(t => t.type), ['text', 'code', 'text', 'strong', 'text', 'link', 'text', 'link', 'text']);
+  assert.deepEqual(inl.filter(t => t.type === 'link').map(t => t.href), ['https://x.test', 'other.md']);
+  assert.deepEqual(parseDocInlines('[sec](#a-section) [doc](p.md#s)').map(t => t.type), ['link', 'text', 'link']);
+  // A link to a file that is not documentation stays plain text.
+  assert.deepEqual(parseDocInlines('[script](../../restart_pod.sh)').map(t => t.type), ['text']);
   assert.ok(!parseDocInlines('[bad](javascript:alert(1))').some(t => t.type === 'link'));
 });
 

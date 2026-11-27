@@ -40,7 +40,13 @@ def add_doc(documents, seen, doc_path, text):
     key = doc_path.replace('\\', '/')
     if key in seen:
         return
+    # The same text under two paths (for example a copied knowledge source) would be
+    # retrieved twice and cited twice. The first path wins.
+    digest = 'sha256:' + hashlib.sha256(text.encode('utf-8')).hexdigest()
+    if len(text) >= 300 and digest in seen:
+        return
     seen.add(key)
+    seen.add(digest)
     documents.append({'path': key, 'text': text})
 
 
@@ -99,6 +105,12 @@ def preflight_docs(documents, seen):
     if user_guide.is_dir():
         for path in sorted(user_guide.rglob('*.md')):
             add_file(documents, seen, 'ado-preflight-ui/' + path.relative_to(ROOT).as_posix(), path)
+    # One maintained page per catalog component. Same files the Documentation
+    # workspace shows; refreshed by scripts/generate-component-docs.mjs.
+    components = ROOT / 'docs' / 'components'
+    if components.is_dir():
+        for path in sorted(components.glob('*.md')):
+            add_file(documents, seen, 'ado-preflight-ui/' + path.relative_to(ROOT).as_posix(), path)
     sourced = ROOT / 'docs' / 'knowledge-sources'
     if sourced.is_dir():
         for path in sorted(sourced.glob('*.md')):
@@ -135,6 +147,11 @@ def main():
     payload = {
         'collection': archive.name,
         'sha256': hashlib.sha256(archive.read_bytes()).hexdigest(),
+        # sha256 of each indexed document's text. scripts/check-docs-fresh.mjs compares
+        # these with the files on disk so a stale bundle fails the build.
+        'manifest': {
+            doc['path']: hashlib.sha256(doc['text'].encode('utf-8')).hexdigest() for doc in documents
+        },
         'documents': documents,
     }
     output.write_text(json.dumps(payload, ensure_ascii=False))

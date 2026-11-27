@@ -17,8 +17,12 @@ function isPlainObject(value) {
  * Reconcile components[] / component_apps with the current Step 4 selection.
  * Preserves component_config (and options for still-selected keys) so reselect
  * restores prior settings. Clears stale selected_component_apps.
+ *
+ * `imply` (default true, the Step 4 UI behavior): a platform group that has saved apps or
+ * options is added to components[]. `imply: false` is the server's execution rule: Step 4's
+ * `components` is the only thing that selects a group, so saved items alone never do.
  */
-export function reconcileLiveComponentSelection(data = {}) {
+export function reconcileLiveComponentSelection(data = {}, { imply = true } = {}) {
   const copy = isPlainObject(data) ? JSON.parse(JSON.stringify(data)) : {};
   if (!copy.component_apps || typeof copy.component_apps !== 'object') copy.component_apps = {};
   if (!copy.component_options || typeof copy.component_options !== 'object') copy.component_options = {};
@@ -61,7 +65,7 @@ export function reconcileLiveComponentSelection(data = {}) {
     const apps = list(copy.component_apps[group]);
     const opts = list(copy.component_options[group]);
     const hasWork = apps.length > 0 || opts.length > 0;
-    if (hasWork && !components.includes(group)) {
+    if (imply && hasWork && !components.includes(group)) {
       components.push(group);
     }
   });

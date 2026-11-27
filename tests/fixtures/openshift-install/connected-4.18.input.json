@@ -1,0 +1,53 @@
+{
+  "topology": "ha",
+  "cluster_name": "fixture-cluster",
+  "base_domain": "example.test",
+  "platform": "baremetal",
+  "publish": "External",
+  "network_type": "OVNKubernetes",
+  "machine_network_cidr": "192.0.2.0/24",
+  "cluster_network_cidr": "10.128.0.0/14",
+  "cluster_network_host_prefix": 23,
+  "service_network_cidr": "172.30.0.0/16",
+  "api_vip": "192.0.2.5",
+  "ingress_vip": "192.0.2.6",
+  "rendezvous_ip": "192.0.2.10",
+  "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFIXTUREKEYFAKEFIXTUREKEYFAKEFIXTUREKEY fixture@example.test",
+  "nodes": [
+    {
+      "hostname": "master-1",
+      "role": "master",
+      "macAddress": "52:54:00:00:00:01",
+      "interfaceName": "eno1",
+      "networkMode": "dhcp",
+      "diskDevice": "/dev/sda"
+    },
+    {
+      "hostname": "master-2",
+      "role": "master",
+      "macAddress": "52:54:00:00:00:02",
+      "interfaceName": "eno1",
+      "networkMode": "dhcp",
+      "diskDevice": "/dev/sda"
+    },
+    {
+      "hostname": "master-3",
+      "role": "master",
+      "macAddress": "52:54:00:00:00:03",
+      "interfaceName": "eno1",
+      "networkMode": "dhcp",
+      "diskDevice": "/dev/sda"
+    },
+    {
+      "hostname": "worker-4",
+      "role": "worker",
+      "macAddress": "52:54:00:00:00:04",
+      "interfaceName": "eno1",
+      "networkMode": "dhcp",
+      "diskDevice": "/dev/sda"
+    }
+  ],
+  "openshift_version": "4.18",
+  "pull_secret": "{\"auths\":{\"cloud.openshift.com\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\",\"email\":\"fixture@example.test\"},\"registry.redhat.io\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\",\"email\":\"fixture@example.test\"}}}",
+  "disconnected": false
+}

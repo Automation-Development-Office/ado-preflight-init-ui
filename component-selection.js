@@ -111,6 +111,8 @@ function promoteDirectCatalogApps(data, catalogs) {
  * @param {object} options
  * @param {Record<string, string[]>} options.catalogs
  * @param {string[]} [options.orphanApps]
+ * @param {boolean} [options.stepFourAuthoritative] when true, saved apps or options never
+ *   re-select a group: only ``components`` selects. Default false keeps the historical re-add.
  * @returns {object} data
  */
 function pruneInactiveComponentApps(data, options = {}) {
@@ -132,6 +134,11 @@ function pruneInactiveComponentApps(data, options = {}) {
 
     if (!allSelected && !components.includes(group)) {
       data.component_apps[group] = [];
+      // Step 4 authoritative: options of an unselected group are not carried into the run copy.
+      if (options.stepFourAuthoritative === true && data.component_options
+        && typeof data.component_options === 'object') {
+        delete data.component_options[group];
+      }
     } else {
       const catalog = new Set(catalogs[group] || []);
       // Never keep the platform group id as an "app" under itself (e.g. openshift→openshift).
@@ -168,7 +175,8 @@ function pruneInactiveComponentApps(data, options = {}) {
     for (const group of GROUP_ORDER) {
       const apps = data.component_apps[group] || [];
       const opts = data.component_options?.[group] || [];
-      if ((apps.length > 0 || (Array.isArray(opts) && opts.length > 0)) && !nextComponents.includes(group)) {
+      if (options.stepFourAuthoritative !== true
+        && (apps.length > 0 || (Array.isArray(opts) && opts.length > 0)) && !nextComponents.includes(group)) {
         nextComponents.push(group);
       }
     }

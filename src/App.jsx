@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@patternfly/react-core/dist/styles/base.css';
 import './init-shell.css';
@@ -26,6 +26,7 @@ import {
 } from './consoleRunProgress.mjs';
 import {
   activeRunExitCode,
+  bootstrapRunStartBlocked,
   freshRunningBootstrapResult,
   pollUpdateBelongsToActiveRun,
   shouldShowActiveFailureUi
@@ -44,6 +45,8 @@ import {
   syncPlatformInstallOptions
 } from './profileSelection.mjs';
 import { explainLocalPlaybookCommand } from './playbookExplain.mjs';
+import { VAULT_PASSWORD_HELP, VAULT_PASSWORD_REPLACE_CONFIRM, replaceVaultPassword } from './vaultPasswordGenerator.mjs';
+import { useConfirmDialog } from './useConfirmDialog.jsx';
 import {
   pruneInactiveComponentApps as pruneComponentSelection,
   ensureDefaultIngressConfig
@@ -83,7 +86,15 @@ import {
   aapAdminCredentialsPresent,
   aapControllerAuthMissingLabel
 } from './aapControllerAuth.mjs';
-import { applyQuickDraft, diffQuickDraft, resolveLiveFormSource } from './quickActionDraft.mjs';
+import {
+  applyQuickDraft,
+  diffQuickDraft,
+  rebaseQuickDraftWithConflicts,
+  resolveLiveFormSource,
+  selectionChanges,
+  selectionChangesKey,
+  setQuickDraftPath
+} from './quickActionDraft.mjs';
 import {
   applyQuickOperationIntent,
   buildOperationRecap,
@@ -97,17 +108,110 @@ import {
   preferredConfigureAapTab,
   resolveImportNavigation
 } from './importQuickOperation.mjs';
-import {
-  importHubOnlyNotice,
-  resetHubOnlyForFreshConfigureAap
-} from './bootstrapExecutionPlan.mjs';
+import { importHubOnlyNotice } from './bootstrapExecutionPlan.mjs';
 import { buildReviewPlanView } from './reviewPlanView.mjs';
+import { applyStandaloneRun, clearSavedStandaloneFlags, isStandaloneRun, setRunAapTabsOnly } from './standaloneRun.mjs';
+import { scopeRequirementsToRun, runCarriesComponents } from './runRequirementsScope.mjs';
 import ReviewExecutionPlan from './ReviewExecutionPlan.jsx';
-import { reconcileLiveComponentSelection } from './effectiveSelection.mjs';
+import RunPlanPreview from './RunPlanPreview.jsx';
+import ExecutionSummary from './ExecutionSummary.jsx';
+import PreviousRunHistory from './PreviousRunHistory.jsx';
+import InstallOpenShiftScopeNotice from './InstallOpenShiftScopeNotice.jsx';
+import { describeInstallOpenShiftScope, withoutInstallOpenShift } from './installOpenShiftScope.mjs';
 import {
-  platformDependentSelections,
-  platformHasDependencies
-} from './platformDependencies.mjs';
+  consoleViewWithoutPriorRun,
+  describePriorRun,
+  finishedRunRecord,
+  isPriorRunHistory,
+  pickPriorRun,
+  rememberRun,
+  unknownRunRecord
+} from './priorRunHistory.mjs';
+import LeaveOutSavedActions from './LeaveOutSavedActions.jsx';
+import {
+  COMPONENT_RUN_FOCUSED_MESSAGE,
+  REVIEW_STATUS,
+  RUN_PHASE,
+  SIMULATION_FOCUSED_MESSAGE,
+  buildFocusedBootstrapBody,
+  buildReviewRequestBody,
+  classifyBootstrapResponse,
+  describeFocusedRun,
+  focusedRunPhase,
+  initialReview,
+  leaveOutOffers,
+  reduceReview,
+  requestKeyOf,
+  runGate,
+  scopeKeyOf,
+  serverRunScopeFor,
+  withExcludedActions
+} from './focusedRun.mjs';
+import { buildServerRunPlanView } from './serverRunPlanView.mjs';
+import {
+  captureReviewOrigin,
+  isReturnToOrigin,
+  previousFromReview
+} from './runPlanNavigation.mjs';
+import { buildRunPlanPreview } from './runPlanView.mjs';
+import {
+  SCOPE_CHOICE_ACTIONS,
+  createRunScope,
+  resolvePreviewPlan,
+  resolverEntryFor,
+  runScopeChoiceNeeded,
+  STALE_SCOPE_MESSAGE
+} from './runScopeSession.mjs';
+import { reconcileLiveComponentSelection } from './effectiveSelection.mjs';
+import { platformHasDependencies } from './platformDependencies.mjs';
+import { removePlatformFromSelection, platformRemovalPreview } from './platformSelection.mjs';
+import {
+  VIRT_CONNECTION_SOURCE,
+  resolveOpenshiftVirtConnection,
+  stripLocalVirtConnectionWhenShared
+} from './openshiftVirtConnection.mjs';
+import { OCP_VIRT_CHECK_STATUS } from './ocpVirtualizationCheck.mjs';
+import {
+  GUEST_OS_FAMILY_LABELS,
+  STATIC_GUEST_OS_IMAGES,
+  STATIC_INSTANCE_TYPES,
+  guestOsFamilies,
+  guestOsFamily,
+  instanceTypeSeriesList,
+  instanceTypeSizeLabel,
+  seriesLabel,
+  valueMissingFromDetected
+} from './ocpVirtDiscovery.mjs';
+import {
+  AUTOSHIFT_PROFILES,
+  AUTOSHIFT_PROVISION_PLATFORMS,
+  AUTOSHIFT_UPSTREAM,
+  INSTALL_METHOD_AGENT,
+  INSTALL_METHOD_AGENT_AUTOSHIFT,
+  INSTALL_METHOD_AUTOSHIFT,
+  INSTALL_METHODS_OCP,
+  VALUES_REPO_MODES,
+  applyInstallMethod,
+  disconnectedState,
+  installMethodOf,
+  normalizeAutoshift,
+  resolveAutoshiftHub,
+  resolveChartSource,
+  resolveValuesRepo,
+  selectAutoshiftProfile,
+  setAutoshiftClusterSet,
+  validateInstallMethod
+} from './openshiftInstallMethods.mjs';
+import { coverageFromForm, profileInheritance } from './autoshiftProfileDefaults.mjs';
+import { OVERALL_STATES, resolveHubConnection } from './hubDiscovery.mjs';
+import {
+  SELF_SERVICE_SIZE_LABELS,
+  selfServiceJobTemplateName,
+  selfServiceSummary,
+  startingSelfService,
+  syncSelfServiceDefaults,
+  validateSelfService
+} from './openshiftVirtSelfService.mjs';
 import {
   INSTALL_METHODS,
   INSTALLER_STAGES,
@@ -141,8 +245,44 @@ import {
   resolveAapMinimalFootprintSettings,
   resolveAapPostgresStorageClass,
   resolveAapPostgresStorageClassExplicit,
-  resolveAapPostgresStorageClassResolution
+  resolveAapPostgresStorageClassResolution,
+  scrubAapInstallModeForExport
 } from './aapInstallComponents.mjs';
+import {
+  AAP_INSTALL_MODES,
+  AAP_INSTALL_MODE_LABELS,
+  buildAapCleanReinstallPlan,
+  assessAapInstallModeGate,
+  assessCleanReinstallCleanupEnablement,
+  requiredCleanReinstallPhrase
+} from './aapInstallDiscovery.mjs';
+import {
+  beginClientCleanupLock,
+  endClientCleanupLock,
+  formatCleanupOperationHistoryLine,
+  summarizeCleanupResourceResults
+} from './aapInstallCleanupLock.mjs';
+import {
+  AAP_INSTALL_GUIDED_STAGES,
+  buildAapInstallGuidedChecklist,
+  buildAapInstallReadyReview,
+  RUN_AAP_INSTALL_HINT,
+  aapReadinessRefreshKey,
+  isRunAapInstallHint,
+  resolveAapInstallGuidedStage,
+  resolveAapInstallNextActionLabel,
+  shouldShowConsoleCleanupActions
+} from './aapInstallGuidedExecution.mjs';
+import {
+  assessAapInstallReadiness,
+  formatAapInstallReadinessFailure
+} from './aapInstallReadiness.mjs';
+import {
+  buildAapInstallVerifyDisplayRows,
+  normalizeAapInstallVerifyResult,
+  shouldKeepAapVerifyPolling
+} from './aapInstallVerifyResult.mjs';
+import { validateAapRouteHostnameAgainstAppsDomain } from './aapInstallRouteValidation.mjs';
 import {
   DEFAULT_HUB_S3_DEST_SECRET,
   HUB_S3_DEFAULT_REGION,
@@ -170,17 +310,18 @@ import {
 import OnboardWorkspaces from './OnboardWorkspaces.jsx';
 import { FeatureStatusBadge, DisabledAction } from './FeatureStatus.jsx';
 import { FEATURE_STATUS } from './featureStatus.mjs';
-import { buildTlsOverview } from './tlsOverview.mjs';
+import { applyGlobalSkipTls, buildTlsOverview } from './tlsOverview.mjs';
 import {
   GIT_CONNECTION_STATUS,
   buildGitDiagnostics,
   gitConnectionHint,
   gitConnectionLabel
 } from './gitToolsStatus.mjs';
-import BootstrapWorkflowBar from './BootstrapWorkflowBar.jsx';
+import { buildExecutionSummary } from './executionSummary.mjs';
 import PlannedAutomationPanel from './PlannedAutomationPanel.jsx';
 import {
   buildPlannedAutomationSummary,
+  buildReviewedPlannedAutomation,
   shouldShowPlannedAutomation
 } from './plannedAutomation.mjs';
 import {
@@ -192,7 +333,35 @@ import {
   expectedPlaybookForPlannedId
 } from './plannedAutomationPreview.mjs';
 import { configureSelectionCounts } from './configureSelectionCounts.mjs';
-import ProvisionVirtLaunchPanel from './ProvisionVirtLaunchPanel.jsx';
+import { virtStep4Mode } from './openshiftVirtStep4.mjs';
+import OpenshiftVirtDiscoverySection, { ProvenanceLabel } from './OpenshiftVirtDiscoverySection.jsx';
+import {
+  discoveryUsable,
+  fieldProvenance,
+  imageReadinessSuffix
+} from './ocpVirtDiscoveryView.mjs';
+import {
+  connectionFingerprint,
+  newSessionSalt,
+  permissionResultMatches,
+  resultIsCurrent,
+  scopeStatus
+} from './ocpVirtFreshness.mjs';
+import { cleanNamespaceList } from './ocpVirtResourceStates.mjs';
+import InstallPreviewPanels from './InstallPreviewPanels.jsx';
+import { buildInstallPreviews } from './autoshiftPreview.mjs';
+import {
+  ENROLLMENT_LABELS,
+  ENROLLMENT_STATES,
+  IMPORT_METHOD_INFO,
+  LIVE_EXECUTION,
+  NOTHING_ENROLLED,
+  buildEnrollmentPlan,
+  enrollmentInputsFromForm,
+  evaluateEnrollmentPrerequisites,
+  serializePlan,
+  simulateEnrollment
+} from './acmEnrollment.mjs';
 import { OPENSHIFT_VIRT_FORM_DEFAULTS } from './openshiftVirtProvisioning.mjs';
 import {
   uiHelpAsk,
@@ -201,10 +370,13 @@ import {
   wizardStepHelpId,
   workspaceHelpId
 } from './uiHelpRegistry.mjs';
+import { componentHelpLinks, fieldHelpTarget, fieldHelpEntry } from './componentHelp.mjs';
+import { assistantDocTarget } from './docsCatalog.mjs';
 import {
   STEP4_CATEGORIES,
   OPENSHIFT_CONFIG_OPTIONS,
   PLATFORM_GROUP_ITEMS,
+  isStep4GroupShell,
   STEP4_EXCLUDED_TABS,
   categoryForComponent,
   filterCatalogItems
@@ -276,7 +448,10 @@ import {
 import {
   BOOTSTRAP_CONFIG_CHANGED_BODY,
   BOOTSTRAP_CONFIG_CHANGED_TITLE,
-  isBootstrapRunStaleForForm
+  bootstrapExecutionFingerprint,
+  describeFingerprintChanges,
+  isBootstrapRunStaleForForm,
+  resolveSubmittedExecutionConsoleView
 } from './bootstrapConfigIdentity.mjs';
 import {
   appendInterruptNotice,
@@ -328,11 +503,21 @@ import {
   STEP6_PRIMARY
 } from './step6ConsolePhase.mjs';
 import { resolveBootstrapOperationLabels } from './bootstrapOperationLabel.mjs';
+import InstallOpenShiftOperations from './InstallOpenShiftOperations.jsx';
+import { agentRequestBody, agentApiErrors } from './installOpenShiftOps.mjs';
 import {
   GENERATE_ONLY_RESULT_LABEL,
   SIMULATION_RESULT_LABEL
 } from './bootstrapSafety.mjs';
 import { displayName, shortDisplayName } from './displayNames.mjs';
+import {
+  STIG_PROFILES,
+  STIG_MODES,
+  DEFAULT_STIG_CONFIG,
+  stigMode,
+  controlListText,
+  normalizeStigConfig
+} from './stigConfig.mjs';
 import {
   enrichMissingFields,
   fieldErrorForPath,
@@ -392,7 +577,8 @@ import {
   ModalVariant,
   ModalHeader,
   ModalBody,
-  ModalFooter
+  ModalFooter,
+  Alert
 } from '@patternfly/react-core';
 import {
   NFS_VERSION_OPTIONS,
@@ -419,13 +605,22 @@ import {
 } from './consoleLogFormat.mjs';
 import { redactPlaybookCommandPreview } from './playbookRunConfirm.mjs';
 
-import adoLogo from '../ado-logo-redhat.png';
+import {
+  openshiftApps,
+  rhelApps,
+  patchingApps,
+  awsApps,
+  provisionApps,
+  satelliteApps,
+  PLATFORM_DETAILS,
+  platformCatalogs,
+  simpleComponents,
+  CERT_MANAGER_ISSUER_OPTIONS,
+  componentOptionDefaults,
+  componentOptionLabels
+} from './catalogDefinitions.mjs';
 
-const openshiftApps = [
-  'aap','acs','acm','bookstack','cert_manager','console','devspaces','dev_hub',
-  'dirsrv','eck','gitops','gitlab','grafana','kafka','minio','mtv','netbox',
-  'oadp','ocp_compliance','ocp_virtualization','openshift','pega','quay','rhbk','zabbix'
-];
+import adoLogo from '../ado-logo-redhat.png';
 
 // Collection playbook apps not exposed as UI checkboxes. Stale imports leave
 // these in components[] and must not reappear in the local run plan.
@@ -434,53 +629,6 @@ const orphanOpenShiftPlaybookApps = [
   'web_terminal',
   'ocp_descheduler'
 ];
-
-const rhelApps = [
-  'rhel','satellite','idm','aap','dirsrv',
-  'eck','gitlab','grafana','kafka','rhbk',
-  'compliance','stig','rhel_system_roles'
-];
-
-const patchingApps = ['patching','satellite','idm'];
-const awsApps = ['ec2_ami_copy'];
-const provisionApps = ['aws_instance','openshift_virt'];
-const satelliteApps = ['satellite'];
-
-const PLATFORM_DETAILS = {
-  openshift: {
-    title: 'OpenShift',
-    description: 'Operators and applications installed on an OpenShift cluster. Bootstrap writes cluster auth, routes, and the OpenShift playbooks.'
-  },
-  rhel: {
-    title: 'Standalone / RHEL',
-    description: 'Services installed on RHEL hosts. Use this when the component runs on a virtual machine instead of as an OpenShift operator.'
-  },
-  satellite: {
-    title: 'Satellite',
-    description: 'Red Hat Satellite server, content views, capsules, client registration, and dynamic inventory.'
-  },
-  patching: {
-    title: 'Patching',
-    description: 'Host patching that uses Satellite and IdM to register systems and apply content.'
-  },
-  aws: {
-    title: 'AWS',
-    description: 'Amazon Web Services tasks, including copying an EC2 AMI.'
-  },
-  provision: {
-    title: 'Provisioning',
-    description: 'Create new hosts as an AWS instance or an OpenShift Virtualization virtual machine.'
-  }
-};
-
-const platformCatalogs = {
-  openshift: openshiftApps,
-  rhel: rhelApps,
-  patching: patchingApps,
-  aws: awsApps,
-  provision: provisionApps,
-  satellite: satelliteApps
-};
 
 const componentPlatformIds = component => (component === 'elastic' ? ['elastic', 'eck'] : [component]);
 
@@ -579,8 +727,6 @@ function inheritQuayS3FromMinioConfig(copy) {
   }
   if (String(minio.root_password || '').trim()) {
     quay.s3_secret_key = String(minio.root_password).trim();
-  } else if (!String(quay.s3_secret_key || '').trim()) {
-    quay.s3_secret_key = 'redhat123';
   }
   if (!String(quay.s3_bucket || '').trim()) quay.s3_bucket = 'quay';
   return copy;
@@ -1250,8 +1396,7 @@ function aapStandaloneConfigRequested(payload) {
 
 /** General → Standalone AAP run (skip component playbooks; run enabled AAP tabs only). */
 function aapStandaloneRun(payload) {
-  return payload?.aap?.standalone_run === true
-    || payload?.aap?.hub_update_collection_only === true;
+  return isStandaloneRun(payload);
 }
 
 function syncAapStandaloneFields(aap) {
@@ -1400,19 +1545,6 @@ function galaxySetupRequested(payload) {
   ));
 }
 
-function aapStandaloneWorkSelected(payload) {
-  return (
-    payload?.aap?.hub_publish_ado_collection === true
-    || payload?.aap?.hub_publish_preflight_collections === true
-    || payload?.aap?.hub_push_ee === true
-    || galaxySetupRequested(payload)
-    || aapAuthConfigRequested(payload)
-    || attachAapLicenseRequested(payload)
-    || installAapFullRequested(payload)
-    || dedicatedHubPostgresRequested(payload)
-  );
-}
-
 /** Drop disabled AAP auth/onboard blocks so Download JSON stays minimal. */
 function stripInactiveAapSections(payload) {
   if (!payload?.aap || typeof payload.aap !== 'object') return payload;
@@ -1438,62 +1570,6 @@ function stripInactiveAapSections(payload) {
 
   return payload;
 }
-
-const simpleComponents = [
-  'grafana','rhbk','satellite','idm','kafka',
-  'gitlab','pega','elastic','jira','bookstack','netbox',
-  'zabbix','compliance','stig'
-];
-
-const CERT_MANAGER_ISSUER_OPTIONS = ['idm_acme', 'aws_pca', 'custom'];
-
-const componentOptionDefaults = {
-  openshift: [
-    'admin_htpasswd',
-    'console_banner',
-    'ldap_auth',
-    'oauth_rhbk',
-    'storage_class',
-    'integrated_image_registry',
-    'discover_routes_print',
-    'alternate_routes',
-    'update_pull_secret',
-    'update_default_ingress'
-  ],
-  // Mutually exclusive issuer modes (operator-only = none selected → mode cert).
-  cert_manager: [...CERT_MANAGER_ISSUER_OPTIONS],
-  grafana: ['install', 'standalone', 'datasources', 'folders', 'dashboards', 'alerts', 'alternate_route', 'email', 'oidc'],
-  quay: ['oidc', 'minio'],
-  minio: ['oidc'],
-  dev_hub: ['oidc'],
-  bookstack: ['oidc'],
-  netbox: ['oidc'],
-  zabbix: ['saml'],
-  gitlab: ['standalone'],
-  rhbk: ['install', 'standalone', 'realm', 'client', 'idp', 'federation', 'group_mapper', 'client_scopes', 'client_mappers'],
-  acs: ['acs_report'],
-  satellite: [
-    'satellite_server_install',
-    'satellite_client_tools',
-    'satellite_content_view',
-    'satellite_capsule_install',
-    'satellite_dynamic_inventory',
-    'satellite_oidc'
-  ],
-  idm: [
-    'idm_server_install',
-    'idm_replica_install',
-    'idm_client_tools',
-    'idm_dns_install',
-    'idm_ad_trust_install',
-    'idm_cert_install',
-    'idm_custom_cert',
-    'mfa'
-  ],
-  rhel: ['compliance', 'stig'],
-  compliance: ['pci_dss', 'nist_800_53', 'cis', 'stig'],
-  stig: ['rhel_8_stig', 'rhel_9_stig']
-};
 
 /** Resolve issuer checkbox → ocp_cert_manager_mode (none → cert). */
 const certManagerModeFromOptions = options => {
@@ -1545,99 +1621,6 @@ const syncCertManagerIssuerState = copy => {
   cm.mode = mode || 'cert';
   copy.component_options.cert_manager = options;
   return copy;
-};
-
-const componentOptionLabels = {
-  admin_htpasswd: displayName('admin_htpasswd'),
-  console_banner: displayName('console_banner'),
-  ldap_auth: displayName('ldap_auth'),
-  oauth_rhbk: displayName('oauth_rhbk'),
-  nfs_csi: displayName('nfs_csi'),
-  iscsi_csi: displayName('iscsi_csi'),
-  storage_class: displayName('storage_class'),
-  integrated_image_registry: displayName('integrated_image_registry'),
-  rhbk: displayName('rhbk'),
-  discover_routes_print: displayName('discover_routes_print'),
-  alternate_routes: displayName('alternate_routes'),
-  update_pull_secret: displayName('update_pull_secret'),
-  rhel_system_roles: displayName('rhel_system_roles'),
-  update_default_ingress: displayName('update_default_ingress'),
-  idm_acme: 'IdM ACME',
-  aws_pca: 'AWS PCA',
-  custom: 'Custom cert',
-  oidc: 'OIDC Auth',
-  saml: 'SAML SSO',
-  install: 'Install',
-  connection: 'Grafana',
-  datasources: 'Datasources',
-  folders: 'Folders',
-  dashboards: 'Dashboards',
-  alerts: 'Alerts',
-  alternate_route: 'Deploy Grafana Alternate Route',
-  email: 'Email / SMTP',
-  standalone: 'Standalone (RHEL VM install)',
-  realm: 'Realm',
-  client: 'Client',
-  idp: 'IDP',
-  federation: 'Federation',
-  group_mapper: 'Group Mapper',
-  client_scopes: 'Client Scopes',
-  client_mappers: 'Client Mappers',
-  acs_report: 'RHACS vulnerability reports (job templates + workflow)',
-  ocp_compliance: displayName('ocp_compliance'),
-  satellite_server_install: 'Satellite Server Install',
-  satellite_client_tools: 'Client Satellite Registration',
-  satellite_content_view: 'Satellite Content View',
-  satellite_capsule_install: 'Satellite Capsule Install',
-  satellite_dynamic_inventory: 'Satellite Dynamic Inventory',
-  satellite_oidc: 'Keycloak / OIDC',
-  idm_server_install: 'IdM Server Install',
-  idm_replica_install: 'IdM Replica Install',
-  idm_client_tools: 'IdM Client Tools',
-  idm_dns_install: 'Install DNS',
-  idm_ad_trust_install: 'Install AD Trust',
-  idm_cert_install: 'Install Certificate Services',
-  idm_custom_cert: 'Use Custom Certificate',
-  mfa: 'MFA',
-  compliance: displayName('compliance'),
-  stig: displayName('stig'),
-  pci_dss: 'PCI-DSS',
-  nist_800_53: 'NIST 800-53',
-  cis: 'CIS',
-  rhel_8_stig: 'RHEL 8 STIG',
-  rhel_9_stig: 'RHEL 9 STIG',
-  acs: displayName('acs'),
-  acm: displayName('acm'),
-  cert_manager: displayName('cert_manager'),
-  gitops: displayName('gitops'),
-  aap: displayName('aap'),
-  idm: displayName('idm'),
-  grafana: displayName('grafana'),
-  gitlab: displayName('gitlab'),
-  bookstack: displayName('bookstack'),
-  netbox: displayName('netbox'),
-  quay: displayName('quay'),
-  pega: displayName('pega'),
-  kafka: displayName('kafka'),
-  eck: displayName('eck'),
-  dirsrv: displayName('dirsrv'),
-  jira: displayName('jira'),
-  devspaces: displayName('devspaces'),
-  oadp: displayName('oadp'),
-  console: displayName('console'),
-  satellite: displayName('satellite'),
-  rhel: displayName('rhel'),
-  patching: displayName('patching'),
-  aws: displayName('aws'),
-  provision: displayName('provision'),
-  openshift: displayName('openshift'),
-  dev_hub: displayName('dev_hub'),
-  minio: displayName('minio'),
-  zabbix: displayName('zabbix'),
-  ocp_virtualization: displayName('ocp_virtualization'),
-  mtv: displayName('mtv'),
-  openshift_virt: displayName('openshift_virt'),
-  ec2_ami_copy: displayName('ec2_ami_copy')
 };
 
 const verbosityOptions = [
@@ -1752,6 +1735,8 @@ const agentInstallerDefaults = {
   cluster_name: 'ocp-dev',
   base_domain: 'dev.rhlab',
   openshift_version: '4.18',
+  architecture: 'amd64',
+  installer_version: '',
   platform: 'baremetal',
   publish: 'External',
   network_type: 'OVNKubernetes',
@@ -1770,7 +1755,10 @@ const agentInstallerDefaults = {
   proxy_https: '',
   proxy_no_proxy: '',
   additional_trust_bundle: '',
+  additional_trust_bundle_policy: '',
+  registry_trust_not_required: false,
   disconnected_registry: '',
+  mirror_config_key: '',
   require_root_device: false,
   kernel_arguments: '',
   nodes: [0, 1, 2].map(defaultAgentInstallerNode)
@@ -2244,7 +2232,7 @@ const defaults = {
       alerts_enabled: false,
       standalone_hostname: '',
       standalone_admin_user: 'admin',
-      standalone_admin_password: 'redhat123',
+      standalone_admin_password: '',
       standalone_http_port: 3000,
       standalone_ip_note: '192.168.0.66',
       standalone_rpm_path: '',
@@ -2281,6 +2269,7 @@ const defaults = {
     acs: {
       hostname: '',
       storage: '',
+      admin_password: '',
       namespace: 'stackrox',
       policies_source_type: 'git',
       policies_source: '',
@@ -2551,7 +2540,7 @@ const defaults = {
       hostname: '',
       storage: '',
       replicas: 1,
-      root_password: 'redhat123',
+      root_password: '',
       database_provision: true,
       postgres_storage: '',
       postgres_storage_size: '10Gi',
@@ -2560,7 +2549,7 @@ const defaults = {
       postgres_password: '',
       standalone_hostname: '',
       standalone_external_url: '',
-      standalone_root_password: 'redhat123',
+      standalone_root_password: '',
       standalone_edition: 'ce',
       standalone_http_port: 80,
       standalone_https_port: 443,
@@ -2581,7 +2570,7 @@ const defaults = {
       storage: '',
       replicas: 1,
       admin_user: 'quayadmin',
-      admin_password: 'redhat123',
+      admin_password: '',
       storage_backend: 'local',
       use_minio: false,
       s3_bucket: 'quay',
@@ -2589,7 +2578,7 @@ const defaults = {
       s3_port: 9000,
       s3_minio_namespace: 'minio',
       s3_access_key: 'minioadmin',
-      s3_secret_key: 'redhat123',
+      s3_secret_key: '',
       s3_is_secure: false,
       oidc_enabled: true,
       oidc_client_id: 'quay',
@@ -2602,7 +2591,7 @@ const defaults = {
       storage: '',
       replicas: 1,
       root_user: 'minioadmin',
-      root_password: 'redhat123',
+      root_password: '',
       console_hostname: '',
       api_hostname: '',
       oidc_enabled: true,
@@ -2655,7 +2644,7 @@ const defaults = {
     },
     stig: {
       hostname: '',
-      profile: 'RHEL 9 STIG'
+      ...DEFAULT_STIG_CONFIG
     },
     elastic: { hostname: '', storage: '', replicas: 1 },
     jira: { hostname: '', storage: '', replicas: 1 },
@@ -3054,6 +3043,24 @@ function App() {
   );
   const quickActionRef = useRef(null);
   quickActionRef.current = quickAction;
+  // Session-only run scope (Phase B2). Never in wizardData, never persisted, never exported,
+  // never sent to the server. A refresh drops it. See src/runScopeSession.mjs.
+  const [runScope, setRunScope] = useState(null);
+  // Where a Quick Action sent the user from (action + tab ids only). Session only.
+  const [reviewOrigin, setReviewOrigin] = useState(null);
+  // "Quick Action only / plus selected components / everything saved" question, when asked.
+  const [scopeChoice, setScopeChoice] = useState(null);
+  // Unsaved Quick Action edits kept while the user navigates away. Memory only: may hold
+  // secrets the user just typed, so it is never written to storage, exported or logged.
+  const quickDraftStashRef = useRef({});
+  const quickBaseRef = useRef(null);
+  // Edits from an earlier visit that could not be re-applied because the saved value changed
+  // since. State holds paths and display text only (never a secret). The values the user typed
+  // stay in this ref, in memory, until they choose.
+  const [draftConflicts, setDraftConflicts] = useState([]);
+  const quickConflictMineRef = useRef({});
+  // "This Quick Action changes your Step 4 selection. Apply?" question, when asked.
+  const [selectionConfirm, setSelectionConfirm] = useState(null);
 
   const setData = updater => {
     if (quickActionRef.current) {
@@ -3073,6 +3080,27 @@ function App() {
     quickAction,
     data
   });
+  // Install OpenShift is owned by the agent installer, not by Bootstrap (O1). Bootstrap
+  // does not install OpenShift, so Step 6 shows the prepare/check operations instead of a
+  // Bootstrap run for this owner. Legacy Bootstrap for components is unchanged.
+  const installOpenShiftOwned = resolveBootstrapOperationLabels({ data, preferredOperation })
+    .ownership?.agentInstall === true;
+  // O1.1: saved components never move this operation to Bootstrap. They stay saved and unrun, and
+  // Step 5 and Step 6 say so. Full Bootstrap is a separate choice the user makes explicitly.
+  const installOpenShiftScope = describeInstallOpenShiftScope({ data, preferredOperation });
+  const switchToFullBootstrap = () => {
+    setWizardData(prev => withoutInstallOpenShift(prev));
+    setActiveQuickOperation(null);
+    goInit('review');
+  };
+  // Focused run scope (Phase C4). The server reviews and enforces it for Bootstrap only
+  // (POST /api/bootstrap). Generated playbooks, Simulation and Generate Only are not part of a
+  // focused run, so `scopedGate` still blocks those for any focused scope.
+  const serverScope = serverRunScopeFor(runScope, { data, action: preferredOperation });
+  const focusedKind = serverScope.kind;
+  const scopedGate = focusedKind === 'legacy'
+    ? { blocked: false, reason: '' }
+    : { blocked: true, code: 'focused-scope', reason: focusedKind === 'stale' ? STALE_SCOPE_MESSAGE : COMPONENT_RUN_FOCUSED_MESSAGE };
   const gitPatReentryNotice = browserDraftSecretReentryNotice(data);
   const [componentPlan, setComponentPlan] = useState(null);
   const [componentSteps, setComponentSteps] = useState([]);
@@ -3158,6 +3186,19 @@ function App() {
   const [assistantFocusComponent, setAssistantFocusComponent] = useState('');
   /** Step 1 platform uncheck blocked by Step 4 selections — dialog payload or null. */
   const [platformDependencyDialog, setPlatformDependencyDialog] = useState(null);
+  const [ocpVirtCheck, setOcpVirtCheck] = useState(null);
+  /**
+   * Read-only cluster discovery for the OpenShift Virt VM form. Each result carries a fingerprint of the
+   * connection it ran against (API host, token, TLS). The fingerprint is salted per page load and lives in
+   * memory only: it is never saved, exported, logged or sent. See ocpVirtFreshness.mjs.
+   */
+  const [virtDiscovery, setVirtDiscovery] = useState(null);
+  /** Result of the explicit "Verify create permissions" click. Same freshness rules as discovery. */
+  const [virtPermissions, setVirtPermissions] = useState(null);
+  /** Extra namespaces the user typed for the permission check. Never filled automatically. */
+  const [virtExtraNamespaces, setVirtExtraNamespaces] = useState('');
+  const [virtSessionSalt] = useState(() => newSessionSalt());
+  const [selfServiceProjectDraft, setSelfServiceProjectDraft] = useState('');
   /** Step 4 ids to outline after “Go to Components” from the platform dialog. */
   const [step4HighlightIds, setStep4HighlightIds] = useState([]);
   const [theme, setTheme] = useState('light');
@@ -3224,6 +3265,7 @@ function App() {
   const [showAapSshPassword, setShowAapSshPassword] = useState(false);
   const [showAapSshKey, setShowAapSshKey] = useState(false);
   const [showVaultPassword, setShowVaultPassword] = useState(false);
+  const [vaultGenerateError, setVaultGenerateError] = useState('');
   const [showHtpasswdPassword, setShowHtpasswdPassword] = useState(false);
   const [showMinioRootPassword, setShowMinioRootPassword] = useState(false);
   const [showMachineCredentialSecrets, setShowMachineCredentialSecrets] = useState(false);
@@ -3247,6 +3289,27 @@ function App() {
   };
   const toggleSecretRevealed = (key, setter, currentlyRevealed) => {
     setSecretRevealed(key, setter, !currentlyRevealed);
+  };
+  /** Generate fills the same aap.vault_password state Bootstrap and Ansible Vault read. Stays masked. */
+  const generateVaultPasswordClick = async () => {
+    // Replacing an existing password needs a yes; the generator itself stays synchronous.
+    if (String(data.aap.vault_password ?? '').trim()) {
+      const replaceOk = await askConfirm({
+        title: 'Replace the Vault password?',
+        message: VAULT_PASSWORD_REPLACE_CONFIRM,
+        confirmLabel: 'Replace',
+        danger: true
+      });
+      if (!replaceOk) return;
+    }
+    const outcome = replaceVaultPassword({
+      current: data.aap.vault_password,
+      confirm: () => true
+    });
+    setVaultGenerateError(outcome.error || '');
+    if (!outcome.replaced) return;
+    set('aap.vault_password', outcome.password);
+    setSecretRevealed('vault', setShowVaultPassword, false);
   };
   const [revealedSecretPaths, setRevealedSecretPaths] = useState({});
   const setPathSecretRevealed = (path, revealed) => {
@@ -3316,6 +3379,8 @@ function App() {
   const [activeOpenShiftToolsTab, setActiveOpenShiftToolsTab] = useState('agent');
   const [importStatus, setImportStatus] = useState('');
   const [importOperationChoice, setImportOperationChoice] = useState(null);
+  // In-page confirm/alert. Never window.confirm: it blocks the page and cannot be tested.
+  const { confirm: askConfirm, dialog: confirmDialogElement } = useConfirmDialog();
   const [focusSection, setFocusSection] = useState('');
   const [runFinished, setRunFinished] = useState(false);
   const [bootstrapStatus, setBootstrapStatus] = useState('idle');
@@ -3340,7 +3405,7 @@ function App() {
   const [bootstrapRuntime, setBootstrapRuntime] = useState('');
   const [lastBootstrapResult, setLastBootstrapResult] = useState(null);
   const [supportWorkspace, setSupportWorkspace] = useState(null); // documentation | run-history
-  const [docsFocus, setDocsFocus] = useState({ path: '', category: '', componentId: '', query: '', key: 0 });
+  const [docsFocus, setDocsFocus] = useState({ path: '', category: '', componentId: '', query: '', section: '', key: 0 });
   const [reviewExpandedIds, setReviewExpandedIds] = useState(() => new Set());
 
   const [workflowPreviewOpen, setWorkflowPreviewOpen] = useState(false);
@@ -3373,6 +3438,11 @@ function App() {
     proxy: false,
     registry: false
   });
+  // Airgap Architect mapping for Install OpenShift. Text only; nothing is mirrored.
+  const [airgapMap, setAirgapMap] = useState({ busy: false, error: '', result: null });
+  const [hubCheck, setHubCheck] = useState(null);
+  // The last local simulation of the ACM enrollment plan. Nothing is sent anywhere to produce it.
+  const [enrollmentSim, setEnrollmentSim] = useState(null);
   const [aapInstallerStage, setAapInstallerStage] = useState('target');
   const [aapInstallConfigTab, setAapInstallConfigTab] = useState('general');
   const [aapInstallAdvancedOpen, setAapInstallAdvancedOpen] = useState(false);
@@ -3415,6 +3485,26 @@ function App() {
   const [ocpPingBusy, setOcpPingBusy] = useState(false);
   const [ocpPingMessage, setOcpPingMessage] = useState('');
   const [ocpPingStatus, setOcpPingStatus] = useState('');
+  /** Read-only Install AAP existing-install discovery (never auto-deletes). */
+  const [aapInstallDiscovery, setAapInstallDiscovery] = useState({
+    busy: false,
+    error: '',
+    inventory: null,
+    recommended: null,
+    cleanupPlan: null,
+    readiness: null,
+    cleanupBusy: false,
+    cleanupResult: null,
+    cleanupHistory: []
+  });
+  /** kubernetes.core post-install verification result (Bootstrap Console). */
+  const [aapInstallVerify, setAapInstallVerify] = useState(null);
+  const aapVerifyRunIdRef = useRef(null);
+  /** Sync lock — blocks double-click before React re-renders cleanupBusy. */
+  const aapCleanupInFlightRef = useRef({ inFlight: false, operationId: null });
+  /** Guided Install AAP stages after cleanup — never auto-runs Install. */
+  const [aapInstallGuidedStage, setAapInstallGuidedStage] = useState(null);
+  const [aapInstallContinueAcknowledged, setAapInstallContinueAcknowledged] = useState(false);
   const [preflightDeployLookup, setPreflightDeployLookup] = useState({
     loading: false,
     error: '',
@@ -3573,12 +3663,7 @@ function App() {
     const tokenPreferredRequired = !hasConfiguredSecret(data.aap?.admin_password);
     return (
       <>
-        <div className="ado-git-section-title" style={{ marginBottom: '6px' }}>General</div>
-        <p style={{ color: mutedTextColor, fontSize: '13px', marginTop: 0, marginBottom: '14px' }}>
-          Manage AAP connectivity and resource defaults. License, Hub, AAP Tools, Galaxy, Authentication,
-          and Credentials use the tabs above. Install AAP and Onboard stay in their sidebar workspaces.
-          Vault password lives under Step 1 → Automation Security.
-        </p>
+        <div className="ado-git-section-title" style={{ marginBottom: '14px' }}>General AAP Settings</div>
 
         {aapMissing.length > 0 && (
           <div className="ado-attention-summary" role="status">
@@ -3675,12 +3760,12 @@ function App() {
             <GridItem span={12}>
               <Checkbox
                 id="aap-also-admin-credentials"
-                label="Also configure administrator login credentials"
-                description={
+                label={labelWithHelp(
+                  'Also configure administrator login credentials',
                   'Administrator credentials are optional and can support Contoller authentication '
                   + 'where permitted. They do not automatically authenticate Automation Hub, Galaxy, '
                   + 'or other AAP services. Configure those on their respective tabs.'
-                }
+                )}
                 isChecked={adminVisible}
                 onChange={(_, checked) => {
                   // Hide only — do not clear aap.admin_username / admin_password.
@@ -4000,7 +4085,7 @@ function App() {
     { id: 'platforms', n: '3', title: 'Platform Configuration', sub: 'Configure AAP, OpenShift, and other selected platforms' },
     { id: 'configure', n: '4', title: 'Components & Profiles', sub: 'Choose a profile, then configure components' },
     { id: 'review', n: '5', title: 'Review & Validate', sub: 'Recap, validate, continue to Bootstrap' },
-    { id: 'execution', n: '6', title: 'Bootstrap Execution', sub: 'Run Bootstrap, progress, and result' }
+    { id: 'execution', n: '6', title: 'Bootstrap Execution', sub: installOpenShiftOwned ? 'Prepare and check the OpenShift installation files' : 'Run Bootstrap, progress, and result' }
   ];
   // Install-only (Install AAP / Install OpenShift) skips Step 4 component forms.
   // Step 3 stays available for install/platform connection fields and Quick Action parity.
@@ -4011,6 +4096,12 @@ function App() {
   const goInit = id => {
     setSupportWorkspace(null);
     if (id === 'configure' && !step4Accessible) return;
+    // Leaving the Review/Bootstrap pair for a wizard step ends the Quick Action trip: the next
+    // Step 5 visit starts from whatever path the user takes then. Nothing saved changes.
+    if (id !== 'review' && id !== 'execution') {
+      setReviewOrigin(null);
+      setRunScope(null);
+    }
     setInitStep(id);
     setVisitedInit(prev => {
       const next = new Set(prev);
@@ -4022,13 +4113,14 @@ function App() {
   };
 
   /** Open Documentation workspace without clearing form values. Optional deep link. */
-  const openDocumentation = ({ path = '', category = '', componentId = '', query = '' } = {}) => {
+  const openDocumentation = ({ path = '', category = '', componentId = '', query = '', section = '' } = {}) => {
     closeQuickAction();
     setDocsFocus(prev => ({
       path: path || '',
       category: category || '',
       componentId: componentId || '',
       query: query || '',
+      section: section || '',
       key: (prev.key || 0) + 1
     }));
     setSupportWorkspace('documentation');
@@ -4247,22 +4339,9 @@ function App() {
               fingerprintDigest: body.fingerprintDigest || prev?.fingerprintDigest || null
             }));
           }
-          if (resultStale) {
-            setBootstrapConfigStale(true);
-            if (bootstrapStatus !== BOOTSTRAP_STATUS.running) {
-              setBootstrapStatus(BOOTSTRAP_STATUS.idle);
-              setComponentPlan(null);
-              setComponentSteps([]);
-              setPreview(
-                `${BOOTSTRAP_CONFIG_CHANGED_TITLE}\n\n${BOOTSTRAP_CONFIG_CHANGED_BODY}\n`
-              );
-              setEvents(
-                'Configuration changed — prior Bootstrap progress is in Run History, not the current console.\n'
-              );
-            }
-            return;
-          }
-          setBootstrapConfigStale(false);
+          // Draft ≠ submitted fingerprint: keep viewing the submitted run.
+          // Never replace active/terminal status or logs with "Not started".
+          setBootstrapConfigStale(resultStale);
           const logs = await fetch('/api/logs').then((r) => r.text()).catch(() => '');
           const eventsText = await fetch('/api/events').then((r) => r.text()).catch(() => '');
           if (!cancelled && logs && logs.trim()) {
@@ -4275,8 +4354,18 @@ function App() {
           if (!cancelled && eventsText && eventsText.trim()) {
             setEvents(eventsText);
           }
-          if (body.status === 'failed' || body.status === 'complete' || body.status === 'interrupted') {
-            if (bootstrapStatus === BOOTSTRAP_STATUS.running || bootstrapStatus === BOOTSTRAP_STATUS.idle) {
+          if (
+            body.status === 'failed'
+            || body.status === 'complete'
+            || body.status === 'interrupted'
+            || body.status === 'running'
+          ) {
+            // Always reconnect to server-owned status for the submitted run.
+            if (
+              bootstrapStatus === BOOTSTRAP_STATUS.running
+              || bootstrapStatus === BOOTSTRAP_STATUS.idle
+              || resultStale
+            ) {
               setBootstrapStatus(body.status);
             }
             if (body.status === 'interrupted') {
@@ -4408,6 +4497,195 @@ function App() {
     if (complete) formWasCompleteRef.current = true;
     prevWizardMissingRef.current = missing;
   }, [data]);
+
+  // Clean Reinstall confirmation must never survive target/plan/mode changes.
+  const cleanReinstallConfirmScopeRef = useRef('');
+  useEffect(() => {
+    const mode = String(data.component_config?.aap?.install_mode || '');
+    const liveApi = String(data.openshift?.api_host || '').trim();
+    const liveNs = String(data.component_config?.aap?.namespace || '').trim();
+    const liveDigest = String(aapInstallDiscovery.cleanupPlan?.planDigest || '').trim();
+    const scopeKey = `${mode}|${liveApi}|${liveNs}|${liveDigest}`;
+    const prev = cleanReinstallConfirmScopeRef.current;
+    cleanReinstallConfirmScopeRef.current = scopeKey;
+    if (!prev || prev === scopeKey) return;
+    const hasAuth = data.component_config?.aap?.clean_reinstall_confirmed === true
+      || String(data.component_config?.aap?.clean_reinstall_confirm_phrase || '').trim()
+      || String(data.component_config?.aap?.clean_reinstall_plan_digest || '').trim();
+    if (!hasAuth) return;
+    set('component_config.aap.clean_reinstall_confirmed', false);
+    set('component_config.aap.clean_reinstall_plan_digest', '');
+    set('component_config.aap.clean_reinstall_confirm_api_host', '');
+    set('component_config.aap.clean_reinstall_confirm_namespace', '');
+    set('component_config.aap.clean_reinstall_confirm_phrase', '');
+  }, [
+    data.openshift?.api_host,
+    data.component_config?.aap?.namespace,
+    data.component_config?.aap?.install_mode,
+    aapInstallDiscovery.cleanupPlan?.planDigest
+  ]);
+
+  // Poll kubernetes.core AAP verification JSON while Install AAP Bootstrap/components run.
+  useEffect(() => {
+    if (!installAapMode || installAapTarget(data) === 'rhel') return undefined;
+    const keep = shouldKeepAapVerifyPolling({
+      bootstrapStatus,
+      activeRunId: bootstrapRunMeta?.runId || null,
+      verifyRunId: aapVerifyRunIdRef.current,
+      draftChanged: false
+    });
+    const shouldPoll = keep
+      || (bootstrapStatus === 'running')
+      || (aapInstallVerify && !aapInstallVerify.terminal);
+    if (!shouldPoll) return undefined;
+    let cancelled = false;
+    const tick = async () => {
+      try {
+        const response = await fetch('/api/bootstrap/aap-install-verify');
+        const body = await response.json().catch(() => ({}));
+        if (cancelled) return;
+        if (body?.runId) aapVerifyRunIdRef.current = body.runId;
+        if (body?.result) {
+          setAapInstallVerify(normalizeAapInstallVerifyResult(body.result));
+        }
+      } catch {
+        /* ignore transient poll errors */
+      }
+    };
+    tick();
+    const id = window.setInterval(tick, 5000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(id);
+    };
+  }, [
+    installAapMode,
+    data.component_config?.aap?.install_target,
+    bootstrapStatus,
+    bootstrapRunMeta?.runId,
+    aapInstallVerify
+  ]);
+
+  // Bootstrap Console: auto read-only discovery when Install AAP opens Step 6.
+  const aapConsoleDiscoverOnceRef = useRef('');
+  useEffect(() => {
+    if (!installAapMode || initStep !== 'execution') return undefined;
+    if (installAapTarget(data) === 'rhel') return undefined;
+    const apiHost = String(data.openshift?.api_host || '').trim();
+    const token = String(data.openshift?.token || '').trim();
+    const ns = String(data.component_config?.aap?.namespace || '').trim();
+    if (!apiHost || !token || !ns) return undefined;
+    const key = `${apiHost}|${ns}`;
+    if (aapConsoleDiscoverOnceRef.current === key && aapInstallDiscovery.inventory) {
+      return undefined;
+    }
+    if (aapInstallDiscovery.busy || aapInstallDiscovery.cleanupBusy) return undefined;
+    let cancelled = false;
+    aapConsoleDiscoverOnceRef.current = key;
+    setAapInstallDiscovery((prev) => ({ ...prev, busy: true, error: '' }));
+    fetch('/api/openshift/aap-install/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_host: apiHost,
+        token,
+        skip_tls_verify: data.openshift?.skip_tls_verify !== false,
+        namespace: ns,
+        component_config_aap: data.component_config?.aap || {}
+      })
+    })
+      .then((r) => r.json().catch(() => ({})))
+      .then((body) => {
+        if (cancelled) return;
+        if (!body?.inventory) {
+          setAapInstallDiscovery((prev) => ({
+            ...prev,
+            busy: false,
+            error: body?.error || 'Automatic discovery failed'
+          }));
+          return;
+        }
+        setAapInstallDiscovery((prev) => ({
+          ...prev,
+          busy: false,
+          error: '',
+          inventory: body.inventory,
+          recommended: body.recommended || prev.recommended,
+          cleanupPlan: body.cleanupPlan || prev.cleanupPlan,
+          readiness: body.readiness || null
+        }));
+        const aapCfg = data.component_config?.aap || {};
+        if (!aapCfg.install_mode && body.recommended?.mode === AAP_INSTALL_MODES.fresh) {
+          set('component_config.aap.install_mode', AAP_INSTALL_MODES.fresh);
+        }
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setAapInstallDiscovery((prev) => ({
+          ...prev,
+          busy: false,
+          error: err.message || String(err)
+        }));
+      });
+    return () => { cancelled = true; };
+  }, [
+    installAapMode,
+    initStep,
+    data.openshift?.api_host,
+    data.openshift?.token,
+    data.component_config?.aap?.namespace
+  ]);
+
+  // The "click Run AAP Install" hint is only true before the run starts.
+  useEffect(() => {
+    if (bootstrapStatus === BOOTSTRAP_STATUS.idle) return;
+    setImportStatus((prev) => (isRunAapInstallHint(prev) ? '' : prev));
+  }, [bootstrapStatus]);
+
+  // Step 8 reads discovery from before the install. Re-run the read-only discovery
+  // once when the run ends so readiness reflects the namespace as it is now.
+  const aapReadinessRefreshRef = useRef('');
+  useEffect(() => {
+    if (!installAapMode || initStep !== 'execution') return;
+    if (installAapTarget(data) === 'rhel') return;
+    const key = aapReadinessRefreshKey({
+      bootstrapStatus,
+      runId: bootstrapRunMeta?.runId || lastBootstrapResult?.runId
+    });
+    if (!key || aapReadinessRefreshRef.current === key) return;
+    const apiHost = String(data.openshift?.api_host || '').trim();
+    const token = String(data.openshift?.token || '').trim();
+    const ns = String(data.component_config?.aap?.namespace || '').trim();
+    if (!apiHost || !token || !ns) return;
+    aapReadinessRefreshRef.current = key;
+    fetch('/api/openshift/aap-install/discover', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        api_host: apiHost,
+        token,
+        skip_tls_verify: data.openshift?.skip_tls_verify !== false,
+        namespace: ns,
+        component_config_aap: data.component_config?.aap || {}
+      })
+    })
+      .then((r) => r.json().catch(() => ({})))
+      .then((body) => {
+        if (!body?.inventory) return;
+        setAapInstallDiscovery((prev) => ({
+          ...prev,
+          inventory: body.inventory,
+          readiness: body.readiness || null
+        }));
+      })
+      .catch(() => { /* keep the previous readiness; Refresh Discovery is still available */ });
+  }, [
+    installAapMode,
+    initStep,
+    bootstrapStatus,
+    bootstrapRunMeta?.runId,
+    lastBootstrapResult?.runId
+  ]);
 
   useEffect(() => {
     if (activeMainTab !== 'core' || !focusSection) return undefined;
@@ -4855,6 +5133,8 @@ function App() {
       });
 
       obj[keys[keys.length - 1]] = value;
+      // Self Service approved defaults mirror the VM form; no-op when it is not configured.
+      if (path.startsWith('component_config.openshift_virt.')) syncSelfServiceDefaults(copy);
       return copy;
     });
   };
@@ -5300,28 +5580,13 @@ function App() {
     });
   };
 
+  // The "Run AAP tabs only" checkbox is retired: Configure AAP now expresses it as a run scope
+  // ("Configure AAP only"), which the server reviews. This setter stays for ONE job, clearing the
+  // legacy flag that an older saved configuration or import still carries (the notice in the
+  // Configure AAP workspace). It sets the three flags the server reads and nothing else, so the
+  // saved components, options and Git push are kept.
   const setAapStandaloneRun = value => {
-    setData(prev => {
-      const copy = JSON.parse(JSON.stringify(prev));
-      if (!copy.aap) copy.aap = {};
-      copy.aap.standalone_run = value === true;
-      copy.aap.hub_update_collection_only = value === true;
-      if (!copy.hub) copy.hub = {};
-      copy.hub.update_only = value === true;
-      if (value === true) {
-        copy.components = [];
-        delete copy.component;
-        copy.platform = [];
-        copy.selected_component_apps = [];
-        copy.component_config = {};
-        copy.component_options = {};
-        if (!copy.git) copy.git = {};
-        copy.git.vars_only = false;
-        // Hub/AAP-tabs-only: publish to Hub — do not git-push bootstrap repo unless re-enabled on Git card.
-        copy.git.auto_push = false;
-      }
-      return copy;
-    });
+    setData(prev => setRunAapTabsOnly(prev, value === true));
   };
 
   const setAapHubPushEe = value => {
@@ -6299,6 +6564,15 @@ function App() {
     setYamlError('');
     setShowVaultYaml(false);
     setAgentInstallerResult(null);
+    // New configuration loaded: any earlier run scope, Step 5 origin or unsaved Quick Action edits
+    // described the previous one.
+    quickDraftStashRef.current = {};
+    quickConflictMineRef.current = {};
+    setDraftConflicts([]);
+    setSelectionConfirm(null);
+    setRunScope(null);
+    setReviewOrigin(null);
+    setScopeChoice(null);
     // Git connection-test is independent of Git configuration completeness.
     setGitConnectionStatus(GIT_CONNECTION_STATUS.not_tested);
 
@@ -6574,6 +6848,11 @@ function App() {
     const payload = hydrateSelectedComponentConfigs(
       pruneInactiveComponentApps(reconcileLiveComponentSelection(source))
     );
+    // A reviewed, focused scope decides what runs. A legacy "Run AAP tabs only" flag saved by an
+    // older configuration must not strip components or turn Git push off underneath it. The
+    // server resolves the scope and writes the flags that match; it also ignores a saved flag
+    // for a focused request. "Run everything saved" (no scope) keeps honoring the flag.
+    if (serverScope.kind === 'focused') clearSavedStandaloneFlags(payload);
     normalizeDevHubClientFields(payload);
     syncPlatformInstallOptions(payload);
     if (!payload.component_config) payload.component_config = {};
@@ -6659,6 +6938,10 @@ function App() {
     payload.components = Array.isArray(payload.components) ? payload.components : [];
     payload.component_config = selectedConfig;
     payload.component_options = selectedOptions;
+    // OpenShift Virt VM: when the shared OpenShift connection is active, send no
+    // VM-local api_host / api_token / skip_tls_verify. The collection then falls
+    // back to the shared OpenShift settings, same as the form and launch preview.
+    stripLocalVirtConnectionWhenShared(payload);
     // Survivable for server hydrate/prune — collection needs this flag to emit the ingress playbook.
     ensureDefaultIngressConfig(payload);
     if (payload.openshift) {
@@ -7209,6 +7492,11 @@ function App() {
     };
     ['rhbk', 'grafana', 'gitlab'].forEach(stripAllStandaloneKeys);
 
+    // STIG: lists for controls, and no approval carried into a non-remediate mode.
+    if (payload.component_config?.stig && typeof payload.component_config.stig === 'object') {
+      payload.component_config.stig = normalizeStigConfig(payload.component_config.stig);
+    }
+
 
     // Form controls win over imported JSON — only ansible.verbosity is used at runtime.
     payload.ansible = payload.ansible || {};
@@ -7235,14 +7523,14 @@ function App() {
   const staleConsoleIsolatedForDigestRef = useRef(null);
 
   /**
-   * Isolate Step 6 when the form no longer matches the last Bootstrap run.
-   * Preserves Run History / lastBootstrapResult metadata for correlation; clears
-   * the active console runner so HTPasswd results cannot run under Storage Class.
+   * Detect draft vs submitted-run fingerprint divergence.
+   * Draft edits must NEVER wipe status, logs, plan, or invent "Not started"
+   * over an active or completed execution. Playbook *execution* against a
+   * mismatched plan stays blocked via bootstrapConfigStale elsewhere.
    */
   useEffect(() => {
     if (quickAction) return undefined;
     if (isPlaybookRunnerVisualFixture()) return undefined;
-    if (bootstrapStatus === BOOTSTRAP_STATUS.running) return undefined;
 
     let formPayload;
     try {
@@ -7250,7 +7538,6 @@ function App() {
     } catch {
       formPayload = data;
     }
-    const formDigest = configurationFingerprintDigest(formPayload);
     const runDigest = bootstrapRunMeta?.fingerprintDigest
       || lastBootstrapResult?.fingerprintDigest
       || null;
@@ -7277,32 +7564,21 @@ function App() {
       return undefined;
     }
 
-    const isolationKey = `${runDigest || 'none'}→${formDigest}`;
+    const isolationKey = `${runDigest || 'none'}→draft-diverged`;
     if (staleConsoleIsolatedForDigestRef.current === isolationKey) {
       return undefined;
     }
     staleConsoleIsolatedForDigestRef.current = isolationKey;
 
-    // Stale: demote current console without deleting history.
-    setComponentPlan(null);
-    setComponentSteps([]);
-    setComponentValues({});
-    setComponentStepOptions({});
-    setComponentStepOptionsEditId(null);
-    setComponentCommandPreview('');
-    setComponentPreviewCommands([]);
-    setComponentRunError('');
-    setPlaybookExecutionStatus('idle');
-    setPlaybooksExecutedOnce(false);
-    setWorkflowProgressSnapshot(null);
-    setLocalPreviewMode('bootstrap');
-    setActiveRunKind('bootstrap');
-    setBootstrapStatus(BOOTSTRAP_STATUS.idle);
-    setBootstrapRuntime('');
-    setPreview(
-      `${BOOTSTRAP_CONFIG_CHANGED_TITLE}\n\n${BOOTSTRAP_CONFIG_CHANGED_BODY}\n`
-    );
-    setEvents('Configuration changed — prior Bootstrap progress is in Run History, not the current console.\n');
+    // Flag only — keep submitted execution visible (status, logs, plan, progress).
+    // If a previous bug demoted status to idle, restore from lastBootstrapResult.
+    const submitted = String(lastBootstrapResult?.status || '').trim();
+    if (
+      bootstrapStatus === BOOTSTRAP_STATUS.idle
+      && ['running', 'complete', 'failed', 'interrupted'].includes(submitted)
+    ) {
+      setBootstrapStatus(submitted);
+    }
     return undefined;
     // buildPreflightPayload / loadComponentPlan close over current data after render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -7473,14 +7749,14 @@ function App() {
       `  -e bootstrap_generate_playbook_repo_git_ssl_verify=${gitSkipTls} \\`,
       `  -e generate_env_vars_encrypt_vault_files=${encryptVault} \\`,
       `  -e bootstrap_generate_env_vars_encrypt_vault_files=${encryptVault} \\`,
-      '  -e bootstrap_generate_env_vars_vault_password_file=.vault_pass \\'
+      '  -e bootstrap_generate_env_vars_vault_password_file="$ANSIBLE_VAULT_PASSWORD_FILE" \\'
     ];
 
     if (extraArgs) {
       lines.push(`  ${extraArgs} \\`);
     }
 
-    lines.push('  --vault-password-file .vault_pass');
+    lines.push('  --vault-password-file "$ANSIBLE_VAULT_PASSWORD_FILE"');
     return lines.join('\n');
   };
 
@@ -7869,51 +8145,36 @@ function App() {
     });
   };
 
+  // Removing a platform removes the components it owns (platformSelection.mjs).
+  // Saved component_config stays, so reselecting restores field values.
+  const removePlatform = group => {
+    setData((prev) => {
+      const copy = removePlatformFromSelection(prev, group);
+      clearStandaloneWhenComponentsSelected(copy);
+      syncPlatformInstallOptions(copy);
+      return reconcileLiveComponentSelection(copy);
+    });
+    setPlatformDependencyDialog(null);
+  };
+
   const toggleProfileTarget = group => {
     const all = data.components.includes('all');
     const active = all || data.components.includes(group);
 
-    // Deselecting a platform that still has Step 4 apps/options must not wipe
-    // configuration or silently bounce via reconcileLiveComponentSelection.
+    // A platform that still owns selected components is removed only after the
+    // user confirms, with the exact list of what goes and what stays.
     if (active && platformHasDependencies(data, group)) {
       const labelFor = (id) => shortDisplayName(id)
         || componentOptionLabels[id]
         || PLATFORM_DETAILS[id]?.title
         || displayName(id)
         || id;
-      setPlatformDependencyDialog(platformDependentSelections(data, group, labelFor));
+      setPlatformDependencyDialog(platformRemovalPreview(data, group, labelFor));
       return;
     }
 
     if (active) {
-      setData((prev) => {
-        const copy = JSON.parse(JSON.stringify(prev));
-        copy.component_apps ||= {};
-        // Expand legacy "all" into explicit platforms before removing one target.
-        if ((copy.components || []).includes('all')) {
-          const catalogs = Object.fromEntries(
-            groupComponents.map((target) => [target, getGroupApps(target)])
-          );
-          groupComponents.forEach((target) => {
-            if (target === group) {
-              copy.component_apps[target] = [];
-              return;
-            }
-            if (!Array.isArray(copy.component_apps[target]) || copy.component_apps[target].length === 0) {
-              copy.component_apps[target] = [...(catalogs[target] || [])];
-            }
-          });
-          copy.components = groupComponents.filter((id) => id !== group);
-        } else {
-          copy.component_apps[group] = [];
-          copy.components = (copy.components || []).filter((value) => value !== group);
-        }
-        copy.component = copy.components[0] || '';
-        clearStandaloneWhenComponentsSelected(copy);
-        syncPlatformInstallOptions(copy);
-        return reconcileLiveComponentSelection(copy);
-      });
-      setPlatformDependencyDialog(null);
+      removePlatform(group);
       return;
     }
 
@@ -8006,6 +8267,103 @@ function App() {
       obj[keys[keys.length - 1]] = value;
       return copy;
     });
+  };
+
+  // Installation method and Disconnected. Changes only those two keys; the AutoShift
+  // section and every Agent-Based Installer field are kept when the person switches.
+  // Install OpenShift: ask the Airgap Architect handoff what to mirror. The pull secret is
+  // replaced with an empty placeholder first, so the secret never goes into the request
+  // or comes back in the response. Text only; Preflight never runs oc-mirror.
+  const runAirgapMap = async () => {
+    setAirgapMap({ busy: true, error: '', result: null });
+    try {
+      const agent = data.openshift?.agent_installer || agentInstallerDefaults;
+      const body = {
+        deployment_mode: data.deployment_mode,
+        aap: { git_url: data.aap?.git_url },
+        openshift: {
+          api_host: data.openshift?.api_host,
+          agent_installer: { ...agent, pull_secret: '{"auths":{}}' }
+        }
+      };
+      const response = await fetch('/api/airgap-architect/map', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body)
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        throw new Error((json.errors || []).join(' ') || `Request failed with status ${response.status}`);
+      }
+      setAirgapMap({
+        busy: false,
+        error: '',
+        result: {
+          mode: json.mode,
+          warnings: json.warnings || [],
+          autoshiftAirgap: json.autoshiftAirgap || null,
+          imagesetConfigYaml: json.imagesetConfigYaml || '',
+          remoteDiffSummary: json.remoteDiffSummary || null
+        }
+      });
+    } catch (err) {
+      setAirgapMap({ busy: false, error: String(err.message || err), result: null });
+    }
+  };
+
+  // Read-only hub check. Uses the Platform Configuration connection the form already has;
+  // nothing is created, changed or imported, and the token is not kept after the request.
+  // With `withEnrollment` the same request also reads what ACM enrollment needs (still GET only).
+  const checkHub = async (withEnrollment) => {
+    const connection = resolveHubConnection(data);
+    if (!connection.usable) {
+      setHubCheck({ busy: false, apiHost: connection.apiHost, refused: connection.message });
+      return;
+    }
+    const agent = data.openshift?.agent_installer || agentInstallerDefaults;
+    const auto = normalizeAutoshift(agent.autoshift);
+    setHubCheck({ busy: true, apiHost: connection.apiHost });
+    try {
+      const response = await fetch('/api/openshift/hub-discovery', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_host: connection.apiHost,
+          token: connection.token,
+          skip_tls_verify: connection.skipTlsVerify,
+          gitops_namespace: auto.gitops_namespace,
+          target_cluster: agent.cluster_name,
+          labels: auto.labels,
+          ...(withEnrollment ? {
+            include_enrollment: true,
+            enrollment: { cluster_name: agent.cluster_name, base_domain: agent.base_domain }
+          } : {})
+        })
+      });
+      const json = await response.json().catch(() => ({}));
+      if (!response.ok || !json.overall) {
+        setHubCheck({ busy: false, apiHost: connection.apiHost, refused: json.error || `The check failed (HTTP ${response.status}).` });
+        return;
+      }
+      setHubCheck({ busy: false, apiHost: connection.apiHost, report: json });
+    } catch (err) {
+      setHubCheck({ busy: false, apiHost: connection.apiHost, refused: `The check could not run: ${String(err.message || err)}` });
+    }
+  };
+  const runHubDiscovery = () => checkHub(false);
+  const runEnrollmentCheck = () => checkHub(true);
+
+  const setInstallMethod = (patch) => {
+    setAgentInstallerResult(null);
+    setData(prev => {
+      const copy = JSON.parse(JSON.stringify(prev));
+      if (!copy.openshift) copy.openshift = {};
+      const current = copy.openshift.agent_installer
+        || JSON.parse(JSON.stringify(agentInstallerDefaults));
+      copy.openshift.agent_installer = applyInstallMethod(current, patch);
+      return copy;
+    });
+    if (patch.disconnected === true) setAgentAdvancedOpen(prev => ({ ...prev, registry: true }));
   };
 
   const setAgentNode = (index, field, value) => {
@@ -8251,18 +8609,25 @@ function App() {
     persistAgentProfiles(agentInstallerProfiles.filter(profile => profile.name !== name));
   };
 
+  // The installer form plus the connected/disconnected choice, so the server validates the
+  // mirror configuration for a disconnected install.
+  const agentInstallerRequest = () => agentRequestBody(
+    agentInstallerConfig(),
+    disconnectedState(data).value
+  );
+
   const callAgentInstallerApi = async (endpoint, expectBlob = false, downloadName = null) => {
     setAgentInstallerBusy(true);
     try {
       const response = await fetch(`/api/openshift-agent/${endpoint}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(agentInstallerConfig())
+        body: JSON.stringify(agentInstallerRequest())
       });
 
       if (!response.ok) {
         const body = await response.text();
-        throw new Error(body || `Request failed with status ${response.status}`);
+        throw new Error(agentApiErrors(body, response.status).join(' '));
       }
 
       if (expectBlob) {
@@ -8298,7 +8663,7 @@ function App() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
-          ...agentInstallerConfig(),
+          ...agentInstallerRequest(),
           registry_mode: 'existing'
         })
       });
@@ -8473,13 +8838,17 @@ function App() {
     setDownloadMenuOpen(false);
   };
 
-  const downloadJson = () => {
-    if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
-      if (!window.confirm(JSON_EXPORT_WITH_SECRETS_CONFIRM)) {
-        setDownloadMenuOpen(false);
-        setActionsOpen(false);
-        return;
-      }
+  const downloadJson = async () => {
+    const exportOk = await askConfirm({
+      title: 'Download JSON with secrets?',
+      message: JSON_EXPORT_WITH_SECRETS_CONFIRM,
+      confirmLabel: 'Download with secrets',
+      danger: true
+    });
+    if (!exportOk) {
+      setDownloadMenuOpen(false);
+      setActionsOpen(false);
+      return;
     }
     const raw = buildPreflightPayload();
     syncFormSelectionFromPayload(raw);
@@ -8547,6 +8916,13 @@ function App() {
     clearWizardFormData();
     clearWizardUiState();
     componentOptionMemoryRef.current = {};
+    quickDraftStashRef.current = {};
+    quickConflictMineRef.current = {};
+    setDraftConflicts([]);
+    setSelectionConfirm(null);
+    setRunScope(null);
+    setReviewOrigin(null);
+    setScopeChoice(null);
     quickActionRef.current = null;
     setQuickAction(null);
     setQuickDraft(null);
@@ -8616,18 +8992,24 @@ function App() {
   const flushPodWorkspace = async ({ wipeCollections = false } = {}) => {
     setActionsOpen(false);
     if (bootstrapStatus === 'running' || deployStatus === 'running') {
-      const ok = window.confirm(
-        wipeCollections
+      const ok = await askConfirm({
+        title: 'Stop the run and flush the workspace?',
+        message: wipeCollections
           ? 'Stop the active run and flush the pod workspace including installed collections?'
-          : 'Stop the active run and flush the pod workspace (bootstrap clone / leftover plans)?'
-      );
+          : 'Stop the active run and flush the pod workspace (bootstrap clone / leftover plans)?',
+        confirmLabel: 'Stop and flush',
+        danger: true
+      });
       if (!ok) return;
     } else {
-      const ok = window.confirm(
-        wipeCollections
+      const ok = await askConfirm({
+        title: wipeCollections ? 'Flush workspace and collections?' : 'Flush pod workspace?',
+        message: wipeCollections
           ? 'Flush pod workspace and wipe installed collections? Next bootstrap reinstalls collections.'
-          : 'Flush pod workspace? Clears /workspace/bootstrap-sample, local playbook plan, and leftover git/json on the pod. Form values stay. Collections are kept.'
-      );
+          : 'Flush pod workspace? Clears /workspace/bootstrap-sample, local playbook plan, and leftover git/json on the pod. Form values stay. Collections are kept.',
+        confirmLabel: 'Flush',
+        danger: true
+      });
       if (!ok) return;
     }
     setActiveTab('logs');
@@ -9030,8 +9412,20 @@ function App() {
    */
   const runSelectedPlaybooks = async () => {
     setComponentRunError('');
+    if (scopedGate.blocked) {
+      setComponentRunError(scopedGate.reason);
+      return;
+    }
 
-    if (bootstrapStatus === 'running' || playbookExecutionStatus === 'running') {
+    const playbookStartGate = bootstrapRunStartBlocked({
+      bootstrapStatus,
+      deployStatus,
+      playbookExecutionStatus,
+      lastBootstrapResult,
+      agentInstallRunning: agentInstallWatch?.running === true
+    });
+    if (playbookStartGate.blocked) {
+      setComponentRunError(playbookStartGate.reason);
       return;
     }
 
@@ -9050,11 +9444,9 @@ function App() {
       || lastBootstrapResult?.fingerprintDigest
       || null;
     if (planDigest && planDigest !== formDigest) {
+      // Block stale playbook execution only — never demote the submitted Bootstrap run.
       setBootstrapConfigStale(true);
-      setComponentPlan(null);
-      setComponentSteps([]);
       setComponentRunError(BOOTSTRAP_CONFIG_CHANGED_BODY);
-      setBootstrapStatus(BOOTSTRAP_STATUS.idle);
       return;
     }
     if (!plan?.planId) {
@@ -9175,7 +9567,7 @@ function App() {
           playbook,
           '-e', `env=${env}`,
           '-e', `state=${state}`,
-          '--vault-password-file', '.vault_pass'
+          '--vault-password-file', '$ANSIBLE_VAULT_PASSWORD_FILE'
         ];
         const opts = componentStepOptions[id] || {};
         if (opts.check) argv.push('--check');
@@ -9247,6 +9639,163 @@ function App() {
     openAssistantDrawer();
   };
 
+  // ---- Focused Bootstrap run (Phase C4) ---------------------------------------------------
+  // The server reviews a focused scope (POST /api/run-plan/preview) and enforces it
+  // (POST /api/bootstrap with run_scope + review_token). The review, including its token, lives
+  // only in this component's memory: never in storage, a URL, exported JSON, a log, or a saved
+  // payload. A refresh drops it and the next review starts clean.
+  const focusedScopeKey = scopeKeyOf(serverScope.scope);
+  const [focusedReview, setFocusedReview] = useState(initialReview);
+  const focusedReviewRef = useRef(focusedReview);
+  focusedReviewRef.current = focusedReview;
+  const focusedSeqRef = useRef(0);
+  const focusedVerifyingRef = useRef(false);
+  const focusedNonceSeenRef = useRef(0);
+  const [focusedReviewNonce, setFocusedReviewNonce] = useState(0);
+  const [focusedRunNote, setFocusedRunNote] = useState('');
+  const [focusedAcceptedRunId, setFocusedAcceptedRunId] = useState(null);
+  const focusedActive = focusedKind === 'focused' && (initStep === 'review' || initStep === 'execution');
+  const focusedRequestPayload = () => preparePayloadForExecution(buildPreflightPayload());
+  // Change detector for the request that would be sent. Memory only; see requestKeyOf.
+  const focusedRequestKeyNow = useMemo(
+    () => (focusedActive ? requestKeyOf(focusedRequestPayload()) : ''),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [focusedActive, wizardData, quickDraft, quickAction]
+  );
+  const focusedGate = runGate({
+    kind: focusedKind,
+    review: focusedReview,
+    scopeKey: focusedScopeKey,
+    requestKey: focusedRequestKeyNow,
+    now: Date.now()
+  });
+  const focusedPhase = focusedRunPhase({
+    review: focusedReview,
+    bootstrapStatus,
+    lastBootstrapResult,
+    observedRunning: Boolean(lastBootstrapResult?.runId) && lastBootstrapResult?.status === 'running',
+    acceptedRunId: focusedAcceptedRunId
+  });
+
+  // Finished runs seen by this console, in memory only. A focused request is shown next to the
+  // previous run as history, never as that run's progress (priorRunHistory.mjs).
+  const [priorRuns, setPriorRuns] = useState([]);
+  const unknownRunSeqRef = useRef(0);
+  useEffect(() => {
+    const record = finishedRunRecord({ bootstrapStatus, lastBootstrapResult });
+    if (record) setPriorRuns((prev) => rememberRun(prev, record));
+  }, [bootstrapStatus, lastBootstrapResult]);
+  useEffect(() => {
+    if (focusedPhase !== RUN_PHASE.unknown) return;
+    unknownRunSeqRef.current += 1;
+    const record = unknownRunRecord(unknownRunSeqRef.current);
+    setPriorRuns((prev) => rememberRun(prev, record));
+  }, [focusedPhase]);
+
+  // Ask the server to review the plan whenever Step 5 is showing a focused scope. Moving between
+  // Step 5 and Step 6 without changing anything reuses the review that is still current.
+  useEffect(() => {
+    if (focusedKind === 'legacy') {
+      if (focusedReviewRef.current.status !== REVIEW_STATUS.idle) setFocusedReview(initialReview());
+      return undefined;
+    }
+    if (focusedKind !== 'focused' || initStep !== 'review' || quickAction || supportWorkspace) return undefined;
+    const current = focusedReviewRef.current;
+    const forced = focusedReviewNonce !== focusedNonceSeenRef.current;
+    focusedNonceSeenRef.current = focusedReviewNonce;
+    const reusable = [REVIEW_STATUS.loading, REVIEW_STATUS.ready, REVIEW_STATUS.unavailable, REVIEW_STATUS.error].includes(current.status)
+      && current.key === focusedRequestKeyNow
+      && current.scopeKey === focusedScopeKey
+      && !(current.status === REVIEW_STATUS.ready && current.expiresAtMs > 0 && Date.now() >= current.expiresAtMs);
+    if (reusable && !forced) return undefined;
+    const sequence = focusedSeqRef.current + 1;
+    focusedSeqRef.current = sequence;
+    const key = focusedRequestKeyNow;
+    const scopeKey = focusedScopeKey;
+    setFocusedReview((prev) => reduceReview(prev, { type: 'request', key, scopeKey }));
+    fetch('/api/run-plan/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(buildReviewRequestBody({ payload: focusedRequestPayload(), scope: serverScope.scope }))
+    })
+      .then(async (response) => {
+        const body = await response.json().catch(() => null);
+        if (focusedSeqRef.current !== sequence) return;
+        if (!response.ok || !body || typeof body !== 'object') {
+          setFocusedReview((prev) => reduceReview(prev, {
+            type: 'failed',
+            code: body?.code,
+            message: body?.error || `The server could not review this run (HTTP ${response.status}).`
+          }));
+          return;
+        }
+        setFocusedReview((prev) => reduceReview(prev, { type: 'loaded', key, scopeKey, body }, Date.now()));
+      })
+      .catch((error) => {
+        if (focusedSeqRef.current !== sequence) return;
+        setFocusedReview((prev) => reduceReview(prev, { type: 'failed', message: `The review request failed (${error.message}).` }));
+      });
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [focusedKind, focusedScopeKey, focusedRequestKeyNow, initStep, quickAction, supportWorkspace, focusedReviewNonce]);
+
+  // A review expires. Show it, never reuse it.
+  useEffect(() => {
+    if (focusedReview.status !== REVIEW_STATUS.ready || !(focusedReview.expiresAtMs > 0)) return undefined;
+    const timer = setTimeout(
+      () => setFocusedReview((prev) => reduceReview(prev, { type: 'expire' })),
+      Math.max(0, focusedReview.expiresAtMs - Date.now()) + 25
+    );
+    return () => clearTimeout(timer);
+  }, [focusedReview.status, focusedReview.expiresAtMs]);
+
+  // After a change that is not part of the plan (for example log verbosity), ask the server
+  // whether the same review still applies. Checking never uses up the token.
+  const verifyFocusedReview = async () => {
+    const current = focusedReviewRef.current;
+    if (current.status !== REVIEW_STATUS.ready || !current.token || focusedVerifyingRef.current) return false;
+    focusedVerifyingRef.current = true;
+    try {
+      const payload = focusedRequestPayload();
+      const key = requestKeyOf(payload);
+      const response = await fetch('/api/run-plan/verify-review', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(buildReviewRequestBody({ payload, scope: serverScope.scope, token: current.token }))
+      });
+      const body = await response.json().catch(() => ({}));
+      if (focusedReviewRef.current.token !== current.token) return false;
+      if (response.ok && body?.valid === true) {
+        setFocusedReview((prev) => reduceReview(prev, { type: 'rebind', key }));
+        return true;
+      }
+      const verdict = classifyBootstrapResponse(response.status, body);
+      setFocusedReview((prev) => reduceReview(prev, {
+        type: 'stale', expired: verdict.review === 'expired', reason: verdict.reason, code: verdict.code, message: verdict.message
+      }));
+      return false;
+    } catch {
+      return false;
+    } finally {
+      focusedVerifyingRef.current = false;
+    }
+  };
+  useEffect(() => {
+    if (initStep === 'execution' && focusedGate.needsVerify) verifyFocusedReview();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [initStep, focusedGate.needsVerify, focusedRequestKeyNow, focusedReview.key]);
+
+  const reviewFocusedRunAgain = () => {
+    setFocusedRunNote('');
+    setFocusedReviewNonce((n) => n + 1);
+    if (initStep !== 'review') goInit('review');
+  };
+  const leaveOutOffered = useMemo(
+    () => (initStep === 'review' && !quickAction ? leaveOutOffers({ data, runScope }) : []),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [initStep, quickAction, wizardData, runScope]
+  );
+
   const runBootstrapInsideContainer = async (selectedRun = null, options = {}) => {
     // PatternFly passes a click event when used as an onClick handler.
     const runComponents = Array.isArray(selectedRun?.steps);
@@ -9254,6 +9803,73 @@ function App() {
       ? options
       : {};
     const generateOnly = opts.generateOnly === true;
+    // O1: Bootstrap does not install OpenShift. No Bootstrap request starts from Install OpenShift.
+    if (!runComponents && installOpenShiftOwned) {
+      setImportStatus('Install OpenShift does not use Bootstrap');
+      setPreview('ERROR: Install OpenShift uses the agent installer, not Bootstrap. Starting the installer from Preflight is not available yet. Use Validate, Generate and Prepare installation instead.\n');
+      setActiveTab('logs');
+      return;
+    }
+    // Focused run (Phase C4). Only Bootstrap itself (POST /api/bootstrap) can run a focused scope,
+    // and only with a current server review. Everything else is refused here before any state
+    // changes, so a refused click leaves the console and the review exactly as they were.
+    const focusedRun = !runComponents && focusedKind !== 'legacy';
+    if (focusedKind !== 'legacy') {
+      const refuse = (status, message) => {
+        setImportStatus(status);
+        if (runComponents) setComponentRunError(message);
+        else {
+          setPreview(`ERROR: ${message}\n`);
+          setActiveTab('logs');
+        }
+      };
+      if (runComponents) {
+        refuse('Focused run', COMPONENT_RUN_FOCUSED_MESSAGE);
+        return;
+      }
+      if (simulationMode || generateOnly) {
+        refuse('Focused run starts a real Bootstrap', SIMULATION_FOCUSED_MESSAGE);
+        return;
+      }
+      let gateNow = runGate({
+        kind: focusedKind,
+        review: focusedReviewRef.current,
+        scopeKey: focusedScopeKey,
+        requestKey: requestKeyOf(focusedRequestPayload()),
+        now: Date.now()
+      });
+      if (gateNow.needsVerify) {
+        // The request changed since the review. Ask the server whether the same review still applies.
+        await verifyFocusedReview();
+        gateNow = runGate({
+          kind: focusedKind,
+          review: focusedReviewRef.current,
+          scopeKey: focusedScopeKey,
+          requestKey: requestKeyOf(focusedRequestPayload()),
+          now: Date.now()
+        });
+      }
+      if (!gateNow.canRun) {
+        refuse('Review needed before this focused run', gateNow.message || 'Review the run again from Step 5.');
+        return;
+      }
+    }
+    const startGate = bootstrapRunStartBlocked({
+      bootstrapStatus,
+      deployStatus,
+      playbookExecutionStatus,
+      lastBootstrapResult,
+      agentInstallRunning: agentInstallWatch?.running === true
+    });
+    if (startGate.blocked) {
+      setImportStatus('Installation already running');
+      setPreview(
+        `ERROR: ${startGate.reason}\n`
+        + 'Overlapping Run AAP Install / Bootstrap against the same namespace is blocked.\n'
+      );
+      setActiveTab('logs');
+      return;
+    }
     if (runComponents && simulationMode) {
       setComponentRunError(
         'Simulation Mode does not execute generated playbooks against infrastructure. '
@@ -9285,9 +9901,8 @@ function App() {
           setImportStatus('Bootstrap needs a Vault password');
           setPreview(
             'ERROR: Missing Vault password (Credentials → Vault).\n'
-            + 'This value is written to .vault_pass and stored as aap.vault_password in ado-preflight-<env>.json.\n'
+            + 'This value is used through a temporary file outside Git for the run and stored as aap.vault_password in ado-preflight-<env>.json.\n'
             + 'Redacted placeholders like [redacted] are not valid credentials.\n'
-            + 'There is no silent redhat123 default.\n'
           );
           setActiveTab('logs');
           setBootstrapStatus('failed');
@@ -9298,6 +9913,26 @@ function App() {
           quickAction,
           data
         });
+        if (runPreferredOperation === 'install-aap'
+          && installAapTarget(data) !== 'rhel') {
+          const modeGate = assessAapInstallModeGate({
+            cfg: data.component_config?.aap || {},
+            inventory: aapInstallDiscovery.inventory,
+            installTarget: 'openshift'
+          });
+          if (!modeGate.ok) {
+            setImportStatus('Blocked before Install AAP execution');
+            setPreview(
+              'ERROR: Install AAP blocked — existing installation mode is unsafe or incomplete.\n'
+              + 'Discover the target namespace and choose Fresh / Resume / Clean Reinstall before running.\n\n'
+              + modeGate.blockers.map((b) => `• ${b}`).join('\n')
+              + '\n'
+            );
+            setActiveTab('logs');
+            setBootstrapStatus('failed');
+            return;
+          }
+        }
         const secretGaps = listRequiredSecretGaps(data, { preferredOperation: runPreferredOperation });
         if (secretGaps.length) {
           setImportStatus('Blocked before execution');
@@ -9340,6 +9975,62 @@ function App() {
       setLocalPreviewMode('playbooks');
     }
 
+    // A focused run asks the server first and changes the console only after the server accepted
+    // it. A refused request (busy, stale, expired, a failed prerequisite) therefore leaves the
+    // console and the run status exactly as they were, and no status poll can mistake the moment
+    // before acceptance for a lost run.
+    let focusedAcceptedResponse = null;
+    if (focusedRun) {
+      setFocusedAcceptedRunId(null);
+      setFocusedRunNote('');
+      setFocusedReview((prev) => reduceReview(prev, { type: 'submitting' }));
+      let early;
+      try {
+        early = await fetch('/api/bootstrap', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          // The reviewed payload, the run scope request and the review token. Never a
+          // client-built list of included or excluded operations.
+          body: JSON.stringify(buildFocusedBootstrapBody({
+            payload: focusedRequestPayload(),
+            scope: serverScope.scope,
+            token: focusedReviewRef.current.token
+          }))
+        });
+      } catch (err) {
+        // The request left, the answer did not arrive. The server may have accepted it. The review
+        // counts as used and the run is never re-sent; the panel says the outcome is unknown.
+        setFocusedReview((prev) => reduceReview(prev, { type: 'send-lost' }));
+        setFocusedRunNote(`The server did not confirm the run (${err.message}). It may have started. Check the run status before doing anything else.`);
+        setImportStatus('Focused run: outcome unknown');
+        return;
+      }
+      const answer = early.status === 202 ? {} : await early.json().catch(() => ({}));
+      const verdict = classifyBootstrapResponse(early.status, answer);
+      if (verdict.kind !== 'accepted') {
+        // Not accepted, nothing started. Say what to do. Never retry from here.
+        if (verdict.review === 'keep') {
+          setFocusedReview((prev) => reduceReview(prev, { type: 'rejected-keep' }));
+        } else {
+          setFocusedReview((prev) => reduceReview(prev, {
+            type: 'stale',
+            expired: verdict.review === 'expired',
+            reason: verdict.reason,
+            code: verdict.code,
+            message: verdict.message
+          }));
+        }
+        setFocusedRunNote(verdict.message);
+        setImportStatus(verdict.kind === 'busy' ? 'Bootstrap already running' : 'Focused run not started');
+        setPreview(`NOT STARTED: ${verdict.message}\n`);
+        setActiveTab('logs');
+        return;
+      }
+      // Accepted is not done. The review is used up now; the run's own status says the rest.
+      setFocusedReview((prev) => reduceReview(prev, { type: 'accepted' }));
+      focusedAcceptedResponse = early;
+    }
+
     setRunFinished(false);
     bootstrapPollOwnerRef.current = 'submit';
     const runGeneration = bootstrapRunGenerationRef.current + 1;
@@ -9360,6 +10051,7 @@ function App() {
     setBootstrapRunMeta({
       runId: null,
       fingerprintDigest: clientFingerprint,
+      fingerprint: bootstrapExecutionFingerprint(startPayload),
       startedAt: runStartedAt,
       mode: runMode
     });
@@ -9486,6 +10178,43 @@ function App() {
       if (!runComponents && status === 'complete') {
         if (installOnly && !simulationMode) {
           setInstallAapBootstrapDone(true);
+        }
+        // Install AAP: prefer kubernetes.core verification JSON; Bootstrap exit 0 ≠ Ready.
+        if (installOnly && !simulationMode && !generateOnly && installAapTarget(data) !== 'rhel') {
+          fetch('/api/bootstrap/aap-install-verify')
+            .then((r) => r.json().catch(() => ({})))
+            .then((body) => {
+              if (!body?.result) return null;
+              const normalized = normalizeAapInstallVerifyResult(body.result);
+              setAapInstallVerify(normalized);
+              if (normalized.overall_status === 'failed'
+                || normalized.overall_status === 'partial'
+                || normalized.overall_status === 'verification_unavailable') {
+                const lines = [
+                  '=== AAP Installation Results (kubernetes.core) ===',
+                  `Status: ${normalized.overall_status}`,
+                  normalized.route?.url ? `Gateway URL: ${normalized.route.url}` : 'Gateway URL: (not discovered)',
+                  ...(normalized.blockers || []).map((b) => `• ${b}`),
+                  normalized.platform?.failure_task
+                    ? `Operator failed task: ${normalized.platform.failure_task}`
+                    : null
+                ].filter(Boolean);
+                setPreview((prev) => `${prev || ''}\n${lines.join('\n')}\n`);
+                if (normalized.overall_status === 'failed') {
+                  setBootstrapStatus('failed');
+                  setImportStatus('Install AAP verification failed');
+                }
+                setLastBootstrapResult((prev) => ({
+                  ...(prev || {}),
+                  aapInstallVerify: normalized,
+                  status: normalized.overall_status === 'failed'
+                    ? 'failed'
+                    : (prev?.status || status)
+                }));
+              }
+              return normalized;
+            })
+            .catch(() => null);
         }
         // Simulation / Generate Only produce artifacts only — never open live playbook runner.
         // Not using AAP: expand inline Generated Playbooks panel after Bootstrap (generation ≠ deployment).
@@ -9737,8 +10466,9 @@ function App() {
     }, 1000);
 
     try {
+      // The Vault password goes to the server for this run only; it uses a temporary file outside Git.
       const bootstrapBody = runComponents
-        ? selectedRun
+        ? { ...selectedRun, vault_password: String(data?.aap?.vault_password || '').trim() }
         : (simulationMode
           ? { ...preparePayloadForExecution(buildPreflightPayload()), simulation: true }
           : (generateOnly
@@ -9749,7 +10479,7 @@ function App() {
         : (simulationMode
           ? '/api/bootstrap/simulate'
           : (generateOnly ? '/api/bootstrap/generate-only' : '/api/bootstrap'));
-      const response = await fetch(
+      const response = focusedAcceptedResponse || await fetch(
         bootstrapUrl,
         {
           method: 'POST',
@@ -9783,6 +10513,7 @@ function App() {
 
       if (response.status === 202) {
         const startedBody = await response.json().catch(() => ({}));
+        if (focusedRun && startedBody?.runId) setFocusedAcceptedRunId(String(startedBody.runId));
         if (startedBody?.runId || startedBody?.fingerprintDigest) {
           setBootstrapRunMeta((prev) => ({
             ...(prev || {}),
@@ -10155,14 +10886,26 @@ function App() {
     );
   };
 
-  const labelWithHelp = (label, help, helpId = '') => {
+  /**
+   * Field/label help popover. Link text is descriptive (what the link does):
+   *   "What does this do?"  seeds the Assistant;  "Configuration help" opens the field reference;
+   *   "Troubleshooting" opens the component's troubleshooting section.
+   * Opening documentation or the Assistant never touches form state.
+   * `fieldPath` (e.g. component_config.grafana.hostname) resolves the component page + section.
+   */
+  const labelWithHelp = (label, help, helpId = '', fieldPath = '', { required = false } = {}) => {
     const entry = helpId ? uiHelpById(helpId) : null;
     const body = help || uiHelpSummary(helpId);
-    if (!body && !entry) return label;
+    if (!body && !entry && !fieldPath) return label;
 
     const labelText = typeof label === 'string'
       ? label
       : (typeof label?.props?.children === 'string' ? label.props.children : (entry?.label || 'Field'));
+    const field = fieldPath ? fieldHelpEntry({ label: labelText, path: fieldPath, help: body, required }) : null;
+    const fieldTarget = fieldPath ? fieldHelpTarget(fieldPath) : null;
+    const askText = field?.ask || entry?.ask || `Explain ${labelText} in ADO Preflight`;
+    const docPath = field?.docPath || (entry?.doc ? `ado-preflight-ui/${entry.doc}` : '');
+    const docSection = field?.section || entry?.section || '';
 
     return (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
@@ -10171,7 +10914,20 @@ function App() {
           headerContent={labelText}
           bodyContent={(
             <div style={{ maxWidth: '340px' }}>
-              <div>{body}</div>
+              {body && <div>{body}</div>}
+              {field?.required && (
+                <div style={{ marginTop: '6px', fontSize: '12px', color: mutedTextColor }}>Required.</div>
+              )}
+              {field?.defaultText && (
+                <div style={{ marginTop: '6px', fontSize: '12px', color: mutedTextColor }}>
+                  Default: <code>{field.defaultText}</code>
+                </div>
+              )}
+              {fieldTarget?.scope === 'component' && (
+                <div style={{ marginTop: '6px', fontSize: '12px', color: mutedTextColor }}>
+                  Part of {fieldTarget.label}. Valid values, defaults, and required status are in its field reference.
+                </div>
+              )}
               {entry?.implemented === false && (
                 <div style={{ marginTop: '8px', fontSize: '12px', color: mutedTextColor }}>
                   Under Construction — not executable yet.
@@ -10182,25 +10938,35 @@ function App() {
                   variant="link"
                   isInline
                   onClick={() => {
-                    setAssistantSeedAsk(entry?.ask || `Explain ${labelText} in ADO Preflight`);
+                    if (fieldTarget?.componentId) setAssistantFocusComponent(fieldTarget.componentId);
+                    setAssistantSeedAsk(askText);
                     openAssistantDrawer();
                   }}
                 >
-                  Ask Assistant
+                  {field ? 'What does this field do?' : 'What does this do?'}
                 </Button>
                 <Button
                   variant="link"
                   isInline
                   onClick={() => {
-                    if (entry?.doc) {
-                      openDocumentation({ path: `ado-preflight-ui/${entry.doc}` });
+                    if (docPath) {
+                      openDocumentation({ path: docPath, section: docSection });
                     } else {
                       openDocumentation({ query: labelText });
                     }
                   }}
                 >
-                  Open Documentation
+                  Configuration help
                 </Button>
+                {field?.troubleshootingSection && docPath && (
+                  <Button
+                    variant="link"
+                    isInline
+                    onClick={() => openDocumentation({ path: docPath, section: field.troubleshootingSection })}
+                  >
+                    Troubleshooting
+                  </Button>
+                )}
               </div>
             </div>
           )}
@@ -10225,6 +10991,48 @@ function App() {
           </button>
         </Popover>
       </span>
+    );
+  };
+
+  /**
+   * Inline help links for a step, platform tab, or section (registry entry `helpId`).
+   * Never changes form state: opens the Assistant drawer or the Documentation workspace.
+   */
+  const renderStepHelpLinks = (helpId, { troubleshooting = '' } = {}) => {
+    const entry = uiHelpById(helpId);
+    if (!entry) return null;
+    const docPath = entry.doc ? `ado-preflight-ui/${entry.doc}` : '';
+    return (
+      <div className="ado-step-help-links" data-help-id={helpId} style={{ display: 'flex', flexWrap: 'wrap', gap: '14px', margin: '4px 0 12px', fontSize: '13px' }}>
+        <Button
+          variant="link"
+          isInline
+          onClick={() => {
+            setAssistantSeedAsk(entry.ask || `Explain ${entry.label} in ADO Preflight`);
+            openAssistantDrawer();
+          }}
+        >
+          What does this do?
+        </Button>
+        {docPath && (
+          <Button
+            variant="link"
+            isInline
+            onClick={() => openDocumentation({ path: docPath, section: entry.section || '' })}
+          >
+            Configuration help
+          </Button>
+        )}
+        {troubleshooting && (
+          <Button
+            variant="link"
+            isInline
+            onClick={() => openDocumentation({ path: troubleshooting, section: 'common-failures' })}
+          >
+            Troubleshooting
+          </Button>
+        )}
+      </div>
     );
   };
 
@@ -10268,7 +11076,7 @@ function App() {
     return (
       <GridItem span={6}>
         <FormGroup
-          label={labelWithHelp(label, help)}
+          label={labelWithHelp(label, help, '', path, { required })}
           isRequired={required || invalid}
           validated={invalid ? 'error' : 'default'}
         >
@@ -10448,7 +11256,9 @@ function App() {
         <FormGroup
           label={labelWithHelp(
             label,
-            `Autofilled as ${prefix}.<apps_domain>. Edit to override; matching the default tracks the apps domain again.`
+            `Autofilled as ${prefix}.<apps_domain>. Edit to override; matching the default tracks the apps domain again.`,
+            '',
+            `component_config.${component}.${field}`
           )}
         >
           <TextInput
@@ -10480,7 +11290,7 @@ function App() {
       || (prefer === 'block' ? 'synology-iscsi-storage' : (prefer === 'none' ? '' : 'nfs-csi'));
     return (
       <GridItem span={6}>
-        <FormGroup id={`${path}-field`} tabIndex={-1} label={labelWithHelp(label, help)}>
+        <FormGroup id={`${path}-field`} tabIndex={-1} label={labelWithHelp(label, help, '', path)}>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
             <TextInput
               id={`${path}-input`}
@@ -10535,7 +11345,7 @@ function App() {
 
   const renderTextAreaField = (label, path, help = '', rows = 5) => (
     <GridItem span={12}>
-      <FormGroup label={labelWithHelp(label, help)}>
+      <FormGroup label={labelWithHelp(label, help, '', path)}>
         <textarea
           value={path.split('.').reduce((o, k) => (o || {})[k], data) || ''}
           onChange={e => set(path, e.target.value)}
@@ -10695,7 +11505,10 @@ function App() {
   };
 
   const stigHelp = {
-    profile: 'STIG profile for standalone STIG hardening jobs. Example: RHEL 9 STIG.'
+    profile: 'STIG profile for standalone STIG hardening jobs. Must match the RHEL major version of the target hosts. Example: RHEL 9 STIG.',
+    mode: 'Audit is the default and changes nothing on the hosts. Remediate changes hosts and needs approval.',
+    controls: 'SCAP rule names or STIG IDs, one per line. Audit scans the whole profile when this is empty. Example: RHEL-09-211010 or V-257777.',
+    allowProtected: 'Protected controls (FIPS, SSH, SSSD/IdM, authentication, sudo, firewall, network) are skipped by default. Name a control here only after you have reviewed the lockout risk.'
   };
 
   const openshiftVirtHelp = {
@@ -10711,7 +11524,17 @@ function App() {
     networkMode: 'masquerade uses the pod network. bridge attaches a Multus NAD for LAN IPs (lab: br-ex-network).',
     multus: 'NetworkAttachmentDefinition as namespace/name. Example: ado-built-vm/br-ex-network.',
     staticIp: 'Optional guest static IPv4 for bridge networking. Leave blank for DHCP / cloud-init default.',
-    advanced: 'Collection variable names (provision_openshift_virt_*) are shown in the launch preview Advanced section.'
+    advanced: 'Collection variable names (provision_openshift_virt_*) that these fields become in the generated automation.',
+    selfService: 'Adds a second Controller job template for application teams. It runs the same playbook and role as the Advanced template, but people pick only a project, VM name, approved image and approved size. Storage, network and login use the values from this form. The job refuses anything outside the policy, so hiding fields is not the only control. Use AAP permissions to decide who can launch each template.',
+    discover: 'Reads from the cluster above with GET requests only: Virtualization readiness, namespaces, boot images (DataSources), instance types, storage classes, network attachments, and quota and VMs for the selected namespace. Results are offered as choices. It never changes a value you typed, and anything it cannot read stays a typed field.',
+    readiness: 'Whether the OpenShift Virtualization operator and its HyperConverged resource are healthy. A missing permission or a rejected token is shown as such, never as "not installed".',
+    permissions: 'Asks the cluster whether this connection may create what the VM job creates (VirtualMachine, DataVolume, Secret, Namespace and so on) in the selected namespace. It sends access reviews, which the API server answers and discards. Nothing is created. It runs only when you click, and only for the namespaces listed here.',
+    guestOs: 'Operating system of the VM. RHEL and other Linux images found on the cluster are listed. Windows is not offered because the VM role only does Linux cloud-init.',
+    guestOsVersion: 'Boot image (DataSource) for the chosen operating system. Choosing one also sets its VM preference.',
+    series: 'Instance type series provided by OpenShift Virtualization. General Purpose (U series) fits most VMs.',
+    size: 'Instance type size with its CPU and memory.',
+    storageClass: 'StorageClass for the VM root disk. Discovered classes are suggested; the cluster default is shown after discovery. Example: synology-nfs-csi.',
+    prerequisite: 'Read-only check of the OpenShift Virtualization operator and its HyperConverged resource on the cluster above. It never installs or changes anything. Installing OpenShift Virtualization is done with the OpenShift Virtualization component under the OpenShift platform.'
   };
 
   const awsHelp = {
@@ -10821,7 +11644,60 @@ quay.io/openshift-release-dev/ocp-v4.0-art-dev: registry.example.com:5000/ocp4/o
 append: rd.multipath=default
 replace: console=tty0`}</pre>
       </>
-    )
+    ),
+    installMethod: (
+      <>
+        <p><strong>Agent-Based Installer</strong>: builds the install media and monitors the install. Nothing changes from before.</p>
+        <p><strong>Agent-Based Installer + AutoShift</strong>: the same install, then the cluster is meant to be brought under AutoShift on an existing ACM and GitOps hub. AutoShift does not import a cluster that was installed elsewhere, so the cluster must be imported into ACM first. That step is not automated yet.</p>
+        <p style={{ marginBottom: 0 }}><strong>AutoShift-managed provisioning</strong>: the hub provisions the cluster through its cluster-install policies. This form only records the settings for now. Nothing runs.</p>
+      </>
+    ),
+    installDisconnected: (
+      <>
+        <p>Use when the cluster cannot reach Red Hat or other public registries. It works with every installation method. It starts from Step 1 Connected or Disconnected and can be overridden for this installation.</p>
+        <p style={{ marginBottom: 0 }}>Ticking it asks for the mirror registry mappings. It does not prove the mirror is filled or reachable. Preflight does not run oc-mirror.</p>
+      </>
+    ),
+    autoshiftHub: 'ACM hub that will manage this cluster. Leave blank to use the OpenShift API host from Platform Configuration, with its token. Enter a value only when the hub is a different cluster.',
+    autoshiftGitops: 'Namespace of the hub\'s Argo CD that deploys AutoShift. Default openshift-gitops.',
+    autoshiftSource: (
+      <>
+        <p><strong>Git</strong>: Argo CD renders AutoShift straight from a Git repository. Good for trying it and for forks.</p>
+        <p style={{ marginBottom: 0 }}><strong>OCI</strong>: Argo CD pulls version-pinned charts from a registry. Better for production. Disconnected sites copy the charts to their own registry.</p>
+      </>
+    ),
+    autoshiftGitRepo: 'Git repository holding the AutoShift charts. Blank uses the public upstream repository, which a disconnected install cannot reach, so enter an internal Git server then.',
+    autoshiftOci: 'Registry path of the AutoShift policy charts, for example oci://registry.example.com/autoshift/policies. Pin a version; Argo CD does not reliably follow a moving tag.',
+    autoshiftValuesRepo: 'Git repository that holds your AutoShift values files (global, clustersets, clusters). A separate repository is the default because GitOps and Bootstrap reconcile on different lifecycles. Do not put a username or password in the URL.',
+    autoshiftValuesRepoMode: (
+      <>
+        <p><strong>Separate repository</strong> (default): AutoShift values live in their own repository. Nothing is written into the Bootstrap repository.</p>
+        <p style={{ marginBottom: 0 }}><strong>Reuse the Step 2 Git repository</strong>: values go into the Bootstrap repository under a folder you name. Choose this only if one repository is what you want. Preflight never publishes it for you in this build.</p>
+      </>
+    ),
+    autoshiftValuesPath: 'Folder inside the values repository where the files go. Blank means the top of a separate repository. When reusing the Step 2 repository it defaults to autoshift so AutoShift files cannot mix with Bootstrap files.',
+    autoshiftMirrorCa: 'Name of a ConfigMap on the hub that holds your mirror registry CA certificate. The values file references it by name. The certificate itself is never copied into the file.',
+    installDisconnectedStep1: 'This follows Step 1 Connected or Disconnected until you set it here. Setting it here is for this installation only. Changing Step 1 later does not change a choice you made here.',
+    airgapMapHelp: (
+      <>
+        <p>Sends the form to the Airgap Architect handoff and shows the oc-mirror ImageSetConfiguration it produces, with the AutoShift charts and operators added.</p>
+        <p style={{ marginBottom: 0 }}>Generated means the text exists. It does not mean mirrored, and it does not mean ready. Preflight never runs oc-mirror or checks your registry.</p>
+      </>
+    ),
+    autoshiftClusterSet: 'ACM ManagedClusterSet this cluster joins. AutoShift places policies by clusterset. Lowercase letters, numbers and hyphens. Example: managed.',
+    autoshiftVersionTag: 'Optional. Pins the cluster to one AutoShift release for gradual rollout. Leave blank unless you run two releases side by side.',
+    autoshiftProfile: 'Clusterset profile your values start from. Choosing one also sets the ClusterSet to the profile name, unless you typed a ClusterSet yourself. managed-disconnected carries example values for another site (site1): replace them or choose custom.',
+    enrollmentMethod: 'How the new cluster would be imported into ACM. Auto-import is preferred: you give the hub a credential for the new cluster when enrollment runs, and ACM installs the agent. Manual import is a separate fallback: ACM generates files and a person applies them on the new cluster, so no cluster credential reaches the hub. Preflight never switches from one to the other for you.',
+    enrollmentCheck: 'Reads the hub and the new cluster with read-only requests: ACM health and release, the APIs and import controller that import uses, the ClusterSet, any existing ManagedCluster, and whether the new cluster API answers. The new cluster is asked one anonymous GET /version; the hub token is never sent to it. Nothing is created, and a fact that cannot be read is Unknown, which is not ready.',
+    enrollmentSimulation: 'Walks the plan on this page and lists what enrollment would do, each line marked SIMULATED. It makes no request to the hub or any cluster, creates no Secret, ManagedCluster or klusterlet, and changes nothing in Git. Enrollment itself is not implemented yet.',
+    enrollmentAttest: 'Preflight cannot see the network between the hub and the new cluster, and uses read-only requests so it cannot test whether the hub identity may create resources. If you have confirmed one of these yourself, tick it. It is then shown as confirmed by you, not as verified.',
+    hubDiscovery: 'Reads the hub with GET requests only: OpenShift version, the ACM and OpenShift GitOps operators and their channels, the MultiClusterHub, Argo CD, ManagedClusterSets, ManagedClusters and whether AutoShift is already deployed. It uses the OpenShift API host and token from Platform Configuration. It creates, changes and imports nothing, and does not keep the token. A resource the token cannot read is shown as Unknown, never as missing and never as ready.',
+    autoshiftExclude: 'Policies AutoShift should not apply to this cluster. One name per line or comma separated. Leave blank to use the profile as is.',
+    autoshiftLabels: 'Extra AutoShift cluster labels, one key: value per line. They are written to the values file, never put on the cluster by hand. Do not include the autoshift.io/ prefix.',
+    autoshiftPlatform: 'Bare metal uses the Assisted Installer through the SiteConfig operator and reaches each node by its BMC. AWS and vSphere use Hive. AutoShift supports all three; this form offers only the ones it can fully collect settings for.',
+    autoshiftPatchVersion: 'Full OpenShift version to provision, for example 4.20.8. AutoShift builds a release image reference from it, so major.minor is not enough.',
+    autoshiftBmc: 'Names of Secrets that already exist on the hub, in the secret source namespace. AutoShift copies them into the cluster namespace. Preflight stores the names only, never the passwords.',
+    autoshiftBmcAddress: 'Address of the node\'s BMC (iDRAC, iLO, and so on), for example 192.168.1.10. The hub uses it to mount the install media and power the node.'
   };
 
   const gitHelp = {
@@ -10876,7 +11752,7 @@ replace: console=tty0`}</pre>
     automationSecurity: (
       <>
         <p>Vault credential name and password used by every bootstrap run, with or without AAP.</p>
-        <p>Same fields as Credentials → Vault. Required for encrypt and <code>.vault_pass</code>.</p>
+        <p>Same fields as Credentials → Vault. Required for encrypt; used through a temporary file that is removed when the run ends.</p>
       </>
     ),
     varsOnly: (
@@ -10911,14 +11787,6 @@ replace: console=tty0`}</pre>
           those on their own tabs.
         </p>
       </div>
-    ),
-    standaloneRun: (
-      <>
-        <p><strong>Run AAP tabs only (Hub/Galaxy/Auth):</strong> optional limited scope. Off by default so Configure AAP runs full ADO Bootstrap.</p>
-        <p>When on: Hub / Galaxy / Authentication / Onboard only — skips inventory, project, JT, and WT Contoller apply.</p>
-        <p>Does not git-push the bootstrap repo (clone still runs). Re-enable push on Git Configuration if needed.</p>
-        <p>Mutually exclusive with <strong>Vars / Vault files only</strong>.</p>
-      </>
     ),
     deployToOpenShift: (
       <>
@@ -12507,7 +13375,7 @@ replace: console=tty0`}</pre>
       <GridItem span={6}>
         <FormGroup
           label="Vault Password"
-          helperText="Used for Ansible Vault encrypt and written to .vault_pass (same aap.vault_password in preflight JSON)."
+          helperText="Used for Ansible Vault encrypt through a temporary file that is removed when the run ends (same aap.vault_password in preflight JSON)."
         >
           {renderSecretTextInput(
             'aap.vault_password',
@@ -12577,7 +13445,7 @@ replace: console=tty0`}</pre>
       setGitToolResult(null);
     };
 
-    const onSpecifyUsernameChange = (_, checked) => {
+    const onSpecifyUsernameChange = async (_, checked) => {
       if (checked) {
         setGitSpecifyUsername(true);
         if (!usernamePresent && gitUsernameStash) {
@@ -12587,12 +13455,14 @@ replace: console=tty0`}</pre>
         return;
       }
       if (usernamePresent) {
-        const keep = window.confirm(
-          'Stop using the stored Git username for authentication?\n\n'
-          + 'OK: stash the value and use provider defaults (oauth2 / x-token-auth) until you check the box again.\n'
-          + 'Cancel: keep Specify Git username enabled.'
-        );
-        if (!keep) return;
+        const stopUsingUsername = await askConfirm({
+          title: 'Stop using the stored Git username?',
+          message: 'Stop using the stored Git username for authentication?\n\n'
+            + 'Continue: stash the value and use provider defaults (oauth2 / x-token-auth) until you check the box again.\n'
+            + 'Cancel: keep Specify Git username enabled.',
+          confirmLabel: 'Stop using it'
+        });
+        if (!stopUsingUsername) return;
         setGitUsernameStash(usernameValue);
         set('git.username', '');
         setGitConnectionStatus(GIT_CONNECTION_STATUS.not_tested);
@@ -12904,7 +13774,7 @@ replace: console=tty0`}</pre>
                     </p>
                     {standaloneRun && (
                       <p className="ado-git-advanced-note ado-git-advanced-note-warn">
-                        Disabled for Run AAP tabs only (Hub/Galaxy/auth). Uncheck that mode or re-enable auto-push here when you need a git push.
+                        Disabled because this saved configuration still has the older "Run AAP tabs only" setting. Clear it in Configure AAP to push generated automation to Git.
                       </p>
                     )}
                   </section>
@@ -12991,13 +13861,16 @@ replace: console=tty0`}</pre>
                       )}
                       isChecked={data.git?.overrides?.all === true}
                       isDisabled={overridesLockedByVarsOnly}
-                      onChange={(_, v) => {
+                      onChange={async (_, v) => {
                         if (v === true) {
-                          const ok = window.confirm(
-                            'Replace all generated content is destructive.\n\n'
-                            + 'The next bootstrap will re-clone the repo and wipe group_vars, playbooks, and configs '
-                            + 'on the pod clone before regenerating them.\n\nContinue?'
-                          );
+                          const ok = await askConfirm({
+                            title: 'Replace all generated content?',
+                            message: 'Replace all generated content is destructive.\n\n'
+                              + 'The next bootstrap will re-clone the repo and wipe group_vars, playbooks, and configs '
+                              + 'on the pod clone before regenerating them.\n\nContinue?',
+                            confirmLabel: 'Replace all',
+                            danger: true
+                          });
                           if (!ok) return;
                         }
                         setData(prev => {
@@ -13080,7 +13953,7 @@ replace: console=tty0`}</pre>
                 onClick={() => setWorkflowPreviewOpen(true)}
               >
                 <strong>Preview Output</strong>
-                <span>See the expected Contoller / bootstrap workflow before pushing.</span>
+                <span>See the expected Contoller / bootstrap workflow before pushing. (Fill out form to see full workflow)</span>
               </button>
               <button
                 type="button"
@@ -13952,12 +14825,13 @@ replace: console=tty0`}</pre>
         );
         const enabled = next.includes('update_default_ingress');
         copy.component_config.cert_manager.update_default_ingress = enabled;
-        if (enabled) {
+        if (enabled && !quickActionRef.current) {
+          // Step 4 itself selects the platform with its option. A Quick Action never does.
           const comps = Array.isArray(copy.components) ? copy.components.filter(c => c !== 'all') : [];
           if (!comps.includes('openshift')) comps.push('openshift');
           copy.components = comps;
           copy.component = comps[0] || 'openshift';
-        } else {
+        } else if (!enabled) {
           delete copy.component_config.cert_manager.ingress_tls_crt;
           delete copy.component_config.cert_manager.ingress_tls_key;
           delete copy.component_config.cert_manager.ingress_ca_crt;
@@ -14462,33 +15336,453 @@ replace: console=tty0`}</pre>
     );
   };
 
-  const renderProvisionConfig = () => {
+  // Read-only readiness check on its own (the same data discovery reads). Tied to the connection
+  // it ran against, so a different host, token or TLS setting shows "Not checked".
+  const runOcpVirtualizationCheck = async (connection) => {
+    const fingerprint = connectionFingerprint(connection, virtSessionSalt);
+    setOcpVirtCheck({ busy: true, fingerprint });
+    try {
+      const response = await fetch('/api/openshift/virtualization-check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_host: connection.apiHost,
+          token: connection.token,
+          skip_tls_verify: connection.skipTlsVerify
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok && !body.status) {
+        setOcpVirtCheck({
+          busy: false,
+          fingerprint,
+          status: OCP_VIRT_CHECK_STATUS.UNABLE_TO_VERIFY,
+          message: body.error || `The check failed (HTTP ${response.status}).`
+        });
+        return;
+      }
+      setOcpVirtCheck({ busy: false, fingerprint, ...body });
+    } catch (err) {
+      setOcpVirtCheck({
+        busy: false,
+        fingerprint,
+        status: OCP_VIRT_CHECK_STATUS.UNABLE_TO_VERIFY,
+        message: `The check could not run: ${err.message || err}`
+      });
+    }
+  };
+
+  // Read-only discovery (GET only on the server). Choices only: it never changes a saved value.
+  // It writes to discovery state and nothing else.
+  const runVirtDiscovery = async (connection, { namespace, sourceNamespace, vmName }) => {
+    const fingerprint = connectionFingerprint(connection, virtSessionSalt);
+    setVirtDiscovery({ busy: true, fingerprint });
+    try {
+      const response = await fetch('/api/openshift/virt-discovery', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_host: connection.apiHost,
+          token: connection.token,
+          skip_tls_verify: connection.skipTlsVerify,
+          source_namespace: sourceNamespace,
+          namespaces: namespace ? [namespace] : [],
+          vm_name: vmName
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setVirtDiscovery({
+          busy: false,
+          fingerprint,
+          error: body.error || `Discovery failed (HTTP ${response.status}).`
+        });
+        return;
+      }
+      setVirtDiscovery({ busy: false, ...body, fingerprint });
+    } catch (err) {
+      setVirtDiscovery({
+        busy: false,
+        fingerprint,
+        error: `Discovery could not run: ${err.message || err}`
+      });
+    }
+  };
+
+  // Explicit permission check (SelfSubjectAccessReview). Runs only from its own button.
+  // Selected namespace by default; extra namespaces only when the user typed them.
+  const runVirtPermissionCheck = async (connection, { namespaces, sourceNamespace, networkMode }) => {
+    const fingerprint = connectionFingerprint(connection, virtSessionSalt);
+    setVirtPermissions({ busy: true, fingerprint });
+    try {
+      const response = await fetch('/api/openshift/virt-permissions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_host: connection.apiHost,
+          token: connection.token,
+          skip_tls_verify: connection.skipTlsVerify,
+          namespaces,
+          source_namespace: sourceNamespace,
+          network_mode: networkMode
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setVirtPermissions({
+          busy: false,
+          fingerprint,
+          error: body.error || `The permission check failed (HTTP ${response.status}).`
+        });
+        return;
+      }
+      setVirtPermissions({ busy: false, ...body, fingerprint });
+    } catch (err) {
+      setVirtPermissions({
+        busy: false,
+        fingerprint,
+        error: `The permission check could not run: ${err.message || err}`
+      });
+    }
+  };
+
+  // Text field with detected values offered as suggestions (typing a new value stays possible,
+  // for example a namespace that the job will create).
+  const renderSuggestField = (label, path, help, listId, options, note, provenance) => {
+    const value = path.split('.').reduce((o, k) => (o || {})[k], data) || '';
+    return (
+      <GridItem span={6}>
+        <FormGroup label={labelWithHelp(label, help, '', path)}>
+          <TextInput
+            id={path}
+            type="text"
+            value={value}
+            onChange={(_, v) => set(path, v)}
+            list={options.length ? listId : undefined}
+            data-field-path={path}
+          />
+          {options.length > 0 && (
+            <datalist id={listId}>
+              {options.map((option) => <option key={option} value={option} />)}
+            </datalist>
+          )}
+          {provenance && (
+            <div style={{ marginTop: 4 }}><ProvenanceLabel kind={provenance} /></div>
+          )}
+          {note && (
+            <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>{note}</div>
+          )}
+        </FormGroup>
+      </GridItem>
+    );
+  };
+
+  // Self Service template: the same playbook and role, a short survey, and a policy the job
+  // enforces. Approved defaults come from the VM form (kept in sync by `set`).
+  const renderSelfServiceSection = ({ openshiftVirtConfig, guestImages, instanceTypes, namespaceOptions, discovery }) => {
+    const stored = openshiftVirtConfig.self_service;
+    const enabled = stored?.enabled === true;
+    const check = validateSelfService(stored, openshiftVirtConfig);
+    const policy = check.policy;
+    const path = 'component_config.openshift_virt.self_service';
+    const update = (changes) => set(path, { ...policy, ...changes });
+    const toggle = (on) => {
+      if (!on) { update({ enabled: false }); return; }
+      const configured = policy.images.length > 0 || policy.namespaces.length > 0;
+      set(path, configured
+        ? { ...policy, enabled: true }
+        : startingSelfService(openshiftVirtConfig, {
+          images: guestImages,
+          instanceTypes,
+          instanceTypesDetected: Boolean(discovery?.detected?.instanceTypes)
+        }));
+    };
+    const imageChosen = (id) => policy.images.some((image) => image.id === id);
+    const toggleImage = (image) => {
+      update({
+        images: imageChosen(image.id)
+          ? policy.images.filter((item) => item.id !== image.id)
+          : [...policy.images, { id: image.id, label: image.label || image.id, preference: image.preference || '' }]
+      });
+    };
+    const profileOptions = instanceTypes.filter((type) => type.id !== 'custom');
+    const setSize = (label, instanceType) => update({
+      sizes: policy.sizes.map((size) => (size.label === label ? { ...size, instance_type: instanceType } : size))
+    });
+    const addProject = (value) => {
+      const name = String(value || '').trim();
+      if (!name || policy.namespaces.includes(name)) return;
+      update({ namespaces: [...policy.namespaces, name] });
+      setSelfServiceProjectDraft('');
+    };
+    const org = data.aap?.organization || 'ADO';
+
+    return (
+      <div style={{ marginTop: 16, paddingTop: 12, borderTop: `1px solid ${borderColor}` }}>
+        <div style={{ fontWeight: 600, marginBottom: 8 }}>
+          {labelWithHelp('Self Service template', openshiftVirtHelp.selfService)}
+        </div>
+        <Checkbox
+          id="openshift-virt-self-service-enabled"
+          label={`Also offer ${selfServiceJobTemplateName(org)} for application teams`}
+          description="Same playbook and role as the Advanced template. Bootstrap creates it only when this is enabled and complete."
+          isChecked={enabled}
+          onChange={(_, v) => toggle(v)}
+        />
+        {enabled && (
+          <div style={{ marginTop: 12 }}>
+            <p style={{ margin: '0 0 10px', fontSize: 13, color: mutedTextColor }}>
+              People launching it choose a project, VM name, image, size and whether to start the VM.
+              Storage class, network, root disk, login user and SSH key come from the VM form above,
+              {' '}and the job refuses anything else. {selfServiceSummary(stored, openshiftVirtConfig)}
+            </p>
+
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>Approved images</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 16, marginBottom: 12 }}>
+              {guestImages.map((image) => (
+                <Checkbox
+                  key={image.id}
+                  id={`openshift-virt-ss-image-${image.id}`}
+                  label={`${image.label}${imageReadinessSuffix(image)}`}
+                  isChecked={imageChosen(image.id)}
+                  onChange={() => toggleImage(image)}
+                />
+              ))}
+              {policy.images.filter((image) => !guestImages.some((item) => item.id === image.id)).map((image) => (
+                <Checkbox
+                  key={image.id}
+                  id={`openshift-virt-ss-image-${image.id}`}
+                  label={`${image.label} (not found on the cluster)`}
+                  isChecked
+                  onChange={() => toggleImage(image)}
+                />
+              ))}
+            </div>
+
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>Sizes</div>
+            <Grid hasGutter style={{ marginBottom: 12 }}>
+              {SELF_SERVICE_SIZE_LABELS.map((label) => {
+                const size = policy.sizes.find((item) => item.label === label) || { label, instance_type: '' };
+                return (
+                  <GridItem span={4} key={label}>
+                    <FormGroup label={label}>
+                      <select
+                        id={`openshift-virt-ss-size-${label.toLowerCase()}`}
+                        value={size.instance_type}
+                        onChange={(e) => setSize(label, e.target.value)}
+                        style={{ width: '100%', padding: '8px' }}
+                      >
+                        <option value="">Choose a profile</option>
+                        {size.instance_type && !profileOptions.some((type) => type.id === size.instance_type) && (
+                          <option value={size.instance_type}>{size.instance_type} (current)</option>
+                        )}
+                        {profileOptions.map((type) => (
+                          <option key={type.id} value={type.id}>
+                            {seriesLabel(type.series)} - {instanceTypeSizeLabel(type)}
+                          </option>
+                        ))}
+                      </select>
+                    </FormGroup>
+                  </GridItem>
+                );
+              })}
+            </Grid>
+
+            <div style={{ fontWeight: 600, marginBottom: 6 }}>Projects people may create VMs in</div>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginBottom: 8 }}>
+              {policy.namespaces.map((name) => (
+                <span
+                  key={name}
+                  style={{ padding: '2px 8px', border: `1px solid ${borderColor}`, borderRadius: 12, fontSize: 13 }}
+                >
+                  {name}{' '}
+                  <Button
+                    variant="plain"
+                    aria-label={`Remove project ${name}`}
+                    onClick={() => update({ namespaces: policy.namespaces.filter((item) => item !== name) })}
+                  >
+                    x
+                  </Button>
+                </span>
+              ))}
+              {policy.namespaces.length === 0 && (
+                <span style={{ fontSize: 13, color: mutedTextColor }}>No projects yet.</span>
+              )}
+            </div>
+            <div style={{ display: 'flex', gap: 8, alignItems: 'center', maxWidth: 480 }}>
+              <TextInput
+                id="openshift-virt-ss-project"
+                type="text"
+                value={selfServiceProjectDraft}
+                placeholder="Project (namespace) name"
+                onChange={(_, v) => setSelfServiceProjectDraft(v)}
+                onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); addProject(selfServiceProjectDraft); } }}
+                list={namespaceOptions.length ? 'openshift-virt-ss-projects' : undefined}
+              />
+              {namespaceOptions.length > 0 && (
+                <datalist id="openshift-virt-ss-projects">
+                  {namespaceOptions.map((name) => <option key={name} value={name} />)}
+                </datalist>
+              )}
+              <Button variant="secondary" onClick={() => addProject(selfServiceProjectDraft)}>Add project</Button>
+            </div>
+
+            {check.errors.length > 0 && (
+              <div
+                role="alert"
+                style={{ marginTop: 12, padding: 10, border: '1px solid #c9190b', borderRadius: 4, fontSize: 13 }}
+              >
+                <strong>Not generated yet.</strong> Fix these, then run Bootstrap:
+                <ul style={{ margin: '6px 0 0 18px' }}>
+                  {check.errors.map((message) => <li key={message}>{message}</li>)}
+                </ul>
+              </div>
+            )}
+            {check.warnings.length > 0 && (
+              <ul style={{ margin: '10px 0 0 18px', fontSize: 13, color: mutedTextColor }}>
+                {check.warnings.map((message) => <li key={message}>{message}</li>)}
+              </ul>
+            )}
+          </div>
+        )}
+      </div>
+    );
+  };
+
+  // Step 4 configures the VM; it does not create one. Direct launch lives in
+  // ProvisionVirtLaunchPanel.jsx and /api/controller/jobs/provision-virt/*. Both are
+  // kept for later and are intentionally not rendered here. Execution mode (Local vs
+  // AAP) is Step 1's; this form only reads it through virtStep4Mode().
+  const renderOpenshiftVirtConfig = () => {
     const openshiftVirtConfig = {
       ...defaults.component_config.openshift_virt,
       ...(data.component_config?.openshift_virt || {})
     };
-    const virtSelected = (data.component_apps?.provision || []).includes('openshift_virt');
+    const connection = resolveOpenshiftVirtConnection(data);
+    const step4Mode = virtStep4Mode(data);
+    const sharedConnection = connection.source === VIRT_CONNECTION_SOURCE.SHARED;
     const networkMode = String(openshiftVirtConfig.network_mode || 'bridge').toLowerCase();
     const useStaticIp = openshiftVirtConfig.use_static_ip !== false;
 
+    // A result is shown only for the exact connection it ran against (API host, token, TLS). When any of
+    // them changes the earlier result is hidden, never shown as current. Namespace and boot-image
+    // namespace are checked separately below, because they scope only part of a result.
+    const fingerprint = connectionFingerprint(connection, virtSessionSalt);
+    const vmNamespace = String(openshiftVirtConfig.namespace || '').trim();
+    const sourceNamespace = String(openshiftVirtConfig.source_namespace || '').trim();
+    const discoveryRun = virtDiscovery && virtDiscovery.fingerprint === fingerprint ? virtDiscovery : null;
+    const discoveryStale = Boolean(virtDiscovery && !discoveryRun);
+    const discovery = discoveryRun && discoveryUsable(discoveryRun) ? discoveryRun : null;
+    const scope = discovery
+      ? scopeStatus(discovery, { namespace: vmNamespace, sourceNamespace })
+      : { namespaceCovered: true, sourceCovered: true };
+    const discoveryRan = Boolean(discovery);
+    const resourceStates = discovery?.resources || {};
+    // Boot images came from another namespace than the one set now: do not offer them as this one's.
+    const detected = discovery ? { ...(discovery.detected || {}), guestOsImages: Boolean(discovery.detected?.guestOsImages) && scope.sourceCovered } : {};
+    const namespaceOptions = detected.namespaces ? discovery.namespaces : [];
+    const storageClassOptions = detected.storageClasses ? discovery.storageClasses.map((sc) => sc.name) : [];
+    const attachmentOptions = detected.networkAttachments ? discovery.networkAttachments.map((n) => n.id) : [];
+
+    // Readiness: the newer of the stand-alone check and the one discovery ran, each only if current.
+    const checkCurrent = resultIsCurrent(ocpVirtCheck, fingerprint) ? ocpVirtCheck : null;
+    const discoveryReadiness = discovery?.readiness
+      ? { ...discovery.readiness, checkedAt: discovery.discoveredAt }
+      : null;
+    const readinessResult = [checkCurrent, discoveryReadiness].filter(Boolean)
+      .sort((a, b) => String(b.checkedAt || '').localeCompare(String(a.checkedAt || '')))[0] || null;
+
+    // Permission result is hidden when the connection, namespaces or network mode no longer match it.
+    const extraNamespaceList = cleanNamespaceList(virtExtraNamespaces);
+    const permissionNamespaces = cleanNamespaceList([vmNamespace, ...extraNamespaceList].filter(Boolean), 5);
+    const permissionRun = virtPermissions && virtPermissions.fingerprint === fingerprint ? virtPermissions : null;
+    const permissionCurrent = permissionRun && !permissionRun.busy && !permissionRun.error
+      && permissionResultMatches(permissionRun, { namespaces: permissionNamespaces, sourceNamespace, networkMode })
+      ? permissionRun
+      : null;
+    const permissionStale = Boolean(virtPermissions && !virtPermissions.busy && !virtPermissions.error && !permissionCurrent);
+
+    const namespaceNote = valueMissingFromDetected(vmNamespace, namespaceOptions, detected.namespaces)
+      ? `"${vmNamespace}" was not found on the cluster. The namespace role creates it when the job runs.`
+      : (namespaceOptions.length ? `${namespaceOptions.length} detected. Pick one or type a new name.` : '');
+    const storageClassValue = String(openshiftVirtConfig.storage_class || '').trim();
+    const storageClassNote = valueMissingFromDetected(storageClassValue, storageClassOptions, detected.storageClasses)
+      ? `"${storageClassValue}" is not a storage class on this cluster.`
+      : (storageClassOptions.length
+        ? `Default on this cluster: ${discovery.storageClasses.find((sc) => sc.default)?.name || 'none set'}.`
+        : '');
+    const attachmentValue = String(openshiftVirtConfig.multus_network_name || '').trim();
+    const noAttachments = Boolean(detected.networkAttachments) && attachmentOptions.length === 0;
+    const attachmentNote = noAttachments
+      ? 'No network attachments were found on this cluster. Create one for bridge networking, or use Masquerade.'
+      : (valueMissingFromDetected(attachmentValue, attachmentOptions, detected.networkAttachments)
+        ? `"${attachmentValue}" was not found. Detected: ${attachmentOptions.join(', ')}.`
+        : '');
+
+    // Guest OS: family and version both come from the boot image (DataSource) name, so no
+    // extra saved key is needed. Windows is left out (the role only does Linux cloud-init).
+    const guestImages = detected.guestOsImages ? discovery.guestOsImages : STATIC_GUEST_OS_IMAGES;
+    const currentSourceName = String(openshiftVirtConfig.source_name || '').trim();
+    const currentFamily = guestOsFamily(currentSourceName);
+    const familyChoices = guestOsFamilies(guestImages).includes(currentFamily)
+      ? guestOsFamilies(guestImages)
+      : [...guestOsFamilies(guestImages), currentFamily];
+    const familyImages = guestImages.filter((image) => image.family === currentFamily);
+    const chooseGuestImage = (image) => {
+      set('component_config.openshift_virt.source_name', image.id);
+      if (image.preference) set('component_config.openshift_virt.preference', image.preference);
+    };
+
+    // Sizing: a profile (series + size from the cluster's instance types) or custom CPU/memory.
+    // Saved value is the existing `instance_type` (`custom` or a type name), so nothing new is stored.
+    const instanceTypes = detected.instanceTypes ? discovery.instanceTypes : STATIC_INSTANCE_TYPES;
+    const currentInstanceType = String(openshiftVirtConfig.instance_type || 'custom').trim() || 'custom';
+    const profileMode = currentInstanceType !== 'custom';
+    const currentProfile = instanceTypes.find((type) => type.id === currentInstanceType);
+    const currentSeries = currentProfile?.series || currentInstanceType.split('.')[0];
+    const seriesChoices = instanceTypeSeriesList(instanceTypes).includes(currentSeries) || !profileMode
+      ? instanceTypeSeriesList(instanceTypes)
+      : [...instanceTypeSeriesList(instanceTypes), currentSeries];
+    const seriesSizes = instanceTypes.filter((type) => type.series === currentSeries);
+    const chooseProfileMode = () => {
+      if (profileMode) return;
+      const preferred = instanceTypes.find((type) => type.id === 'u1.large') || instanceTypes[0];
+      if (preferred) set('component_config.openshift_virt.instance_type', preferred.id);
+    };
+    const chooseSeries = (series) => {
+      const sizes = instanceTypes.filter((type) => type.series === series);
+      const same = sizes.find((type) => type.size === currentProfile?.size);
+      const next = same || sizes.find((type) => type.size === 'medium') || sizes[0];
+      if (next) set('component_config.openshift_virt.instance_type', next.id);
+    };
+
+    // Where each value stands against discovery. Labels only: nothing here writes a field.
+    const namespaceProvenance = fieldProvenance({
+      value: vmNamespace, options: namespaceOptions, resourceState: resourceStates.namespaces?.state, discoveryRan
+    });
+    const storageClassProvenance = fieldProvenance({
+      value: storageClassValue, options: storageClassOptions, resourceState: resourceStates.storageClasses?.state, discoveryRan
+    });
+    const attachmentProvenance = fieldProvenance({
+      value: attachmentValue, options: attachmentOptions, resourceState: resourceStates.networkAttachments?.state, discoveryRan
+    });
+    const bootImageProvenance = fieldProvenance({
+      value: currentSourceName,
+      options: detected.guestOsImages ? discovery.guestOsImages.map((image) => image.id) : [],
+      resourceState: scope.sourceCovered ? resourceStates.dataSources?.state : 'unavailable',
+      discoveryRan
+    });
+    const instanceTypeProvenance = profileMode ? fieldProvenance({
+      value: currentInstanceType,
+      options: detected.instanceTypes ? discovery.instanceTypes.map((type) => type.id) : [],
+      resourceState: resourceStates.instanceTypes?.state,
+      discoveryRan
+    }) : null;
+
     return (
-      <>
-        {renderGroupComponentOptions(
-          'provision',
-          'Provisioning Options',
-          'Select which provisioning targets to include.'
-        )}
-
-        <div style={{ color: mutedTextColor, fontSize: '13px', marginTop: '8px', marginBottom: '8px' }}>
-          Select <code>openshift_virt</code> to configure and launch the AAP job template{' '}
-          <code>{(data.aap?.organization || 'ADO')} | Provision OpenShift Virt VM</code>.
-          This creates a standalone VM. It does not install Satellite.
-        </div>
-
-        {virtSelected && (
         <div
           style={{
-            marginTop: '18px',
+            marginTop: '8px',
             padding: '14px',
             border: `1px solid ${borderColor}`,
             borderRadius: '6px',
@@ -14499,56 +15793,205 @@ replace: console=tty0`}</pre>
             OpenShift Virtualization VM
           </div>
           <div style={{ color: mutedTextColor, marginBottom: '14px' }}>
-            Configure the VM here, validate the effective values, then launch the Contoller job template
-            Preflight created. Collection variable names are available under Advanced on the launch panel.
+            Defaults for a standalone VM (this does not install Satellite). Preflight configures these
+            values; it does not create the VM from this screen.
+            {step4Mode.showAdvancedTemplateName && (
+              <>
+                {' '}Bootstrap sets up the AAP job template{' '}
+                <code>{(data.aap?.organization || 'ADO')} | Provision OpenShift Virt VM</code>.
+              </>
+            )}
           </div>
 
           <div style={{ fontWeight: 600, marginBottom: 8 }}>Cluster access</div>
+          {sharedConnection ? (
+            <p style={{ margin: '0 0 12px', fontSize: 13 }}>
+              Using the OpenShift connection from Platform Configuration:{' '}
+              <code>{connection.apiHost}</code>
+              {connection.skipTlsVerify ? ' (TLS verification skipped)' : ' (TLS verified)'}.
+              {' '}
+              Change it under OpenShift in Step 3. No separate API host or token is needed here.
+            </p>
+          ) : (
+            <p style={{ margin: '0 0 12px', fontSize: 13, color: mutedTextColor }}>
+              {connection.reason === 'shared_incomplete'
+                ? 'The OpenShift connection in Step 3 has no API host and token yet, so enter them for this VM, or finish Step 3.'
+                : 'OpenShift is not selected as a platform, so enter the OpenShift API connection for this VM.'}
+            </p>
+          )}
           <Grid hasGutter>
-            {renderTextField('OpenShift API Host', 'component_config.openshift_virt.api_host', 'text', openshiftVirtHelp.apiHost)}
-            <GridItem span={6}>
-              <FormGroup label={labelWithHelp('TLS Certificate Verification', openshiftVirtHelp.skipTls)}>
-                <Checkbox
-                  id="openshift-virt-skip-tls-verify"
-                  label="Skip TLS certificate verification for self-signed certificates"
-                  isChecked={openshiftVirtConfig.skip_tls_verify !== false}
-                  onChange={(_, v) => set('component_config.openshift_virt.skip_tls_verify', v)}
-                />
-              </FormGroup>
-            </GridItem>
-            {renderTextAreaField('OpenShift API Token', 'component_config.openshift_virt.api_token', openshiftVirtHelp.apiToken, 3)}
+            {!sharedConnection && (
+              <>
+                {renderTextField('OpenShift API Host', 'component_config.openshift_virt.api_host', 'text', openshiftVirtHelp.apiHost)}
+                <GridItem span={6}>
+                  <FormGroup label={labelWithHelp('TLS Certificate Verification', openshiftVirtHelp.skipTls)}>
+                    <Checkbox
+                      id="openshift-virt-skip-tls-verify"
+                      label="Skip TLS certificate verification for self-signed certificates"
+                      isChecked={openshiftVirtConfig.skip_tls_verify !== false}
+                      onChange={(_, v) => set('component_config.openshift_virt.skip_tls_verify', v)}
+                    />
+                  </FormGroup>
+                </GridItem>
+                {renderTextAreaField('OpenShift API Token', 'component_config.openshift_virt.api_token', openshiftVirtHelp.apiToken, 3)}
+              </>
+            )}
             {renderTextAreaField('SSH Public Key', 'component_config.openshift_virt.ssh_public_key', openshiftVirtHelp.sshPublicKey, 3)}
           </Grid>
 
-          <div style={{ fontWeight: 600, margin: '16px 0 8px' }}>Virtual machine</div>
+          <div style={{ fontWeight: 600, margin: '16px 0 8px' }}>OpenShift resource discovery</div>
+          <OpenshiftVirtDiscoverySection
+            connectionReady={Boolean(connection.apiHost && connection.token)}
+            connectionSource={connection.source}
+            run={discoveryRun}
+            stale={discoveryStale}
+            discovery={discovery}
+            scope={scope}
+            namespace={vmNamespace}
+            readiness={readinessResult}
+            readinessBusy={Boolean(ocpVirtCheck?.busy && ocpVirtCheck.fingerprint === fingerprint)}
+            onDiscover={() => runVirtDiscovery(connection, {
+              namespace: vmNamespace,
+              sourceNamespace,
+              vmName: String(openshiftVirtConfig.vm_name || '').trim()
+            })}
+            onCheckReadiness={() => runOcpVirtualizationCheck(connection)}
+            permissions={permissionCurrent}
+            permissionsStale={permissionStale}
+            permissionsBusy={Boolean(permissionRun?.busy)}
+            onVerifyPermissions={() => runVirtPermissionCheck(connection, {
+              namespaces: permissionNamespaces,
+              sourceNamespace,
+              networkMode
+            })}
+            extraNamespaces={virtExtraNamespaces}
+            onExtraNamespacesChange={setVirtExtraNamespaces}
+            mutedTextColor={mutedTextColor}
+            borderColor={borderColor}
+            labelWithHelp={labelWithHelp}
+            help={openshiftVirtHelp}
+          />
+
+          <div style={{ fontWeight: 600, margin: '16px 0 8px' }}>VM provisioning defaults</div>
           <Grid hasGutter>
             {renderTextField('VM name', 'component_config.openshift_virt.vm_name', 'text', openshiftVirtHelp.vmName)}
-            {renderTextField('Namespace', 'component_config.openshift_virt.namespace', 'text', openshiftVirtHelp.namespace)}
+            {renderSuggestField('Namespace', 'component_config.openshift_virt.namespace', openshiftVirtHelp.namespace, 'openshift-virt-namespaces', namespaceOptions, namespaceNote, namespaceProvenance)}
             {renderTextField('Guest hostname', 'component_config.openshift_virt.hostname', 'text', 'Defaults to the VM name when blank.')}
-            {renderTextField('DataSource name', 'component_config.openshift_virt.source_name', 'text', openshiftVirtHelp.dataSource)}
-            {renderTextField('DataSource namespace', 'component_config.openshift_virt.source_namespace', 'text', 'Usually openshift-virtualization-os-images.')}
-            {renderTextField('Preference', 'component_config.openshift_virt.preference', 'text', 'Example: rhel.9')}
             <GridItem span={6}>
-              <FormGroup label={labelWithHelp('Instance type', openshiftVirtHelp.cpuMemory)}>
+              <FormGroup label={labelWithHelp('Guest operating system', openshiftVirtHelp.guestOs)}>
                 <select
-                  id="openshift-virt-instance-type"
-                  value={openshiftVirtConfig.instance_type || 'custom'}
-                  onChange={(e) => set('component_config.openshift_virt.instance_type', e.target.value)}
+                  id="openshift-virt-guest-os"
+                  value={currentFamily}
+                  onChange={(e) => {
+                    const first = guestImages.find((image) => image.family === e.target.value && image.ready)
+                      || guestImages.find((image) => image.family === e.target.value);
+                    if (first) chooseGuestImage(first);
+                  }}
                   style={{ width: '100%', padding: '8px' }}
                 >
-                  <option value="custom">custom (use CPU / memory below)</option>
-                  <option value="u1.medium">u1.medium</option>
-                  <option value="u1.large">u1.large</option>
-                  <option value="u1.xlarge">u1.xlarge</option>
+                  {familyChoices.map((family) => (
+                    <option key={family} value={family}>{GUEST_OS_FAMILY_LABELS[family]}</option>
+                  ))}
                 </select>
               </FormGroup>
             </GridItem>
-            {renderTextField('CPU cores', 'component_config.openshift_virt.cpu_cores', 'number', 'Applied when instance type is custom.')}
-            {renderTextField('Memory', 'component_config.openshift_virt.memory', 'text', 'Example: 4Gi')}
+            <GridItem span={6}>
+              <FormGroup label={labelWithHelp('Guest operating system version', openshiftVirtHelp.guestOsVersion)}>
+                <select
+                  id="openshift-virt-guest-os-version"
+                  value={currentSourceName}
+                  onChange={(e) => {
+                    const image = guestImages.find((item) => item.id === e.target.value);
+                    if (image) chooseGuestImage(image);
+                  }}
+                  style={{ width: '100%', padding: '8px' }}
+                >
+                  {!familyImages.some((image) => image.id === currentSourceName) && (
+                    <option value={currentSourceName}>{currentSourceName || 'Select a version'} (current)</option>
+                  )}
+                  {familyImages.map((image) => (
+                    <option key={image.id} value={image.id}>
+                      {image.label}{imageReadinessSuffix(image)}
+                    </option>
+                  ))}
+                </select>
+                {bootImageProvenance && <div style={{ marginTop: 4 }}><ProvenanceLabel kind={bootImageProvenance} /></div>}
+              </FormGroup>
+            </GridItem>
+            <GridItem span={12}>
+              <FormGroup label={labelWithHelp('Compute resources', openshiftVirtHelp.cpuMemory)}>
+                <Radio
+                  id="openshift-virt-sizing-profile"
+                  name="openshift-virt-sizing"
+                  label="Red Hat provided profile"
+                  isChecked={profileMode}
+                  onChange={chooseProfileMode}
+                />
+                <Radio
+                  id="openshift-virt-sizing-custom"
+                  name="openshift-virt-sizing"
+                  label="Custom CPU and memory"
+                  isChecked={!profileMode}
+                  onChange={() => set('component_config.openshift_virt.instance_type', 'custom')}
+                />
+              </FormGroup>
+            </GridItem>
+            {profileMode ? (
+              <>
+                <GridItem span={6}>
+                  <FormGroup label={labelWithHelp('Series', openshiftVirtHelp.series)}>
+                    <select
+                      id="openshift-virt-instance-series"
+                      value={currentSeries}
+                      onChange={(e) => chooseSeries(e.target.value)}
+                      style={{ width: '100%', padding: '8px' }}
+                    >
+                      {seriesChoices.map((series) => (
+                        <option key={series} value={series}>{seriesLabel(series)}</option>
+                      ))}
+                    </select>
+                  </FormGroup>
+                </GridItem>
+                <GridItem span={6}>
+                  <FormGroup label={labelWithHelp('Size', openshiftVirtHelp.size)}>
+                    <select
+                      id="openshift-virt-instance-type"
+                      value={currentInstanceType}
+                      onChange={(e) => set('component_config.openshift_virt.instance_type', e.target.value)}
+                      style={{ width: '100%', padding: '8px' }}
+                    >
+                      {!seriesSizes.some((type) => type.id === currentInstanceType) && (
+                        <option value={currentInstanceType}>{currentInstanceType} (current)</option>
+                      )}
+                      {seriesSizes.map((type) => (
+                        <option key={type.id} value={type.id}>{instanceTypeSizeLabel(type)}</option>
+                      ))}
+                    </select>
+                    {instanceTypeProvenance && <div style={{ marginTop: 4 }}><ProvenanceLabel kind={instanceTypeProvenance} /></div>}
+                  </FormGroup>
+                </GridItem>
+              </>
+            ) : (
+              <>
+                {renderTextField('CPU cores', 'component_config.openshift_virt.cpu_cores', 'number', 'Number of virtual CPUs.')}
+                {renderTextField('Memory', 'component_config.openshift_virt.memory', 'text', 'Example: 4Gi')}
+              </>
+            )}
             {renderTextField('Root disk size', 'component_config.openshift_virt.root_disk_size', 'text', openshiftVirtHelp.disk)}
-            {renderTextField('Storage class', 'component_config.openshift_virt.storage_class', 'text', 'Example: synology-nfs-csi')}
+            {renderSuggestField('Storage class', 'component_config.openshift_virt.storage_class', openshiftVirtHelp.storageClass, 'openshift-virt-storage-classes', storageClassOptions, storageClassNote, storageClassProvenance)}
             {renderTextField('Cloud user', 'component_config.openshift_virt.cloud_user', 'text', 'Default cloud-init user (cloud-user).')}
           </Grid>
+
+          <ExpandableSection toggleText="Boot image details (override)" style={{ marginTop: 12 }}>
+            <div style={{ color: mutedTextColor, fontSize: 13, marginBottom: 8 }}>
+              Set by Guest operating system above. Edit only to use an image or preference that is not listed.
+            </div>
+            <Grid hasGutter>
+              {renderTextField('DataSource name', 'component_config.openshift_virt.source_name', 'text', openshiftVirtHelp.dataSource)}
+              {renderTextField('DataSource namespace', 'component_config.openshift_virt.source_namespace', 'text', 'Usually openshift-virtualization-os-images.')}
+              {renderTextField('Preference', 'component_config.openshift_virt.preference', 'text', 'Example: rhel.9')}
+            </Grid>
+          </ExpandableSection>
 
           <div style={{ fontWeight: 600, margin: '16px 0 8px' }}>Network configuration</div>
           <Grid hasGutter>
@@ -14560,18 +16003,23 @@ replace: console=tty0`}</pre>
                   onChange={(e) => set('component_config.openshift_virt.network_mode', e.target.value)}
                   style={{ width: '100%', padding: '8px' }}
                 >
-                  <option value="bridge">Bridge (Multus)</option>
+                  <option value="bridge">
+                    {noAttachments ? 'Bridge (Multus) - no attachments found' : 'Bridge (Multus)'}
+                  </option>
                   <option value="masquerade">Masquerade (pod network)</option>
                 </select>
               </FormGroup>
             </GridItem>
             {(networkMode === 'bridge' || networkMode === 'multus') && (
               <>
-                {renderTextField(
+                {renderSuggestField(
                   'Network attachment (Multus NAD)',
                   'component_config.openshift_virt.multus_network_name',
-                  'text',
-                  openshiftVirtHelp.multus
+                  openshiftVirtHelp.multus,
+                  'openshift-virt-attachments',
+                  attachmentOptions,
+                  attachmentNote,
+                  attachmentProvenance
                 )}
                 {renderTextField(
                   'Interface name inside guest',
@@ -14609,8 +16057,18 @@ replace: console=tty0`}</pre>
             )}
           </Grid>
 
+          {step4Mode.showSelfServicePolicy
+            ? renderSelfServiceSection({
+              openshiftVirtConfig, guestImages, instanceTypes, namespaceOptions, discovery
+            })
+            : step4Mode.selfServiceNote && (
+              <p style={{ margin: '16px 0 0', fontSize: 13, color: mutedTextColor }}>
+                {step4Mode.selfServiceNote}
+              </p>
+            )}
+
           <ExpandableSection
-            toggleText="Advanced collection variables"
+            toggleText="Advanced settings"
             style={{ marginTop: 12 }}
           >
             <div style={{ color: mutedTextColor, fontSize: 13, marginBottom: 8 }}>
@@ -14623,28 +16081,21 @@ replace: console=tty0`}</pre>
             </code>
           </ExpandableSection>
 
-          <ProvisionVirtLaunchPanel
-            formData={data}
-            expectedJobTemplateId={452}
-            disabled={bootstrapStatus === 'running' || deployStatus === 'running'}
-            onApplyVirtConfig={(cfg) => {
-              setData((prev) => {
-                const copy = JSON.parse(JSON.stringify(prev));
-                copy.component_config = copy.component_config || {};
-                copy.component_config.openshift_virt = {
-                  ...OPENSHIFT_VIRT_FORM_DEFAULTS,
-                  ...(copy.component_config.openshift_virt || {}),
-                  ...cfg
-                };
-                return copy;
-              });
-            }}
-          />
         </div>
-        )}
-      </>
     );
   };
+
+  // Legacy tab id "provision" opens the same single VM form. Provisioning itself
+  // is a platform (Step 1), not a second component to configure.
+  const renderProvisionConfig = () => (
+    (data.component_apps?.provision || []).includes('openshift_virt')
+      ? renderOpenshiftVirtConfig()
+      : (
+        <p style={{ color: mutedTextColor, fontSize: '13px', margin: 0 }}>
+          Select OpenShift Virt VM in Components to configure a virtual machine.
+        </p>
+      )
+  );
 
   const renderAllConfig = () => (
     <div
@@ -14724,6 +16175,7 @@ replace: console=tty0`}</pre>
             >
               <option value="RHEL 8 STIG">RHEL 8 STIG</option>
               <option value="RHEL 9 STIG">RHEL 9 STIG</option>
+              <option value="RHEL 10 STIG">RHEL 10 STIG</option>
             </select>
           </FormGroup>
         </GridItem>
@@ -14770,14 +16222,146 @@ replace: console=tty0`}</pre>
     </>
   );
 
-  const renderStigConfig = () => (
-    <>
-      {renderComponentOptions('stig', 'STIG Options', 'Select STIG baselines to include.')}
-      <Grid hasGutter>
-        {renderTextField('Profile', 'component_config.stig.profile', 'text', stigHelp.profile)}
-      </Grid>
-    </>
-  );
+  const renderStigConfig = () => {
+    const stig = { ...DEFAULT_STIG_CONFIG, ...(data.component_config?.stig || {}) };
+    const mode = stigMode(stig);
+    const modeInfo = STIG_MODES.find(m => m.value === mode);
+    const controlsPath = 'component_config.stig.controls';
+    const approvalPath = 'component_config.stig.remediation_approved';
+    const recoveryPath = 'component_config.stig.recovery_confirmed';
+    const controlsError = fieldErrorForPath(activePanelMissingFields, controlsPath);
+    const approvalError = fieldErrorForPath(activePanelMissingFields, approvalPath);
+    const recoveryError = fieldErrorForPath(activePanelMissingFields, recoveryPath);
+    const controlsRequired = mode === 'remediate' || mode === 'verify';
+    const setMode = (value) => {
+      set('component_config.stig.mode', value);
+      // An approval belongs to Remediate only. Never carry it to another mode.
+      if (value !== 'remediate') {
+        set(approvalPath, false);
+        set(recoveryPath, false);
+      }
+    };
+    return (
+      <>
+        {renderComponentOptions('stig', 'STIG Options', 'Select STIG baselines to include.')}
+        <Grid hasGutter>
+          <GridItem span={6}>
+            <FormGroup label={labelWithHelp('Profile', stigHelp.profile)}>
+              <select
+                id="component_config.stig.profile"
+                value={stig.profile}
+                onChange={e => set('component_config.stig.profile', e.target.value)}
+                style={{ width: '100%', padding: '8px' }}
+              >
+                {STIG_PROFILES.map(p => <option key={p} value={p}>{p}</option>)}
+              </select>
+            </FormGroup>
+          </GridItem>
+          <GridItem span={6}>
+            <FormGroup label={labelWithHelp('Mode', stigHelp.mode)}>
+              <select
+                id="component_config.stig.mode"
+                value={mode}
+                onChange={e => setMode(e.target.value)}
+                style={{ width: '100%', padding: '8px' }}
+              >
+                {STIG_MODES.map(m => (
+                  <option key={m.value} value={m.value}>
+                    {m.label}{m.value === 'audit' ? ' (default, no changes)' : ''}
+                  </option>
+                ))}
+              </select>
+              <div style={{ color: mutedTextColor, fontSize: '0.875rem', marginTop: '4px' }}>
+                {modeInfo?.help}
+              </div>
+            </FormGroup>
+          </GridItem>
+
+          <GridItem span={12}>
+            <FormGroup
+              label={labelWithHelp(
+                controlsRequired ? 'Controls' : 'Limit to controls (optional)',
+                stigHelp.controls
+              )}
+              isRequired={controlsRequired}
+              validated={controlsError ? 'error' : 'default'}
+            >
+              <TextArea
+                id={controlsPath}
+                value={controlListText(stig.controls)}
+                onChange={(_, v) => set(controlsPath, v)}
+                rows={4}
+                spellCheck={false}
+                resizeOrientation="vertical"
+                validated={controlsError ? 'error' : 'default'}
+                aria-invalid={Boolean(controlsError)}
+                data-field-path={controlsPath}
+                placeholder={'RHEL-09-211010\nV-257777'}
+              />
+              {controlsError && (
+                <div className="ado-field-error" role="alert">{controlsError}</div>
+              )}
+            </FormGroup>
+          </GridItem>
+
+          {mode === 'remediate' && (
+            <GridItem span={12}>
+              <div
+                className="ado-attention-summary"
+                role="alert"
+                data-testid="stig-remediation-warning"
+              >
+                <div className="ado-attention-summary-title">
+                  Remediation changes the managed hosts
+                </div>
+                <p style={{ margin: '4px 0 8px' }}>
+                  Only the controls listed above are applied, then the hosts are scanned
+                  again. A failed fix fails the job. Some fixes cannot be undone by
+                  re-running the job, so recovery means restoring a snapshot or backup.
+                </p>
+                <Checkbox
+                  id={approvalPath}
+                  label="I approve remediation of the controls listed above"
+                  isChecked={stig.remediation_approved === true}
+                  onChange={(_, v) => set(approvalPath, v)}
+                  data-field-path={approvalPath}
+                />
+                {approvalError && (
+                  <div className="ado-field-error" role="alert">{approvalError}</div>
+                )}
+                <Checkbox
+                  id={recoveryPath}
+                  label="A snapshot or backup exists for every target host"
+                  isChecked={stig.recovery_confirmed === true}
+                  onChange={(_, v) => set(recoveryPath, v)}
+                  data-field-path={recoveryPath}
+                />
+                {recoveryError && (
+                  <div className="ado-field-error" role="alert">{recoveryError}</div>
+                )}
+              </div>
+            </GridItem>
+          )}
+
+          <GridItem span={12}>
+            <ExpandableSection toggleText="Advanced: protected controls">
+              <FormGroup label={labelWithHelp('Allow protected controls', stigHelp.allowProtected)}>
+                <TextArea
+                  id="component_config.stig.allow_protected"
+                  value={controlListText(stig.allow_protected)}
+                  onChange={(_, v) => set('component_config.stig.allow_protected', v)}
+                  rows={3}
+                  spellCheck={false}
+                  resizeOrientation="vertical"
+                  placeholder="Leave empty to keep every protected control excluded."
+                />
+              </FormGroup>
+            </ExpandableSection>
+          </GridItem>
+        </Grid>
+      </>
+    );
+  };
 
   const renderOpenShiftIntegration = ({ showIntro = true } = {}) => {
     const ocpMissing = openshiftConnectionMissing(data);
@@ -15239,7 +16823,7 @@ replace: console=tty0`}</pre>
                   </div>
                   {!String(user.password || '').trim() && (
                     <div style={{ color: '#c9190b', fontSize: '12px', marginTop: '4px' }}>
-                      Required — empty password is not accepted (no silent redhat123 default).
+                      Required password.
                     </div>
                   )}
                 </FormGroup>
@@ -15815,6 +17399,573 @@ replace: console=tty0`}</pre>
       </GridItem>
     );
 
+    // Installation method + Disconnected. Sits above the shared form; the fields below it
+    // (cluster, network, nodes, registry, SSH key, pull secret) are used by every method.
+    // Values the chosen profile hands this cluster that nobody chose (site1 example values).
+    const renderProfileExamples = (cfg, auto, disconnected) => {
+      const inheritance = profileInheritance({
+        profile: auto.profile,
+        clusterSet: auto.cluster_set,
+        labelText: auto.labels,
+        covered: coverageFromForm(cfg, auto, { disconnected })
+      });
+      if (!inheritance.inherits || (!inheritance.blocking.length && !inheritance.warnings.length)) return null;
+      const reviewed = auto.profile_examples_reviewed === 'true';
+      return (
+        <div data-testid="autoshift-profile-examples" style={{ marginTop: 10, padding: 10, border: `1px solid ${borderColor}`, borderRadius: 4 }}>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>
+            Values the "{auto.profile}" profile would give this cluster
+          </div>
+          <div style={{ fontSize: 13, color: mutedTextColor, marginBottom: 6 }}>
+            AutoShift uses the cluster's own values first, then its ClusterSet's. A value this cluster does not set comes from the shipped profile.
+          </div>
+          <ul style={{ margin: '0 0 6px 18px', fontSize: 13 }}>
+            {inheritance.blocking.map((entry) => <li key={entry.id}>{entry.label}. <strong>Another site's value.</strong></li>)}
+            {inheritance.warnings.map((entry) => <li key={entry.id}>{entry.label}.</li>)}
+          </ul>
+          {inheritance.blocking.length > 0 && (
+            <Checkbox
+              id="autoshift-profile-examples-reviewed"
+              label="I replaced or reviewed the profile's example values"
+              isChecked={reviewed}
+              onChange={(_, value) => setAgentInstaller('autoshift.profile_examples_reviewed', value ? 'true' : '')}
+            />
+          )}
+          {inheritance.blocking.length > 0 && !reviewed && (
+            <div role="alert" style={{ marginTop: 4, fontSize: 12, color: '#c9190b' }}>
+              Review & Validate blocks until you choose the custom profile, supply your own values, or tick this box.
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    // Read-only check of the ACM hub. Never creates, changes or imports anything.
+    const renderHubDiscovery = (auto) => {
+      const connection = resolveHubConnection(data);
+      const current = hubCheck && hubCheck.apiHost === connection.apiHost ? hubCheck : null;
+      const report = current?.report;
+      const tone = {
+        [OVERALL_STATES.READY]: '#3e8635',
+        [OVERALL_STATES.NOT_READY]: '#c9190b',
+        [OVERALL_STATES.INCOMPLETE]: '#b98412',
+        [OVERALL_STATES.PERMISSION_DENIED]: '#6a6e73',
+        [OVERALL_STATES.UNREACHABLE]: '#6a6e73'
+      };
+      const itemLabel = { pass: 'Pass', fail: 'Fail', unknown: 'Unknown', info: 'Info' };
+      return (
+        <div data-testid="hub-discovery" style={{ marginTop: 10 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+            <strong>{labelWithHelp('ACM hub (read-only check)', openshiftHelp.hubDiscovery)}</strong>
+            <Button
+              variant="secondary"
+              data-testid="hub-discovery-button"
+              isDisabled={!connection.usable || current?.busy}
+              onClick={runHubDiscovery}
+            >
+              {current?.busy ? 'Checking…' : 'Check hub'}
+            </Button>
+            <span role="status" style={{ fontWeight: 600, color: report ? tone[report.overall.status] : mutedTextColor }}>
+              {current?.busy ? '' : (report ? report.overall.label : (connection.usable ? 'Not checked' : 'Needs an API host and token'))}
+            </span>
+          </div>
+          {!connection.usable && connection.message && (
+            <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>{connection.message}</div>
+          )}
+          {current?.refused && !current.busy && (
+            <div role="alert" style={{ marginTop: 4, fontSize: 13, color: '#c9190b' }}>{current.refused}</div>
+          )}
+          {report && !current.busy && (
+            <div style={{ marginTop: 6, fontSize: 13 }}>
+              <div style={{ color: mutedTextColor, marginBottom: 4 }}>{report.overall.message}</div>
+              <ul style={{ margin: '0 0 0 18px' }}>
+                {report.items.map((entry) => (
+                  <li key={entry.id}>
+                    <strong>{itemLabel[entry.state]}</strong> · {entry.label}{entry.value ? `: ${entry.value}` : ''}. {entry.detail}
+                  </li>
+                ))}
+              </ul>
+              {['acmChannel', 'gitopsChannel'].map((key) => {
+                const compared = report.comparisons?.[key];
+                if (!compared || compared.result !== 'mismatch') return null;
+                return (
+                  <div key={key} role="alert" style={{ marginTop: 4, color: '#c9190b' }}>
+                    {key === 'acmChannel' ? 'ACM' : 'GitOps'} channel in your labels ({compared.entered}) differs from the hub ({compared.discovered}).
+                  </div>
+                );
+              })}
+              <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
+                Read only. Checked {report.checkedAt}. Nothing was created, changed or imported, and the token was not kept.
+              </div>
+            </div>
+          )}
+        </div>
+      );
+    };
+
+    // ACM enrollment for Option B: a plan, a read-only prerequisite check and a local simulation.
+    // Nothing here enrolls a cluster, and no credential field exists in this section.
+    const renderAcmEnrollment = (cfg, auto, disconnected) => {
+      const inputs = enrollmentInputsFromForm(data);
+      const connection = resolveHubConnection(data);
+      const current = hubCheck && hubCheck.apiHost === connection.apiHost ? hubCheck : null;
+      const discovery = current?.report || null;
+      const prerequisites = evaluateEnrollmentPrerequisites({ inputs, discovery });
+      const plan = buildEnrollmentPlan({ inputs, discovery, prerequisites });
+      const simulation = enrollmentSim && enrollmentSim.planId === plan.planId ? enrollmentSim.result : null;
+      const tone = {
+        [ENROLLMENT_STATES.READY]: '#3e8635',
+        [ENROLLMENT_STATES.BLOCKED]: '#c9190b',
+        [ENROLLMENT_STATES.UNKNOWN]: '#b98412',
+        [ENROLLMENT_STATES.UNSUPPORTED]: '#6a6e73'
+      };
+      const simulate = () => setEnrollmentSim({ planId: plan.planId, result: simulateEnrollment(plan) });
+      const attest = (key, label) => (
+        <Checkbox
+          id={`acm-enrollment-${key}`}
+          label={label}
+          isChecked={auto[key] === 'true'}
+          onChange={(_, value) => setAgentInstaller(`autoshift.${key}`, value ? 'true' : '')}
+        />
+      );
+      return (
+        <div data-testid="acm-enrollment" style={{ marginTop: 12, padding: 10, border: `1px solid ${borderColor}`, borderRadius: 4 }}>
+          <div style={{ fontWeight: 700 }}>ACM enrollment (plan and simulation only)</div>
+          <div role="status" style={{ margin: '4px 0 8px', fontSize: 13, fontWeight: 600 }}>{NOTHING_ENROLLED}</div>
+          <Grid hasGutter>
+            <GridItem span={6}>
+              <FormGroup label={labelWithHelp('Import method', openshiftHelp.enrollmentMethod)}>
+                <select
+                  value={inputs.importMethod}
+                  onChange={(e) => setAgentInstaller('autoshift.enrollment_method', e.target.value)}
+                  style={inputStyle}
+                  data-testid="acm-enrollment-method"
+                >
+                  {IMPORT_METHOD_INFO.map((entry) => <option key={entry.id} value={entry.id}>{entry.title}</option>)}
+                </select>
+                <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
+                  {IMPORT_METHOD_INFO.find((entry) => entry.id === inputs.importMethod)?.summary}
+                </div>
+              </FormGroup>
+            </GridItem>
+            <GridItem span={6}>
+              <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }} data-testid="acm-enrollment-summary">
+                <li>Hub: {inputs.hub.apiHost || 'not set'} ({inputs.hub.inherited ? 'Platform Configuration connection' : 'hub override, Platform Configuration token'})</li>
+                <li>ACM: {plan.hub.acm ? `${plan.hub.acm.version || plan.hub.acm.hubVersion || 'version not reported'}, channel ${plan.hub.acm.channel || 'not reported'}` : 'not read yet'}</li>
+                <li>ClusterSet: {inputs.clusterSet || 'none'} ({inputs.clusterSetManual ? 'typed by you' : 'follows the profile'}), profile {inputs.profile || 'none'}</li>
+                <li>New cluster: {inputs.clusterName || 'no name'}{inputs.target.apiUrl ? `, ${inputs.target.apiUrl}` : ''}</li>
+              </ul>
+            </GridItem>
+          </Grid>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+            <strong>{labelWithHelp('Prerequisites (read only)', openshiftHelp.enrollmentCheck)}</strong>
+            <Button
+              variant="secondary"
+              data-testid="acm-enrollment-check"
+              isDisabled={!connection.usable || current?.busy}
+              onClick={runEnrollmentCheck}
+            >
+              {current?.busy ? 'Checking…' : 'Check enrollment prerequisites'}
+            </Button>
+            <span role="status" style={{ fontWeight: 600, color: tone[prerequisites.state] }}>{prerequisites.label}</span>
+          </div>
+          {!connection.usable && connection.message && (
+            <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>{connection.message}</div>
+          )}
+          {current?.refused && !current.busy && (
+            <div role="alert" style={{ marginTop: 4, fontSize: 13, color: '#c9190b' }}>{current.refused}</div>
+          )}
+          <div style={{ marginTop: 4, fontSize: 13, color: mutedTextColor }}>{prerequisites.message}</div>
+          <ul style={{ margin: '4px 0 0 18px', fontSize: 13 }} data-testid="acm-enrollment-prerequisites">
+            {prerequisites.items.map((entry) => (
+              <li key={entry.id}>
+                <strong style={{ color: tone[entry.state] }}>{ENROLLMENT_LABELS[entry.state]}</strong>
+                {entry.basis === 'attested' ? ' (confirmed by you)' : ''} · {entry.label}. {entry.detail}
+              </li>
+            ))}
+          </ul>
+          <div style={{ marginTop: 8 }}>
+            <div style={{ fontSize: 13, fontWeight: 600 }}>{labelWithHelp('What Preflight cannot check', openshiftHelp.enrollmentAttest)}</div>
+            {attest('enrollment_attest_hub_path', 'I confirmed the hub and the new cluster can reach each other as the import method needs')}
+            {attest('enrollment_attest_permissions', 'I confirmed the approved hub identity can create the resources in the plan and join the ClusterSet')}
+            {disconnected && attest('enrollment_attest_images', 'I confirmed the klusterlet and add-on images and the import artifacts are in my mirror and reachable from the new cluster')}
+          </div>
+          <ExpandableSection toggleText="Enrollment plan" style={{ marginTop: 8 }}>
+            <div data-testid="acm-enrollment-plan">
+              <div style={{ fontSize: 12, color: mutedTextColor, marginBottom: 4 }}>
+                Plan {plan.planId}. It holds no secret value: the import credential is supplied when enrollment runs, and never stored. Option {plan.option}, {plan.importMethod.title}.
+              </div>
+              <ol style={{ margin: '0 0 6px 18px', fontSize: 13 }}>
+                {plan.stages.map((stage) => (
+                  <li key={stage.id}><strong>{stage.title}</strong>{stage.skip ? ` (skipped: ${stage.skipReason})` : ''}: {stage.target}. {stage.detail}</li>
+                ))}
+              </ol>
+              <div style={{ fontSize: 13 }}>
+                Verified by: {plan.verification.conditions.map((entry) => entry.type).join(', ')}, and the label {plan.verification.clusterSetLabel.key}={plan.verification.clusterSetLabel.expected}.
+              </div>
+              <div style={{ fontSize: 13, marginTop: 4 }}>On failure: stop, report, and keep what exists. No automatic rollback.</div>
+              <div style={{ fontSize: 13, marginTop: 4 }}>AutoShift owns GitOps Applications, policies, placements and cluster configuration after enrollment. ADO does not reapply them.</div>
+              <Button variant="link" onClick={() => downloadFile(`acm-enrollment-plan-${plan.planId}.json`, serializePlan(plan))}>
+                Download plan JSON
+              </Button>
+            </div>
+          </ExpandableSection>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginTop: 8 }}>
+            <strong>{labelWithHelp('Simulation', openshiftHelp.enrollmentSimulation)}</strong>
+            <Button variant="secondary" data-testid="acm-enrollment-simulate" onClick={simulate}>Simulate enrollment</Button>
+          </div>
+          {simulation && (
+            <div data-testid="acm-enrollment-simulation" style={{ marginTop: 6, fontSize: 13 }}>
+              <div style={{ fontWeight: 700 }}>{simulation.label}</div>
+              <div style={{ margin: '2px 0 4px' }}>{simulation.message}</div>
+              <ol style={{ margin: '0 0 0 18px' }}>
+                {simulation.actions.map((action) => (
+                  <li key={action.stage}><strong>SIMULATED</strong> · {action.status.replace(/_/g, ' ')} · {action.title}. {action.reason}</li>
+                ))}
+              </ol>
+            </div>
+          )}
+          <div style={{ marginTop: 6, fontSize: 12, color: mutedTextColor }}>{LIVE_EXECUTION.reason}</div>
+        </div>
+      );
+    };
+
+    const renderInstallMethodSection = (cfg) => {
+      const method = installMethodOf(cfg);
+      const disconnectedInfo = disconnectedState(data);
+      const disconnected = disconnectedInfo.value;
+      const auto = normalizeAutoshift(cfg.autoshift);
+      const check = validateInstallMethod(data);
+      const hub = resolveAutoshiftHub(data);
+      const valuesRepo = resolveValuesRepo(data);
+      const chart = resolveChartSource(cfg, disconnected);
+      const setAuto = (key, value) => setAgentInstaller(`autoshift.${key}`, value);
+      const autoField = (label, key, help, placeholder = '', span = 6) => (
+        <GridItem span={span}>
+          <FormGroup label={labelWithHelp(label, help)}>
+            <TextInput
+              type="text"
+              value={auto[key]}
+              placeholder={placeholder}
+              onChange={(_, v) => setAuto(key, v)}
+            />
+          </FormGroup>
+        </GridItem>
+      );
+      const autoTextArea = (label, key, help, rows = 3) => (
+        <GridItem span={12}>
+          <FormGroup label={labelWithHelp(label, help)}>
+            <textarea
+              value={auto[key]}
+              onChange={e => setAuto(key, e.target.value)}
+              rows={rows}
+              style={{ ...inputStyle, fontFamily: 'monospace' }}
+            />
+          </FormGroup>
+        </GridItem>
+      );
+      const notes = [...check.warnings, ...check.notes];
+      const platform = AUTOSHIFT_PROVISION_PLATFORMS.find((item) => item.id === auto.provision_platform);
+
+      return (
+        <div data-testid="install-method-section" style={{ marginBottom: '16px' }}>
+          <div style={{ fontWeight: 700, marginBottom: '8px' }}>Installation method</div>
+          <Grid hasGutter>
+            <GridItem span={12}>
+              <FormGroup role="radiogroup" label={labelWithHelp('Method', openshiftHelp.installMethod)}>
+                <div style={{ display: 'flex', gap: '8px 24px', flexWrap: 'wrap' }}>
+                  {INSTALL_METHODS_OCP.map((item) => (
+                    <Radio
+                      key={item.id}
+                      id={`agent-install-method-${item.id}`}
+                      name="agent-install-method"
+                      label={item.title}
+                      isChecked={method === item.id}
+                      onChange={() => setInstallMethod({ install_method: item.id })}
+                    />
+                  ))}
+                </div>
+              </FormGroup>
+            </GridItem>
+            <GridItem span={12}>
+              <FormGroup label={labelWithHelp('Network access', openshiftHelp.installDisconnected)}>
+                <Checkbox
+                  id="agent-install-disconnected"
+                  label="Disconnected / air-gapped installation"
+                  isChecked={disconnected}
+                  onChange={(_, value) => setInstallMethod({ disconnected: value })}
+                />
+                <div data-testid="install-disconnected-origin" style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
+                  {disconnectedInfo.explicit
+                    ? `Set for this installation. Step 1 is ${disconnectedInfo.step1 === 'disconnected' ? 'Disconnected' : 'Connected'}. `
+                    : `Following Step 1 (${disconnectedInfo.step1 === 'disconnected' ? 'Disconnected' : 'Connected'}). `}
+                  {disconnectedInfo.explicit && (
+                    <Button variant="link" isInline onClick={() => setInstallMethod({ disconnected: null })}>
+                      Use Step 1
+                    </Button>
+                  )}
+                  {labelWithHelp('About this default', openshiftHelp.installDisconnectedStep1)}
+                </div>
+              </FormGroup>
+            </GridItem>
+          </Grid>
+
+          {method !== INSTALL_METHOD_AGENT && (
+            <div data-testid="autoshift-section" style={{ marginTop: '12px' }}>
+              <div style={{ fontWeight: 700, marginBottom: '8px' }}>AutoShift</div>
+              <Grid hasGutter>
+                <GridItem span={6}>
+                  <FormGroup label={labelWithHelp('ACM hub API host', openshiftHelp.autoshiftHub)}>
+                    <TextInput
+                      type="text"
+                      value={auto.hub_api_host}
+                      placeholder={hub.sharedAvailable ? data.openshift?.api_host : 'https://api.hub.example.com:6443'}
+                      onChange={(_, v) => setAuto('hub_api_host', v)}
+                    />
+                    <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
+                      {hub.inherited
+                        ? 'Using Platform Configuration'
+                        : (hub.apiHost ? 'Using this value' : 'Not set in Platform Configuration. Enter the hub here.')}
+                    </div>
+                  </FormGroup>
+                </GridItem>
+                {autoField('GitOps namespace', 'gitops_namespace', openshiftHelp.autoshiftGitops, 'openshift-gitops')}
+                <GridItem span={6}>
+                  <FormGroup label={labelWithHelp('AutoShift source', openshiftHelp.autoshiftSource)}>
+                    <div style={{ display: 'flex', gap: '16px' }}>
+                      <Radio
+                        id="autoshift-source-git"
+                        name="autoshift-source"
+                        label="Git"
+                        isChecked={auto.source_mode !== 'oci'}
+                        onChange={() => setAuto('source_mode', 'git')}
+                      />
+                      <Radio
+                        id="autoshift-source-oci"
+                        name="autoshift-source"
+                        label="OCI registry"
+                        isChecked={auto.source_mode === 'oci'}
+                        onChange={() => setAuto('source_mode', 'oci')}
+                      />
+                    </div>
+                  </FormGroup>
+                </GridItem>
+                {auto.source_mode === 'oci' ? (
+                  <>
+                    {autoField('OCI repository', 'oci_repo', openshiftHelp.autoshiftOci, 'oci://registry.example.com/autoshift/policies')}
+                    {autoField('OCI version', 'oci_version', 'Release to deploy, for example 0.0.5.', '0.0.5')}
+                  </>
+                ) : (
+                  <>
+                    {autoField(
+                      'AutoShift Git repository',
+                      'git_repo_url',
+                      openshiftHelp.autoshiftGitRepo,
+                      disconnected ? 'https://git.example.com/autoshift/autoshiftv2.git' : AUTOSHIFT_UPSTREAM.repository
+                    )}
+                    {autoField('Git branch or tag', 'git_branch', 'Branch or tag of the AutoShift repository.', 'main')}
+                  </>
+                )}
+                <GridItem span={12}>
+                  <FormGroup role="radiogroup" label={labelWithHelp('AutoShift values repository', openshiftHelp.autoshiftValuesRepoMode)}>
+                    <div data-testid="autoshift-values-repo-mode" style={{ display: 'flex', gap: '8px 24px', flexWrap: 'wrap' }}>
+                      {VALUES_REPO_MODES.map((item) => (
+                        <Radio
+                          key={item.id}
+                          id={`autoshift-values-mode-${item.id}`}
+                          name="autoshift-values-mode"
+                          label={item.label}
+                          isChecked={auto.values_repo_mode === item.id}
+                          onChange={() => setAuto('values_repo_mode', item.id)}
+                        />
+                      ))}
+                    </div>
+                  </FormGroup>
+                </GridItem>
+                {auto.values_repo_mode === 'bootstrap' ? (
+                  <GridItem span={6}>
+                    <FormGroup label={labelWithHelp('Values repository', openshiftHelp.autoshiftValuesRepo)}>
+                      <TextInput type="text" value={valuesRepo.url} isDisabled placeholder="Set the Project Git Source URL on Step 2" />
+                      <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>Using the Step 2 Git repository</div>
+                    </FormGroup>
+                  </GridItem>
+                ) : autoField('Values repository', 'values_repo_url', openshiftHelp.autoshiftValuesRepo, 'https://git.example.com/site/site-config.git')}
+                {autoField('Values branch', 'values_repo_branch', 'Branch of the values repository.', 'main')}
+                {autoField(
+                  'Folder in the repository',
+                  'values_repo_path',
+                  openshiftHelp.autoshiftValuesPath,
+                  auto.values_repo_mode === 'bootstrap' ? 'autoshift' : '(top of the repository)'
+                )}
+                <GridItem span={6}>
+                  <FormGroup label={labelWithHelp('ClusterSet', openshiftHelp.autoshiftClusterSet)}>
+                    <TextInput
+                      type="text"
+                      value={auto.cluster_set}
+                      placeholder="managed"
+                      onChange={(_, v) => setAgentInstaller('autoshift', setAutoshiftClusterSet(auto, v))}
+                    />
+                    <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
+                      {auto.cluster_set_manual === 'true'
+                        ? 'Set by you. Choosing a profile will not change it. Clear it to follow the profile.'
+                        : 'Follows the profile. Type a value to set your own.'}
+                    </div>
+                  </FormGroup>
+                </GridItem>
+                <GridItem span={6}>
+                  <FormGroup label={labelWithHelp('Profile', openshiftHelp.autoshiftProfile)}>
+                    <select
+                      value={auto.profile}
+                      onChange={e => setAgentInstaller('autoshift', selectAutoshiftProfile(auto, e.target.value))}
+                      style={inputStyle}
+                    >
+                      {AUTOSHIFT_PROFILES.map((item) => (
+                        <option key={item.id} value={item.id}>{item.label}</option>
+                      ))}
+                    </select>
+                  </FormGroup>
+                </GridItem>
+                {disconnected && autoField('Mirror CA ConfigMap (on the hub)', 'mirror_ca_ref_name', openshiftHelp.autoshiftMirrorCa, 'site-mirror-ca')}
+                {disconnected && auto.mirror_ca_ref_name && autoField('Mirror CA key', 'mirror_ca_ref_key', 'Key inside the ConfigMap that holds the certificate.', 'ca-bundle.crt')}
+              </Grid>
+              {renderProfileExamples(cfg, auto, disconnected)}
+              {renderHubDiscovery(auto)}
+              {method === INSTALL_METHOD_AGENT_AUTOSHIFT && renderAcmEnrollment(cfg, auto, disconnected)}
+              <ExpandableSection
+                toggleText="More AutoShift options"
+                isExpanded={agentAdvancedOpen.autoshift === true}
+                onToggle={(_, expanded) => setAgentAdvancedOpen(prev => ({ ...prev, autoshift: expanded }))}
+              >
+                <Grid hasGutter>
+                  {autoField('Version tag (optional)', 'version_tag', openshiftHelp.autoshiftVersionTag)}
+                  {autoTextArea('Exclude policies', 'exclude_policies', openshiftHelp.autoshiftExclude, 2)}
+                  {autoTextArea('Cluster labels', 'labels', openshiftHelp.autoshiftLabels, 3)}
+                </Grid>
+              </ExpandableSection>
+
+              {method === INSTALL_METHOD_AUTOSHIFT && (
+                <div data-testid="autoshift-provisioning" style={{ marginTop: '12px' }}>
+                  <div style={{ fontWeight: 700, marginBottom: '8px' }}>Provisioning by the hub</div>
+                  <Grid hasGutter>
+                    <GridItem span={6}>
+                      <FormGroup label={labelWithHelp('Platform', openshiftHelp.autoshiftPlatform)}>
+                        <select
+                          value={auto.provision_platform}
+                          onChange={e => setAuto('provision_platform', e.target.value)}
+                          style={inputStyle}
+                        >
+                          {AUTOSHIFT_PROVISION_PLATFORMS.map((item) => (
+                            <option key={item.id} value={item.id} disabled={!item.enabled}>
+                              {item.enabled ? item.label : `${item.label} (not available yet)`}
+                            </option>
+                          ))}
+                        </select>
+                        {platform && (
+                          <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>{platform.mechanism}</div>
+                        )}
+                      </FormGroup>
+                    </GridItem>
+                    {autoField('OpenShift version (x.y.z)', 'openshift_patch_version', openshiftHelp.autoshiftPatchVersion, '4.20.8')}
+                    {platform?.id === 'baremetal' && (
+                      <>
+                        {autoField('Pull secret (Secret name)', 'pull_secret_ref', openshiftHelp.autoshiftBmc, 'default-pull-secret')}
+                        {autoField('BMC credentials (Secret name)', 'bmc_credential_ref', openshiftHelp.autoshiftBmc, 'default-bmc-cred')}
+                        {autoField('Secret source namespace', 'secret_source_namespace', openshiftHelp.autoshiftBmc, 'cluster-install-secrets')}
+                        {autoField('BMC protocol prefix', 'bmc_prefix', 'How the hub talks to the BMC. Default redfish-virtualmedia.', 'redfish-virtualmedia')}
+                      </>
+                    )}
+                  </Grid>
+                </div>
+              )}
+            </div>
+          )}
+
+          {(check.errors.length > 0 || notes.length > 0) && (
+            <div data-testid="install-method-status" style={{ marginTop: '10px', fontSize: '13px' }}>
+              {check.errors.length > 0 && (
+                <div>
+                  <span style={{ fontWeight: 600 }}>Still needed</span>
+                  <ul style={{ margin: '4px 0 0 18px', color: '#c9190b' }}>
+                    {check.errors.map((message) => <li key={message}>{message}</li>)}
+                  </ul>
+                </div>
+              )}
+              {notes.length > 0 && (
+                <div style={{ marginTop: 4 }}>
+                  {labelWithHelp(
+                    'What this selection does',
+                    <ul style={{ margin: 0, paddingLeft: 18 }}>
+                      {notes.map((message) => <li key={message}>{message}</li>)}
+                      <li>{check.execution.reason || 'Runs as the Agent-Based Installer does today.'}</li>
+                    </ul>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          {(method !== INSTALL_METHOD_AGENT || disconnectedInfo.explicit) && (
+            <div data-testid="install-previews-section" style={{ marginTop: '12px' }}>
+              <div style={{ fontWeight: 700, marginBottom: '6px' }}>Generated configuration</div>
+              <div style={{ fontSize: 12, color: mutedTextColor, marginBottom: 6 }}>
+                Preview only. Nothing is saved to Git, applied to the hub, mirrored or installed.
+              </div>
+              <InstallPreviewPanels
+                previews={buildInstallPreviews(data).previews.filter((item) => item.id === 'autoshift-values')}
+                onDownload={downloadFile}
+                mutedTextColor={mutedTextColor}
+                borderColor={borderColor}
+              />
+              <div style={{ marginTop: 8 }}>
+                <Button
+                  variant="secondary"
+                  data-testid="airgap-map-button"
+                  isDisabled={airgapMap.busy}
+                  onClick={runAirgapMap}
+                >
+                  {airgapMap.busy ? 'Mapping...' : 'Map for Airgap Architect'}
+                </Button>
+                <span style={{ marginLeft: 12 }}>{labelWithHelp('What this does', openshiftHelp.airgapMapHelp)}</span>
+              </div>
+              {airgapMap.error && (
+                <div role="alert" style={{ marginTop: 6, color: '#c9190b', fontSize: 13 }}>{airgapMap.error}</div>
+              )}
+              {airgapMap.result && (
+                <div data-testid="airgap-map-result" style={{ marginTop: 8 }}>
+                  <div style={{ fontSize: 12, color: mutedTextColor }}>
+                    Airgap Architect companion: {airgapMap.result.mode === 'remote' ? 'used' : 'not configured, using the local mapping'}.
+                  </div>
+                  {airgapMap.result.warnings.length > 0 && (
+                    <ul style={{ margin: '4px 0 0 18px', fontSize: 13, color: '#8a6d3b' }}>
+                      {airgapMap.result.warnings.map((message) => <li key={message}>{message}</li>)}
+                    </ul>
+                  )}
+                  <InstallPreviewPanels
+                    previews={buildInstallPreviews(data).previews.filter((item) => item.id === 'airgap-mapping').map((item) => ({
+                      ...item,
+                      files: airgapMap.result.imagesetConfigYaml
+                        ? [{
+                          path: 'imageset-config.yaml',
+                          name: 'imageset-config.yaml',
+                          description: airgapMap.result.mode === 'remote'
+                            ? 'ImageSetConfiguration from the Airgap Architect companion, with AutoShift additions merged in by Preflight.'
+                            : 'ImageSetConfiguration built by Preflight from the form.',
+                          content: airgapMap.result.imagesetConfigYaml
+                        }]
+                        : item.files
+                    }))}
+                    onDownload={downloadFile}
+                    mutedTextColor={mutedTextColor}
+                    borderColor={borderColor}
+                  />
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      );
+    };
+
     const renderAgentNodeField = (index, label, field, help = '', type = 'text', disabled = false) => (
       <FormGroup label={labelWithHelp(label, help)}>
         <TextInput
@@ -15932,25 +18083,62 @@ replace: console=tty0`}</pre>
 
         {stage === 'cluster' && (
           <>
+            {renderInstallMethodSection(config)}
             <div style={{ fontWeight: 700, marginBottom: '8px' }}>Cluster details</div>
             <Grid hasGutter>
               {agentField('Cluster name', 'cluster_name', openshiftHelp.agentClusterName)}
               {agentField('Base domain', 'base_domain', openshiftHelp.agentBaseDomain)}
               <GridItem span={6}>
-                <FormGroup label={labelWithHelp('OpenShift version', 'OpenShift release for the saved profile.')}>
-                  <select
+                <FormGroup label={labelWithHelp('OpenShift version', 'OpenShift release for the saved profile. A disconnected install needs the exact release you mirrored, for example 4.18.5. Pick a minor version from the list or type the full release.')}>
+                  <input
+                    type="text"
+                    list="agent-openshift-versions"
+                    data-testid="agent-openshift-version"
                     value={config.openshift_version || '4.18'}
-                    onChange={e => setAgentInstaller('openshift_version', e.target.value)}
+                    onChange={e => setAgentInstaller('openshift_version', e.target.value.trim())}
+                    spellCheck="false"
+                    style={inputStyle}
+                  />
+                  <datalist id="agent-openshift-versions">
+                    {['4.18', '4.19', '4.20', '4.21', '4.22'].map(version => (
+                      <option key={version} value={version} />
+                    ))}
+                  </datalist>
+                  {disconnectedState(data).value && !/^\d+\.\d+\.\d+/.test(String(config.openshift_version || '')) && (
+                    <div data-testid="agent-openshift-version-hint" style={{ fontSize: '12px', color: '#b98412', marginTop: '4px' }}>
+                      A disconnected install needs the exact release you mirrored, for example 4.18.5.
+                    </div>
+                  )}
+                  <div data-testid="agent-release-support" style={{ fontSize: '12px', color: mutedTextColor, marginTop: '4px' }}>
+                    Preflight writes installation files for 4.18 to 4.20. A newer minor version is allowed with a warning. An older one is refused.
+                  </div>
+                </FormGroup>
+              </GridItem>
+              <GridItem span={6}>
+                <FormGroup label={labelWithHelp('CPU architecture', 'Architecture of the cluster nodes. It is written to install-config.yaml and to the imageset. Preflight cannot tell whether the release payload supports it.')}>
+                  <select
+                    data-testid="agent-architecture"
+                    value={config.architecture || 'amd64'}
+                    onChange={e => setAgentInstaller('architecture', e.target.value)}
                     style={inputStyle}
                   >
-                    {(() => {
-                      const versions = ['4.18', '4.19', '4.20', '4.21', '4.22'];
-                      const current = config.openshift_version || '4.18';
-                      return (versions.includes(current) ? versions : [current, ...versions]).map(version => (
-                        <option key={version} value={version}>{version}</option>
-                      ));
-                    })()}
+                    {['amd64', 'arm64', 'ppc64le', 's390x'].map(arch => (
+                      <option key={arch} value={arch}>{arch}</option>
+                    ))}
                   </select>
+                </FormGroup>
+              </GridItem>
+              <GridItem span={6}>
+                <FormGroup label={labelWithHelp('openshift-install version (optional)', 'The version of the openshift-install you will run, if you know it. Preflight never runs it. A different minor version than the release is refused. Leave empty if unknown.')}>
+                  <input
+                    type="text"
+                    data-testid="agent-installer-version"
+                    value={config.installer_version || ''}
+                    onChange={e => setAgentInstaller('installer_version', e.target.value.trim())}
+                    placeholder="for example 4.18.5"
+                    spellCheck="false"
+                    style={inputStyle}
+                  />
                 </FormGroup>
               </GridItem>
               <GridItem span={6}>
@@ -15981,7 +18169,9 @@ replace: console=tty0`}</pre>
                 ? 'Single node validation requires exactly one control-plane node and no workers. Switching topology keeps every node row.'
                 : 'HA validation requires at least three control-plane nodes. Switching topology keeps every node row.'}
               {' '}
-              API VIP, ingress VIP, and rendezvous IP stay required for both.
+              {config.topology === 'sno'
+                ? 'A single node uses platform none, so no VIPs are written. The rendezvous IP stays required.'
+                : 'API VIP, ingress VIP, and rendezvous IP are required.'}
             </p>
             <ExpandableSection
               toggleText="Networking and VIPs"
@@ -16010,6 +18200,34 @@ replace: console=tty0`}</pre>
                 {agentField('HTTPS proxy', 'proxy_https', 'Optional install-config proxy HTTPS URL.')}
                 {agentField('No proxy', 'proxy_no_proxy', 'Optional comma-separated proxy bypass list.')}
                 {agentTextArea('Additional trust bundle', 'additional_trust_bundle', openshiftHelp.agentTrustBundle, 4, '.pem,.crt,.cer,.txt')}
+                <GridItem span={6}>
+                  <FormGroup label={labelWithHelp('Trust bundle policy', 'additionalTrustBundlePolicy in install-config.yaml. Proxyonly adds the bundle to the cluster trust only when a proxy is set. Always adds it every time. Automatic writes Always for a disconnected install that has a bundle and writes nothing otherwise.')}>
+                    <select
+                      data-testid="agent-trust-policy"
+                      value={config.additional_trust_bundle_policy || ''}
+                      onChange={e => setAgentInstaller('additional_trust_bundle_policy', e.target.value)}
+                      style={inputStyle}
+                    >
+                      <option value="">Automatic</option>
+                      <option value="Proxyonly">Proxyonly</option>
+                      <option value="Always">Always</option>
+                    </select>
+                  </FormGroup>
+                </GridItem>
+                {disconnectedState(data).value && (
+                  <GridItem span={12}>
+                    <Checkbox
+                      id="agent-registry-trust-not-required"
+                      data-testid="agent-registry-trust-not-required"
+                      label="My mirror registry certificate is signed by a publicly trusted CA, so no additional trust bundle is needed"
+                      isChecked={config.registry_trust_not_required === true}
+                      onChange={(_, checked) => setAgentInstaller('registry_trust_not_required', checked)}
+                    />
+                    <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
+                      Preflight cannot check this. A disconnected install normally needs the mirror registry CA in the trust bundle.
+                    </div>
+                  </GridItem>
+                )}
               </Grid>
             </ExpandableSection>
             <ExpandableSection
@@ -16019,6 +18237,20 @@ replace: console=tty0`}</pre>
             >
               <Grid hasGutter>
                 {agentTextArea('Disconnected registry image content sources', 'disconnected_registry', openshiftHelp.agentDisconnectedRegistry, 4)}
+                <GridItem span={6}>
+                  <FormGroup label={labelWithHelp('Install-time mirror key', 'Which install-config.yaml key carries the mappings. imageContentSources is what the Red Hat Agent-based Installer pages for 4.18 to 4.20 show. imageDigestSources is accepted by the installer but not verified here for the Agent-based Installer. IDMS and ITMS are applied after the install and are a separate step.')}>
+                    <select
+                      data-testid="agent-mirror-key"
+                      value={config.mirror_config_key || ''}
+                      onChange={e => setAgentInstaller('mirror_config_key', e.target.value)}
+                      style={inputStyle}
+                    >
+                      <option value="">Automatic (imageContentSources)</option>
+                      <option value="imageContentSources">imageContentSources</option>
+                      <option value="imageDigestSources">imageDigestSources (unverified)</option>
+                    </select>
+                  </FormGroup>
+                </GridItem>
                 {agentTextArea('Kernel arguments', 'kernel_arguments', openshiftHelp.agentKernelArgs, 3)}
                 <GridItem span={12}>
                   <Checkbox
@@ -16080,6 +18312,9 @@ replace: console=tty0`}</pre>
                   </GridItem>
                   <GridItem span={6}>{renderAgentNodeField(index, 'MAC address', 'macAddress', openshiftHelp.agentMac)}</GridItem>
                   <GridItem span={6}>{renderAgentNodeField(index, 'Interface', 'interfaceName')}</GridItem>
+                  {installMethodOf(config) === INSTALL_METHOD_AUTOSHIFT && (
+                    <GridItem span={6}>{renderAgentNodeField(index, 'BMC address', 'bmcIP', openshiftHelp.autoshiftBmcAddress)}</GridItem>
+                  )}
                   <GridItem span={12}>
                     <Checkbox
                       id={`agent-node-bond-${node.id || index}`}
@@ -16243,6 +18478,18 @@ replace: console=tty0`}</pre>
               </div>
             )}
           </>
+        )}
+
+        {workspace && stage === 'nodes' && (
+          <div style={{ marginTop: '20px', paddingTop: '16px', borderTop: `1px solid ${borderColor}` }}>
+            <InstallOpenShiftOperations
+              getBody={agentInstallerRequest}
+              disconnected={disconnectedState(data).value}
+              clusterName={config.cluster_name}
+              mutedTextColor={mutedTextColor}
+              borderColor={borderColor}
+            />
+          </div>
         )}
 
         <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', marginTop: '16px', flexWrap: 'wrap' }}>
@@ -16418,7 +18665,9 @@ replace: console=tty0`}</pre>
         if (!enabled && has) apps = apps.filter(a => a !== app);
         copy.component_apps.openshift = apps;
         if (!copy.components) copy.components = [];
-        if (enabled && !copy.components.includes('openshift') && !copy.components.includes('all')) {
+        // Step 4 selects the platform with its app. A Quick Action draft never does.
+        if (!quickActionRef.current && enabled
+          && !copy.components.includes('openshift') && !copy.components.includes('all')) {
           copy.components = [...copy.components.filter(c => c !== 'all'), 'openshift'];
         }
         return copy;
@@ -16694,6 +18943,7 @@ replace: console=tty0`}</pre>
             'component_config.acs.storage',
             'Storage class for Central PVCs (central-db, central-pvc).'
           )}
+          {renderTextField('Admin password', 'component_config.acs.admin_password', 'password', 'Central admin password. Required: there is no default password.')}
           <GridItem span={6}>
             <FormGroup label={labelWithHelp('Namespace', 'Operand namespace for RHACS Central. Default: stackrox.')}>
               <TextInput
@@ -17607,24 +19857,58 @@ replace: console=tty0`}</pre>
     });
   };
 
+  /**
+   * Follow a Step 5 "Edit" target from the run plan (already mapped to a real place by
+   * mapEditTarget). Uses the saved configuration as the source, so nothing is reset and nothing
+   * the user entered is lost. Coming back through Next/Previous returns to the originating tab.
+   */
+  const navigateToEditTarget = target => {
+    if (!target) return;
+    if (target.kind === 'quick-action') {
+      openQuickAction(target.action, wizardData, { aapTab: target.aapTab });
+      if (target.ocpTab) setActiveOcpConfigureTab(target.ocpTab);
+      return;
+    }
+    if (target.kind === 'wizard-step') {
+      goInit(target.step);
+      if (target.step === 'configure' && target.componentId) openConfigPanel(target.componentId);
+    }
+  };
+
+  /** Keep the unsaved edits of the Quick Action that is open, so leaving it is not destructive. */
+  const stashOpenQuickDraft = () => {
+    const open = quickActionRef.current;
+    if (!open || !quickDraft || !quickBaseRef.current) return;
+    quickDraftStashRef.current[open] = {
+      base: quickBaseRef.current,
+      draft: JSON.parse(JSON.stringify(quickDraft)),
+      aapTab: activeAapConfigTab,
+      ocpTab: activeOcpConfigureTab,
+      aapInstallerStage,
+      aapInstallConfigTab,
+      agentInstallerStage
+    };
+  };
+
   const openQuickAction = (action, sourceOverride = null, options = {}) => {
     setSupportWorkspace(null);
     setImportOperationChoice(null);
+    // Switching to another Quick Action: keep the edits of the one being left.
+    stashOpenQuickDraft();
+    setDraftConflicts([]);
+    quickConflictMineRef.current = {};
+    // A run scope belongs to one Quick Action. Opening another one drops it.
+    setRunScope(prev => (prev && prev.entry !== resolverEntryFor(action) ? null : prev));
+    // Coming back from Step 5/6 to the Quick Action that sent us there: the saved configuration
+    // already holds what the user entered, and the originating tab is restored below.
+    const returningToOrigin = !sourceOverride && isReturnToOrigin({ reviewOrigin, action, initStep });
     // Prefer an explicit source (import just applied) so we never draft from stale React state.
     let draft = JSON.parse(JSON.stringify(sourceOverride || wizardData));
-    // Fresh Configure AAP (sidebar): full Bootstrap by default — clear stale hub-only flags.
-    // Import passes sourceOverride and preserves the file's explicit hub-only scope.
-    if (action === 'configure-aap' && !sourceOverride) {
-      draft = resetHubOnlyForFreshConfigureAap(draft);
-      setWizardData(prev => resetHubOnlyForFreshConfigureAap(prev));
-    }
+    // Opening a Quick Action never rewrites the saved configuration. In particular the saved
+    // "Run AAP tabs only" scope is kept as it is (a notice in the workspace shows it, and the
+    // Hub tab changes it) and the Step 4 selection is left to Step 4.
     if (action === 'configure-openshift') {
       setActiveOcpConfigureTab('general');
-      const draftHasOcp = (draft.components || []).includes('openshift')
-        || (draft.components || []).includes('all');
-      if (!draftHasOcp) {
-        draft.components = [...(draft.components || []), 'openshift'];
-      }
     }
     if (action === 'install-openshift') setAgentInstallerStage('cluster');
     if (action === 'install-aap') {
@@ -17661,6 +19945,17 @@ replace: console=tty0`}</pre>
         return next;
       });
     }
+    // The draft as first built. Anything the user types later is the difference from this.
+    quickBaseRef.current = JSON.parse(JSON.stringify(draft));
+    // Re-apply unsaved edits from an earlier visit (never when an explicit source was given).
+    const stashed = !sourceOverride && !returningToOrigin ? quickDraftStashRef.current[action] : null;
+    if (stashed) {
+      const rebased = rebaseQuickDraftWithConflicts(draft, stashed);
+      draft = rebased.draft;
+      // Keep the typed values in memory only; the visible list carries no values for secrets.
+      quickConflictMineRef.current = Object.fromEntries(rebased.conflicts.map(c => [c.path, c.mine]));
+      setDraftConflicts(rebased.conflicts.map(({ mine, saved, ...safe }) => safe));
+    }
     quickActionRef.current = action;
     setQuickDraft(draft);
     setQuickAction(action);
@@ -17669,19 +19964,61 @@ replace: console=tty0`}</pre>
     if (isInstallConfigureOperation(action)) {
       setActiveQuickOperation(action);
     }
+    // Tab to land on: explicit request, else where the user left (stash or Step 5 origin).
+    const remembered = returningToOrigin ? reviewOrigin : stashed;
     if (action === 'configure-aap') {
       setPlatformCardsOpen(prev => ({ ...prev, aap: true }));
-      const tab = options.aapTab || 'general';
-      setActiveAapConfigTab(tab);
+      setActiveAapConfigTab(options.aapTab || remembered?.aapTab || 'general');
+    }
+    if (action === 'configure-openshift' && remembered?.ocpTab && !options.aapTab) {
+      setActiveOcpConfigureTab(remembered.ocpTab);
+    }
+    if (action === 'install-aap' && remembered && !options.aapTab) {
+      if (remembered.aapInstallerStage) setAapInstallerStage(remembered.aapInstallerStage);
+      if (remembered.aapInstallConfigTab) setAapInstallConfigTab(remembered.aapInstallConfigTab);
+    }
+    if (action === 'install-openshift' && remembered?.agentInstallerStage) {
+      setAgentInstallerStage(remembered.agentInstallerStage);
     }
   };
 
-  const closeQuickAction = () => {
+  /**
+   * Leave the open Quick Action. By default the unsaved edits are kept for this session
+   * (returning restores them). `discard` throws them away. Never writes to storage.
+   */
+  const closeQuickAction = (options = {}) => {
+    const discard = options && options.discard === true;
+    const open = quickActionRef.current;
+    if (open) {
+      if (discard) delete quickDraftStashRef.current[open];
+      else stashOpenQuickDraft();
+    }
     quickActionRef.current = null;
     setQuickAction(null);
     setQuickDraft(null);
     setQuickReview(null);
     setQuickApplyDiff(null);
+    setDraftConflicts([]);
+    quickConflictMineRef.current = {};
+  };
+
+  /** Use the value typed earlier for one field whose saved value changed since. */
+  const useMyUnsavedValue = path => {
+    const mine = quickConflictMineRef.current[path];
+    setQuickDraft(prev => {
+      if (!prev) return prev;
+      const copy = JSON.parse(JSON.stringify(prev));
+      setQuickDraftPath(copy, path, mine);
+      return copy;
+    });
+    delete quickConflictMineRef.current[path];
+    setDraftConflicts(prev => prev.filter(c => c.path !== path));
+  };
+
+  /** Keep the saved value for one field and forget the earlier unsaved edit. */
+  const keepSavedValue = path => {
+    delete quickConflictMineRef.current[path];
+    setDraftConflicts(prev => prev.filter(c => c.path !== path));
   };
 
   const reviewQuickAction = () => {
@@ -17755,10 +20092,17 @@ replace: console=tty0`}</pre>
     setQuickApplyDiff(diffQuickDraft(wizardData, quickDraft || wizardData));
   };
 
-  /** Save Install/Configure draft into wizard and open shared Step 5 (no modal, no nested install). */
-  const saveQuickActionAndContinueToReview = (actionOverride = null) => {
+  /**
+   * Save Install/Configure draft into wizard and open shared Step 5 (no modal, no nested install).
+   *
+   * `options.runScopeMode` is the answer to the scope question ('quick-only',
+   * 'quick-plus-selected', 'wizard'). The question is asked only when the Quick Action has
+   * selected components it does not own. Saving never changes the Step 4 selection beyond what
+   * `applyQuickOperationIntent` has always done (see docs/design/quick-actions-run-scope.md).
+   */
+  const saveQuickActionAndContinueToReview = (actionOverride = null, options = {}) => {
     const draft = quickDraft ? JSON.parse(JSON.stringify(quickDraft)) : null;
-    const action = actionOverride || quickAction;
+    const action = (typeof actionOverride === 'string' && actionOverride) || quickAction;
     if (!isInstallConfigureOperation(action)) {
       requestApplyQuickAction();
       return;
@@ -17769,16 +20113,75 @@ replace: console=tty0`}</pre>
         draft.component_config.aap.storage = AAP_INSTALL_COMPONENT_DEFAULTS.storage;
       }
     }
+    // Step 4 owns the component selection. If this draft would change it (for example by
+    // toggling an OpenShift option or operator), say exactly what and ask. The answer is
+    // 'apply' or 'hold' (keep Step 4 as saved and drop only those selection edits).
+    const selectionDecision = options.selectionDecision || null;
+    {
+      const wouldChange = selectionChanges(wizardData, draft, { base: quickBaseRef.current });
+      // Ask when nothing was decided yet. Also ask again when the user agreed to a list that is no
+      // longer the list this save would apply (Step 4 changed in the meantime): consent covers the
+      // exact changes that were shown, nothing else.
+      const stale = selectionDecision === 'apply'
+        && wouldChange.length > 0
+        && options.confirmedSelectionKey !== selectionChangesKey(wouldChange);
+      if ((!selectionDecision && wouldChange.length > 0) || stale) {
+        setSelectionConfirm({
+          action,
+          changes: wouldChange,
+          runScopeMode: options.runScopeMode || null,
+          stale
+        });
+        return;
+      }
+    }
+    const selectionMode = selectionDecision === 'apply' ? 'apply' : 'hold';
+    // What the wizard will hold after this save. Used to decide whether to ask, and to record
+    // which selection the answer belongs to. Computed here; nothing is written yet.
+    const nextWizard = applyQuickOperationIntent(
+      applyQuickDraft(wizardData, draft, { selection: selectionMode, base: quickBaseRef.current }),
+      action
+    );
+    let scopeForRun = null;
+    if (SCOPE_CHOICE_ACTIONS.includes(action)) {
+      const mode = options.runScopeMode;
+      if (mode) {
+        scopeForRun = createRunScope({ action, mode, data: nextWizard });
+      } else {
+        const choice = runScopeChoiceNeeded({ data: nextWizard, action, runScope });
+        if (choice.needed) {
+          // Ask once, before anything is saved. Cancelling keeps the draft open and unchanged.
+          setScopeChoice({ action, unrelated: choice.unrelated, selectionDecision, confirmedSelectionKey: options.confirmedSelectionKey });
+          return;
+        }
+        // Already answered for this exact selection: keep that answer. Otherwise no scope.
+        scopeForRun = choice.reason === 'already-answered' ? runScope : null;
+      }
+    }
+    setScopeChoice(null);
+    setSelectionConfirm(null);
+    const origin = captureReviewOrigin({
+      action,
+      aapTab: activeAapConfigTab,
+      ocpTab: activeOcpConfigureTab,
+      aapInstallerStage,
+      aapInstallConfigTab,
+      agentInstallerStage
+    });
     setWizardData(prev => {
-      let next = applyQuickDraft(prev, draft);
+      let next = applyQuickDraft(prev, draft, { selection: selectionMode, base: quickBaseRef.current });
       next = applyQuickOperationIntent(next, action);
       return next;
     });
     setActiveQuickOperation(action);
     setQuickApplyDiff(null);
     setQuickReview(null);
-    closeQuickAction();
+    // Saved: the unsaved-edit stash for this action is no longer needed.
+    delete quickDraftStashRef.current[action];
+    closeQuickAction({ discard: true });
     goInit('review');
+    setReviewOrigin(origin);
+    setRunScope(scopeForRun);
   };
 
   const confirmApplyQuickAction = () => {
@@ -18095,7 +20498,7 @@ replace: console=tty0`}</pre>
       if (step === 'local-env' || step === 'local-mode') goInit('setup');
       if (step === 'local-components') goInit(hasComponentPlatform ? 'configure' : 'review');
       if (step === 'local-bootstrap') goInit('execution');
-      if (step === 'local-options') goInit('platforms');
+      if (step === 'local-options') goInit('execution');
       if (step === 'local-playbooks') {
         goInit('execution');
         setPlaybookPanelExpanded(true);
@@ -18760,6 +21163,351 @@ replace: console=tty0`}</pre>
                           </FormGroup>
                         </GridItem>
                       </Grid>
+                    </div>
+
+                    <div className="ado-install-aap-section" data-testid="aap-install-existing">
+                      <div className="ado-install-aap-section-title">Existing installation</div>
+                      <div className="ado-install-aap-section-desc">
+                        Discover Platform CRs, PostgreSQL PVCs, and Gateway encryption Secrets before Run AAP Install.
+                        Fresh Install is blocked when incompatible database/encryption state exists.
+                        Clean Reinstall never runs automatically — you must confirm the exact plan.
+                      </div>
+                      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 8 }}>
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          isDisabled={
+                            aapInstallDiscovery.busy
+                            || !String(data.openshift?.api_host || '').trim()
+                            || !String(data.openshift?.token || '').trim()
+                            || !String(aapCfg.namespace || '').trim()
+                          }
+                          onClick={async () => {
+                            setAapInstallDiscovery((prev) => ({
+                              ...prev, busy: true, error: '', cleanupResult: null
+                            }));
+                            try {
+                              const response = await fetch('/api/openshift/aap-install/discover', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({
+                                  api_host: data.openshift?.api_host,
+                                  token: data.openshift?.token,
+                                  skip_tls_verify: data.openshift?.skip_tls_verify !== false,
+                                  namespace: aapCfg.namespace,
+                                  component_config_aap: aapCfg
+                                })
+                              });
+                              const body = await response.json().catch(() => ({}));
+                              if (!response.ok) {
+                                setAapInstallDiscovery((prev) => ({
+                                  ...prev,
+                                  busy: false,
+                                  error: body.error || `Discovery failed (HTTP ${response.status})`,
+                                  inventory: body.inventory || null,
+                                  recommended: body.recommended || null,
+                                  cleanupPlan: body.cleanupPlan || null,
+                                  readiness: body.readiness || null
+                                }));
+                                return;
+                              }
+                              setAapInstallDiscovery((prev) => ({
+                                ...prev,
+                                busy: false,
+                                error: '',
+                                inventory: body.inventory,
+                                recommended: body.recommended,
+                                cleanupPlan: body.cleanupPlan,
+                                readiness: body.readiness,
+                                cleanupBusy: false,
+                                cleanupResult: null
+                              }));
+                              // New discovery invalidates any prior cleanup authorization.
+                              set('component_config.aap.clean_reinstall_confirmed', false);
+                              set('component_config.aap.clean_reinstall_plan_digest', '');
+                              set('component_config.aap.clean_reinstall_confirm_api_host', '');
+                              set('component_config.aap.clean_reinstall_confirm_namespace', '');
+                              set('component_config.aap.clean_reinstall_confirm_phrase', '');
+                              // Suggest mode when empty; never auto-select clean_reinstall.
+                              if (body.recommended?.mode === AAP_INSTALL_MODES.fresh
+                                && !aapCfg.install_mode) {
+                                set('component_config.aap.install_mode', AAP_INSTALL_MODES.fresh);
+                              }
+                            } catch (err) {
+                              setAapInstallDiscovery((prev) => ({
+                                ...prev,
+                                busy: false,
+                                error: err.message || String(err)
+                              }));
+                            }
+                          }}
+                        >
+                          {aapInstallDiscovery.busy ? 'Discovering…' : 'Discover existing AAP resources'}
+                        </Button>
+                      </div>
+                      {aapInstallDiscovery.error && (
+                        <div style={{ color: '#c9190b', fontSize: 13, marginBottom: 8 }}>
+                          {aapInstallDiscovery.error}
+                        </div>
+                      )}
+                      {aapInstallDiscovery.inventory && (
+                        <div style={{ fontSize: 13, marginBottom: 10 }}>
+                          <div>
+                            Platform CRs: {aapInstallDiscovery.inventory.platforms?.length || 0}
+                            {' · '}Postgres PVCs: {aapInstallDiscovery.inventory.postgresPvcs?.length || 0}
+                            {' · '}Encryption Secrets: {aapInstallDiscovery.inventory.encryptionSecrets?.length || 0}
+                            {' · '}Controller/Hub/EDA CRs:{' '}
+                            {(aapInstallDiscovery.inventory.controllers?.length || 0)
+                              + (aapInstallDiscovery.inventory.hubs?.length || 0)
+                              + (aapInstallDiscovery.inventory.edas?.length || 0)}
+                          </div>
+                          {aapInstallDiscovery.recommended?.reason && (
+                            <div style={{ color: mutedTextColor, marginTop: 4 }}>
+                              {aapInstallDiscovery.recommended.reason}
+                            </div>
+                          )}
+                          {aapInstallDiscovery.inventory.flags?.gatewayCrashLoop && (
+                            <div style={{ color: '#c9190b', marginTop: 4, fontWeight: 600 }}>
+                              Gateway CrashLoopBackOff detected — do not treat this namespace as a successful install.
+                            </div>
+                          )}
+                          {aapInstallDiscovery.inventory.flags?.edaOperatorPresentButInstanceDisabled && (
+                            <div style={{ color: mutedTextColor, marginTop: 4 }}>
+                              EDA operator manager pods may be present from the AAP Operator bundle;
+                              that is not an EDA application instance.
+                            </div>
+                          )}
+                        </div>
+                      )}
+                      <FormGroup label="Install mode" isRequired>
+                        {[AAP_INSTALL_MODES.fresh, AAP_INSTALL_MODES.resume, AAP_INSTALL_MODES.clean_reinstall].map((mode) => (
+                          <Radio
+                            key={mode}
+                            id={`aap-install-mode-${mode}`}
+                            name="aap-install-mode"
+                            label={AAP_INSTALL_MODE_LABELS[mode]}
+                            isChecked={aapCfg.install_mode === mode}
+                            onChange={() => {
+                              set('component_config.aap.install_mode', mode);
+                              if (mode !== AAP_INSTALL_MODES.clean_reinstall) {
+                                set('component_config.aap.clean_reinstall_confirmed', false);
+                                set('component_config.aap.clean_reinstall_plan_digest', '');
+                                set('component_config.aap.clean_reinstall_confirm_phrase', '');
+                              }
+                            }}
+                          />
+                        ))}
+                      </FormGroup>
+                      {aapCfg.install_mode === AAP_INSTALL_MODES.clean_reinstall && aapInstallDiscovery.cleanupPlan && (
+                        <div
+                          style={{
+                            marginTop: 10,
+                            padding: 10,
+                            border: '1px solid #c9190b',
+                            borderRadius: 6,
+                            background: isDark ? '#2a1212' : '#fff5f5'
+                          }}
+                        >
+                          <div style={{ fontWeight: 700, color: '#c9190b', marginBottom: 6 }}>
+                            Clean Reinstall plan ({aapInstallDiscovery.cleanupPlan.itemCount} resources)
+                          </div>
+                          <ul style={{ margin: '0 0 8px', paddingLeft: 18, fontSize: 12 }}>
+                            {(aapInstallDiscovery.cleanupPlan.items || []).slice(0, 40).map((item) => (
+                              <li key={`${item.kind}-${item.name}-${item.uid}`}>
+                                <code>{item.kind}/{item.name}</code>
+                                {item.uid ? ` uid=${item.uid.slice(0, 8)}…` : ''}
+                                {' — '}
+                                {item.consequence}
+                              </li>
+                            ))}
+                          </ul>
+                          {aapInstallDiscovery.cleanupPlan.retainedPvWarning && (
+                            <div style={{ color: '#8a6d3b', fontSize: 12, marginBottom: 8 }}>
+                              {aapInstallDiscovery.cleanupPlan.retainedPvWarning}
+                            </div>
+                          )}
+                          <div style={{ fontSize: 12, color: mutedTextColor, marginBottom: 8 }}>
+                            Does not delete the namespace, AAP Operator CSV, StorageClasses, or unrelated resources.
+                          </div>
+                          {(() => {
+                            const cleanupEnablement = assessCleanReinstallCleanupEnablement({
+                              namespace: aapCfg.namespace,
+                              phrase: aapCfg.clean_reinstall_confirm_phrase,
+                              acknowledged: aapCfg.clean_reinstall_confirmed === true,
+                              cleanupBusy: aapInstallDiscovery.cleanupBusy,
+                              planDigest: aapInstallDiscovery.cleanupPlan?.planDigest,
+                              planItemCount: aapInstallDiscovery.cleanupPlan?.itemCount || 0
+                            });
+                            const requiredPhrase = cleanupEnablement.requiredPhrase
+                              || requiredCleanReinstallPhrase(aapCfg.namespace);
+                            return (
+                              <>
+                          <FormGroup
+                            label={`Confirmation phrase (required): ${requiredPhrase}`}
+                            fieldId="aap-clean-reinstall-phrase"
+                          >
+                            <TextInput
+                              id="aap-clean-reinstall-phrase"
+                              aria-label={`Type ${requiredPhrase} to confirm cleanup`}
+                              placeholder={requiredPhrase}
+                              value={aapCfg.clean_reinstall_confirm_phrase || ''}
+                              onChange={(_, v) => {
+                                set('component_config.aap.clean_reinstall_confirm_phrase', v);
+                                // Incomplete phrase cannot keep delete authorization.
+                                if (String(v || '').trim() !== requiredPhrase
+                                  && aapCfg.clean_reinstall_confirmed === true) {
+                                  set('component_config.aap.clean_reinstall_confirmed', false);
+                                  set('component_config.aap.clean_reinstall_plan_digest', '');
+                                  set('component_config.aap.clean_reinstall_confirm_api_host', '');
+                                  set('component_config.aap.clean_reinstall_confirm_namespace', '');
+                                }
+                              }}
+                            />
+                            <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 4 }}>
+                              {cleanupEnablement.phraseHint}
+                            </div>
+                            {!cleanupEnablement.phraseOk && (
+                              <div style={{ fontSize: 12, color: '#c9190b', marginTop: 4 }}>
+                                Enter {requiredPhrase} exactly to enable cleanup.
+                              </div>
+                            )}
+                          </FormGroup>
+                          <Checkbox
+                            id="aap-clean-reinstall-confirm"
+                            label={`I understand this deletes the listed resources in ${aapCfg.namespace} on ${data.openshift?.api_host || '(API)'}`}
+                            isChecked={aapCfg.clean_reinstall_confirmed === true}
+                            onChange={(_, v) => {
+                              // Always toggle acknowledgement — phrase completeness is a
+                              // separate Execute cleanup requirement (not a silent no-op).
+                              set('component_config.aap.clean_reinstall_confirmed', v === true);
+                              if (v) {
+                                set('component_config.aap.clean_reinstall_plan_digest',
+                                  aapInstallDiscovery.cleanupPlan.planDigest || '');
+                                set('component_config.aap.clean_reinstall_confirm_api_host',
+                                  data.openshift?.api_host || '');
+                                set('component_config.aap.clean_reinstall_confirm_namespace',
+                                  aapCfg.namespace || '');
+                              } else {
+                                set('component_config.aap.clean_reinstall_plan_digest', '');
+                                set('component_config.aap.clean_reinstall_confirm_api_host', '');
+                                set('component_config.aap.clean_reinstall_confirm_namespace', '');
+                              }
+                            }}
+                          />
+                          {!cleanupEnablement.ackOk && (
+                            <div style={{ fontSize: 12, color: '#c9190b', marginTop: 4 }}>
+                              Check the acknowledgement box to enable cleanup.
+                            </div>
+                          )}
+                          <div style={{ marginTop: 8 }}>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              isDisabled={!cleanupEnablement.canExecute}
+                              onClick={() => {
+                                setAapInstallGuidedStage(AAP_INSTALL_GUIDED_STAGES.cleanup);
+                                setImportStatus(
+                                  'Cleanup runs from the Bootstrap Console — confirm the plan there, '
+                                  + 'then Execute Cleanup once. Installation never starts automatically.'
+                                );
+                                goInit('execution');
+                                window.setTimeout(() => {
+                                  document.getElementById('aap-install-guided-ready')
+                                    ?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                }, 80);
+                              }}
+                            >
+                              Open Bootstrap Console to Execute Cleanup
+                            </Button>
+                            <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 6 }}>
+                              Install AAP configuration stays configuration-only. Destructive cleanup
+                              and Run AAP Install happen in the Bootstrap Console guided workflow.
+                              Complete the confirmation phrase and acknowledgement here first.
+                            </div>
+                            {aapInstallDiscovery.cleanupResult && (() => {
+                              const result = aapInstallDiscovery.cleanupResult;
+                              const summary = result.summary
+                                || summarizeCleanupResourceResults(result);
+                              return (
+                                <div style={{ fontSize: 12, marginTop: 8 }}>
+                                  <div style={{ fontWeight: 600 }}>
+                                    {result.cleanupVerified
+                                      ? 'Cleanup verified — ready for Fresh Install.'
+                                      : (result.inProgress
+                                        ? 'Cleanup in progress…'
+                                        : 'Cleanup incomplete')}
+                                  </div>
+                                  <div style={{ color: mutedTextColor }}>
+                                    Removed by this operation: {summary.removedCount || 0}
+                                    {' · '}Already gone: {summary.alreadyGoneCount || 0}
+                                    {' · '}Failed: {summary.failedCount || 0}
+                                    {result.replay ? ' · replayed prior operation' : ''}
+                                    {result.alreadyClear ? ' · plan already clear (no delete)' : ''}
+                                  </div>
+                                  {Array.isArray(result.failed) && result.failed.length > 0 && (
+                                    <ul style={{ margin: '4px 0 0', paddingLeft: 18, color: '#c9190b' }}>
+                                      {result.failed.slice(0, 12).map((item) => (
+                                        <li key={`${item.kind}-${item.name}`}>
+                                          {item.kind}/{item.name}: {item.error || 'failed'}
+                                        </li>
+                                      ))}
+                                    </ul>
+                                  )}
+                                  {!result.cleanupVerified && !result.inProgress && (
+                                    <div style={{ marginTop: 6 }}>
+                                      Remaining resources may still block Fresh Install.
+                                      Use Discover existing AAP resources (Refresh Discovery) —
+                                      cleanup will not auto-retry deletion.
+                                    </div>
+                                  )}
+                                </div>
+                              );
+                            })()}
+                            {Array.isArray(aapInstallDiscovery.cleanupHistory)
+                              && aapInstallDiscovery.cleanupHistory.length > 0 && (
+                              <div style={{ fontSize: 11, color: mutedTextColor, marginTop: 8 }}>
+                                <div style={{ fontWeight: 600 }}>Cleanup Run History</div>
+                                <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                                  {aapInstallDiscovery.cleanupHistory.slice(0, 5).map((line) => (
+                                    <li key={line}>{line}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                            {!cleanupEnablement.canExecute && cleanupEnablement.missing.length > 0 && (
+                              <div style={{ fontSize: 12, color: '#c9190b', marginTop: 6 }}>
+                                Execute cleanup is disabled:
+                                <ul style={{ margin: '4px 0 0', paddingLeft: 18 }}>
+                                  {cleanupEnablement.missing.map((msg) => (
+                                    <li key={msg}>{msg}</li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
+                          </div>
+                              </>
+                            );
+                          })()}
+                        </div>
+                      )}
+                      {(() => {
+                        const gate = assessAapInstallModeGate({
+                          cfg: aapCfg,
+                          inventory: aapInstallDiscovery.inventory,
+                          installTarget: 'openshift'
+                        });
+                        if (!gate.blockers.length && !gate.warnings.length) return null;
+                        return (
+                          <div style={{ marginTop: 8, fontSize: 12 }}>
+                            {gate.blockers.map((b) => (
+                              <div key={b} style={{ color: '#c9190b' }}>{b}</div>
+                            ))}
+                            {gate.warnings.map((w) => (
+                              <div key={w} style={{ color: '#8a6d3b' }}>{w}</div>
+                            ))}
+                          </div>
+                        );
+                      })()}
                     </div>
 
                     <div>
@@ -20390,7 +23138,7 @@ replace: console=tty0`}</pre>
         <>
           <Title headingLevel="h2">Install OpenShift</Title>
           <p style={{ color: mutedTextColor, marginBottom: '12px', fontSize: '13px' }}>
-            Target the cluster, configure nodes, then continue to Step 5 Review &amp; Validate. Bootstrap runs on Step 6.
+            Describe the cluster and its nodes, then validate, preview and download the installation files here. Step 5 reviews the same settings. Bootstrap does not install OpenShift.
           </p>
           {renderAgentInstallerConfig({ workspace: true })}
         </>
@@ -20655,8 +23403,11 @@ replace: console=tty0`}</pre>
                         const file = event.target.files?.[0];
                         if (!file) return;
                         if (file.size > 120000) {
-                          // eslint-disable-next-line no-alert
-                          alert('Icon is larger than 120KB. Resize it or use the bundled ADO logo — Dev Spaces ConfigMaps are limited to ~1MB.');
+                          askConfirm({
+                            title: 'Icon is too large',
+                            message: 'Icon is larger than 120KB. Resize it or use the bundled ADO logo — Dev Spaces ConfigMaps are limited to ~1MB.',
+                            notice: true
+                          });
                           return;
                         }
                         const reader = new FileReader();
@@ -21015,7 +23766,7 @@ replace: console=tty0`}</pre>
             <Title headingLevel="h3">Standalone RHEL GitLab</Title>
             <p style={{ color: mutedTextColor }}>
               Example values (not defaults): hostname <code>gitlab.example.com</code>,
-              root password <code>redhat123</code>, edition CE. Prefer gitlab-ce unless licensed for EE.
+              edition CE. The root password has no default; you must set it. Prefer gitlab-ce unless licensed for EE.
             </p>
           </GridItem>
           {renderTextField('VM hostname', 'component_config.gitlab.standalone_hostname', 'text')}
@@ -21207,6 +23958,8 @@ replace: console=tty0`}</pre>
         return renderAwsConfig();
       case 'provision':
         return renderProvisionConfig();
+      case 'openshift_virt':
+        return renderOpenshiftVirtConfig();
       case 'jira':
         return renderJiraConfig();
       case 'zabbix':
@@ -21444,7 +24197,9 @@ ${vaultYaml}
 
     ['rhel', 'patching', 'aws', 'provision', 'satellite'].forEach(group => {
       if (!platforms.includes(group)) return;
-      if (PLATFORM_GROUP_ITEMS.includes(group)) {
+      // Provisioning is a platform, not a component: its apps (OpenShift Virt VM,
+      // AWS instance) are the selectable items. The group id stays in components[].
+      if (isStep4GroupShell(group)) {
         push({
           id: group,
           kind: 'group',
@@ -21593,13 +24348,6 @@ ${vaultYaml}
 
   const renderWizardRequired = stepId => {
     const missing = new Set(wizardRequirements(data)[stepId] || []);
-    if (stepId === 'components') {
-      return (
-        <div style={{ color: mutedTextColor, fontSize: '13px', marginTop: '8px' }}>
-          Optional. A red asterisk marks a field that is required for an option you turned on.
-        </div>
-      );
-    }
     const labels = stepId === 'core'
       ? ['Environment name', 'Domain', 'at least one target platform']
       : stepId === 'git'
@@ -21777,6 +24525,26 @@ ${vaultYaml}
       openEdit(item, first);
     };
 
+    /** "What does this do?" / "Configuration help" / "Troubleshooting" for one component. */
+    const renderComponentHelpLinks = item => componentHelpLinks(item.id).map(link => (
+      <button
+        key={link.text}
+        type="button"
+        className="ado-step4-catalog-docs"
+        title={link.title}
+        data-help-link={link.kind === 'ask' ? 'ask' : `docs:${link.section}`}
+        onClick={() => {
+          if (link.kind === 'ask') {
+            askAbout(item);
+          } else {
+            openDocumentation({ path: link.path, section: link.section });
+          }
+        }}
+      >
+        {link.text}
+      </button>
+    ));
+
     const askAbout = (item) => {
       const helpId = `component.${item.id}`;
       const seeded = uiHelpAsk(helpId);
@@ -21808,7 +24576,6 @@ ${vaultYaml}
             </div>
             {componentOpen && (
             <>
-            {renderWizardRequired('components')}
             {!activeStep4Platforms().length && (
               <p style={{ color: '#c9190b', fontSize: '13px' }}>
                 Select at least one platform in Step 1 so components are available here.
@@ -21816,10 +24583,9 @@ ${vaultYaml}
             )}
 
             <section className="ado-setup-section ado-step4-profile-section" aria-labelledby="ado-step4-profiles">
-              <h3 id="ado-step4-profiles" className="ado-setup-section-title">Automation Profile</h3>
-              <p style={{ color: mutedTextColor, fontSize: '13px', margin: '0 0 10px' }}>
-                Profiles help select related components automatically.
-              </p>
+              <h3 id="ado-step4-profiles" className="ado-setup-section-title">
+                {labelWithHelp('Automation Profile', 'Profiles help select related components automatically.')}
+              </h3>
               <BootstrapProfiles
                 key={`step4-profiles-${profileImportKey}`}
                 data={data}
@@ -22017,17 +24783,7 @@ ${vaultYaml}
                           <Button variant="secondary" onClick={() => openEdit(item)}>
                             Edit
                           </Button>
-                          <Button variant="secondary" onClick={() => askAbout(item)}>
-                            Ask Assistant
-                          </Button>
-                          <button
-                            type="button"
-                            className="ado-step4-catalog-docs"
-                            title={`Open documentation for ${item.label}`}
-                            onClick={() => openDocumentation({ componentId: item.id, category: 'components' })}
-                          >
-                            Docs
-                          </button>
+                          {renderComponentHelpLinks(item)}
                         </div>
                       </div>
 
@@ -22091,12 +24847,7 @@ ${vaultYaml}
                           <div className="ado-step4-editor-head">
                             <strong>{item.label}</strong>
                             <div style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
-                              <Button
-                                variant="secondary"
-                                onClick={() => openDocumentation({ componentId: item.id, category: 'components' })}
-                              >
-                                Documentation
-                              </Button>
+                              {renderComponentHelpLinks(item)}
                               <Button
                                 variant="link"
                                 isInline
@@ -22571,16 +25322,44 @@ ${vaultYaml}
     </>
   );
 
+  const submittedConsoleViewRaw = resolveSubmittedExecutionConsoleView({
+    bootstrapConfigStale,
+    bootstrapStatus,
+    lastBootstrapResult,
+    componentPlan,
+    events,
+    preview,
+    playbookExecutionStatus,
+    playbooksExecutedOnce,
+    workflowProgressSnapshot
+  });
+  // A finished run is history for a focused request that has not been submitted: the request
+  // starts idle, with none of that run's progress, and that run never blocks it.
+  const priorRunIsHistory = isPriorRunHistory({
+    kind: focusedKind,
+    phase: focusedPhase,
+    bootstrapStatus: submittedConsoleViewRaw.consoleBootstrapStatus,
+    lastBootstrapResult
+  });
+  const submittedConsoleView = priorRunIsHistory
+    ? consoleViewWithoutPriorRun(submittedConsoleViewRaw)
+    : submittedConsoleViewRaw;
+  const presentedBootstrapStatus = priorRunIsHistory ? BOOTSTRAP_STATUS.idle : bootstrapStatus;
+  const priorRunInfo = focusedKind !== 'legacy'
+    ? describePriorRun(pickPriorRun(
+      priorRuns,
+      focusedPhase !== RUN_PHASE.none
+        ? (lastBootstrapResult?.runId || focusedAcceptedRunId || '')
+        : ''
+    ))
+    : null;
   const workflowSimulation = simulationMode
-    || (!bootstrapConfigStale && lastBootstrapResult?.mode === 'simulation')
-    || (!bootstrapConfigStale && lastBootstrapResult?.simulation === true);
-  // Workflow progress must track the current console run — never a prior Bootstrap
-  // after the form fingerprint diverged (avoids empty Git-push bars on Complete).
-  const consoleBootstrapStatus = bootstrapConfigStale && bootstrapStatus !== BOOTSTRAP_STATUS.running
-    ? BOOTSTRAP_STATUS.idle
-    : bootstrapStatus;
-  const consoleComponentPlan = bootstrapConfigStale ? null : componentPlan;
-  const consoleWorkflowLog = bootstrapConfigStale ? '' : `${events || ''}\n${preview || ''}`;
+    || (lastBootstrapResult?.mode === 'simulation')
+    || (lastBootstrapResult?.simulation === true);
+  // Always show the submitted run — draft divergence is a banner, not a wipe.
+  const consoleBootstrapStatus = submittedConsoleView.consoleBootstrapStatus;
+  const consoleComponentPlan = submittedConsoleView.consoleComponentPlan;
+  const consoleWorkflowLog = submittedConsoleView.consoleWorkflowLog;
   const ocpOpts = data.component_options?.openshift || [];
   const clusterPrepDuringBootstrap = Boolean(
     (
@@ -22604,13 +25383,12 @@ ${vaultYaml}
   );
   const includePlaybookExecution = data.aap?.enabled === false
     && !workflowSimulation
-    && !bootstrapConfigStale
     && (
-      playbookExecutionStatus === 'running'
-      || playbookExecutionStatus === 'failed'
-      || playbookExecutionStatus === 'complete'
-      || playbooksExecutedOnce
-      || Boolean(componentPlan)
+      submittedConsoleView.consolePlaybookExecutionStatus === 'running'
+      || submittedConsoleView.consolePlaybookExecutionStatus === 'failed'
+      || submittedConsoleView.consolePlaybookExecutionStatus === 'complete'
+      || submittedConsoleView.consolePlaybooksExecutedOnce
+      || Boolean(consoleComponentPlan)
     );
   const liveWorkflowRows = markWorkflowRows(
     bootstrapWorkflowRows(data, {
@@ -22637,14 +25415,15 @@ ${vaultYaml}
       : consoleBootstrapStatus,
     {
       simulation: workflowSimulation,
-      playbookExecutionStatus: bootstrapConfigStale ? 'idle' : playbookExecutionStatus,
-      playbooksExecutedOnce: bootstrapConfigStale ? false : playbooksExecutedOnce
+      playbookExecutionStatus: submittedConsoleView.consolePlaybookExecutionStatus,
+      playbooksExecutedOnce: submittedConsoleView.consolePlaybooksExecutedOnce
     }
   );
   const workflowRows = resolveDisplayedWorkflowRows({
     liveRows: liveWorkflowRows,
-    snapshot: bootstrapConfigStale ? null : workflowProgressSnapshot,
-    isRunning: bootstrapStatus === BOOTSTRAP_STATUS.running
+    snapshot: submittedConsoleView.consoleWorkflowSnapshot,
+    isRunning: consoleBootstrapStatus === BOOTSTRAP_STATUS.running
+      || bootstrapStatus === BOOTSTRAP_STATUS.running
   });
   const workflowActive = workflowActiveRows(workflowRows);
   const workflowSkippedLabels = simulationSkippedLabels(workflowRows);
@@ -22654,12 +25433,12 @@ ${vaultYaml}
   );
   const consoleFailureSummary = shouldShowActiveFailureUi({
     bootstrapStatus: consoleBootstrapStatus,
-    playbookExecutionStatus: bootstrapConfigStale ? 'idle' : playbookExecutionStatus
+    playbookExecutionStatus: submittedConsoleView.consolePlaybookExecutionStatus
   })
     ? buildConsoleFailureSummary({
       logText: consoleWorkflowLog,
-      eventsText: bootstrapConfigStale ? '' : (events || ''),
-      status: workflowRows.some((row) => row.state === 'failed') || bootstrapStatus === 'failed'
+      eventsText: events || '',
+      status: workflowRows.some((row) => row.state === 'failed') || consoleBootstrapStatus === 'failed'
         ? 'failed'
         : consoleBootstrapStatus,
       exitCode: activeRunExitCode({
@@ -22673,17 +25452,17 @@ ${vaultYaml}
     })
     : null;
   const consoleResultLabel = resolveConsoleResultLabel({
-    status: bootstrapStatus === BOOTSTRAP_STATUS.interrupted
+    status: presentedBootstrapStatus === BOOTSTRAP_STATUS.interrupted
       ? 'interrupted'
-      : (workflowRows.some((row) => row.state === 'failed') || bootstrapStatus === 'failed'
+      : (workflowRows.some((row) => row.state === 'failed') || presentedBootstrapStatus === 'failed'
         ? 'failed'
         : consoleBootstrapStatus),
     playbookCounts: consolePlaybookCounts,
     workflowRows
   });
-  const workflowBadge = bootstrapStatus === BOOTSTRAP_STATUS.interrupted
+  const workflowBadge = presentedBootstrapStatus === BOOTSTRAP_STATUS.interrupted
     ? 'interrupted'
-    : workflowRows.some((row) => row.state === 'failed') || bootstrapStatus === 'failed'
+    : workflowRows.some((row) => row.state === 'failed') || presentedBootstrapStatus === 'failed'
       ? 'failed'
       : workflowActive.some((row) => row.state === 'running') || bootstrapStatus === 'running'
         ? 'running'
@@ -22699,36 +25478,104 @@ ${vaultYaml}
     interrupted: 'Cancelled'
   }[workflowBadge];
 
+  // Step 6 Execution Summary (src/executionSummary.mjs). A focused run is described by the
+  // server-reviewed plan and the accepted run, never by saved configuration.
+  const executionSummaryModel = (() => {
+    const consoleSummary = buildBootstrapConsoleSummary({
+      data,
+      activeQuickOperation,
+      quickAction,
+      bootstrapStatus: presentedBootstrapStatus,
+      simulationMode
+    });
+    let summaryPayload = data;
+    try {
+      summaryPayload = buildPreflightPayload();
+    } catch {
+      summaryPayload = data;
+    }
+    const focusedInfo = focusedKind !== 'legacy'
+      ? describeFocusedRun({
+        kind: focusedKind,
+        review: focusedReview,
+        gate: focusedGate,
+        phase: focusedPhase,
+        message: focusedRunNote
+      })
+      : null;
+    const requestedText = focusedKind !== 'legacy' && focusedReview.preview
+      ? (buildServerRunPlanView({
+        review: focusedReview, gate: focusedGate, kind: focusedKind, action: preferredOperation, runScope
+      }).view?.requested || '')
+      : '';
+    const phaseChips = [...step6PhaseStatusChips({
+      bootstrapStatus: consoleBootstrapStatus,
+      aapEnabled: data.aap?.enabled !== false,
+      componentPlan: consoleComponentPlan,
+      playbooksExecutedOnce: bootstrapConfigStale ? false : playbooksExecutedOnce,
+      playbookExecutionStatus: bootstrapConfigStale
+        ? 'idle'
+        : (bootstrapStatus === 'running' && activeRunKind === 'playbooks'
+          ? 'running'
+          : playbookExecutionStatus),
+      simulationMode
+    }), ...(data.aap?.enabled === false && !simulationMode
+      ? [{
+        id: 'mode',
+        label: 'Mode',
+        value: preferredOperation === 'install-aap' ? 'Install AAP (local generate)' : 'No AAP'
+      }]
+      : [])];
+    const runId = focusedKind !== 'legacy'
+      ? (focusedAcceptedRunId || bootstrapRunMeta?.runId || lastBootstrapResult?.runId || '')
+      : (bootstrapRunMeta?.runId || lastBootstrapResult?.runId || '');
+    return buildExecutionSummary({
+      kind: focusedKind,
+      focusedInfo,
+      review: focusedReview,
+      requestedText,
+      legacy: {
+        operationLabel: consoleSummary.selectionLabel,
+        selectionDetail: consoleSummary.selectionDetail,
+        targetApiHost: consoleSummary.targetApiHost,
+        plannedSummary: buildPlannedAutomationSummary({
+          data: summaryPayload,
+          preferredOperation,
+          bootstrapStatus: consoleBootstrapStatus,
+          bootstrapConfigStale
+        }),
+        editOperation: isInstallConfigureOperation(consoleSummary.preferredOperation)
+          ? consoleSummary.preferredOperation
+          : null
+      },
+      status: presentedBootstrapStatus,
+      simulationMode,
+      data,
+      run: {
+        runId,
+        elapsed: bootstrapRuntime || formatElapsedMs(bootstrapRunMeta?.startedAt) || '',
+        runtime: bootstrapRuntime || '',
+        fingerprint: bootstrapRunMeta?.fingerprintDigest || '',
+        lastEvent: String(lastEventLineFrom(events) || '').slice(0, 120)
+      },
+      workflowRows,
+      phaseChips
+    });
+  })();
+
   return (
     <>
     <AdoAssistant
       open={assistantOpen}
       onClose={() => { setAssistantOpen(false); document.getElementById("ado-assistant-toggle")?.focus(); }}
       onShow={showAssistantStep}
-      onOpenDoc={docPath => {
-        const raw = String(docPath || '').replace(/\\/g, '/');
-        if (!raw) {
+      onOpenDoc={(docPath, section = '') => {
+        const target = assistantDocTarget(docPath, section);
+        if (!target.path) {
           openDocumentation();
           return;
         }
-        if (raw.startsWith('infra.automation_development_office/') || raw.includes('/roles/')) {
-          openDocumentation({
-            path: raw.startsWith('infra.') ? raw : `infra.automation_development_office/${raw}`,
-            category: 'components'
-          });
-          return;
-        }
-        const path = raw.startsWith('ado-preflight-ui/') ? raw : `ado-preflight-ui/${raw.replace(/^\//, '')}`;
-        const category = /troubleshooting/i.test(path)
-          ? 'troubleshooting'
-          : /known-bugs/i.test(path)
-            ? 'known-bugs'
-            : /install-|onboarding/i.test(path)
-              ? 'install-onboard'
-              : /configure-|git-configuration/i.test(path)
-                ? 'platform-guides'
-                : 'getting-started';
-        openDocumentation({ path, category });
+        openDocumentation(target);
       }}
       seedMessage={assistantExplain}
       onSeedConsumed={() => setAssistantExplain(null)}
@@ -22776,6 +25623,7 @@ ${vaultYaml}
                   preferredOperation: stepPreferredOperation,
                   installAapTarget,
                   openshiftConfigureReview,
+                  aapInstallDiscoveryInventory: aapInstallDiscovery.inventory,
                   bootstrapStatus,
                   hasConfiguredSecret,
                   openshiftConnectionMissing,
@@ -23317,6 +26165,117 @@ ${vaultYaml}
             onCancel={closeVaultJsonDialog}
             onConfirm={confirmVaultJsonDialog}
           />
+          {confirmDialogElement}
+          {selectionConfirm && (
+            <Modal
+              variant={ModalVariant.small}
+              isOpen
+              onClose={() => setSelectionConfirm(null)}
+              aria-label="Confirm Step 4 selection changes"
+              data-testid="selection-change-confirm"
+            >
+              <ModalHeader title="Save configuration only, or also change Step 4?" />
+              <ModalBody>
+                {selectionConfirm.stale && (
+                  <Alert variant="warning" isInline isPlain title="Step 4 changed while this was open. Please confirm again." style={{ marginBottom: '8px' }} />
+                )}
+                <p style={{ marginTop: 0 }}>
+                  Step 4 decides which components and options are selected. Something you toggled in{' '}
+                  {operationLabel(selectionConfirm.action)} would change it:
+                </p>
+                <ul style={{ margin: '0 0 12px', paddingLeft: '18px', fontSize: '13px' }}>
+                  {selectionConfirm.changes.map(item => (
+                    <li key={`${item.change}:${item.kind}:${item.group}/${item.id}`}>
+                      {item.change === 'added' ? 'Select' : 'Deselect'} {item.kind === 'app' ? 'component' : 'option'}{' '}
+                      <code>{item.group}/{item.id}</code>
+                    </li>
+                  ))}
+                </ul>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <Button
+                    variant="secondary"
+                    data-testid="selection-change-hold"
+                    onClick={() => saveQuickActionAndContinueToReview(selectionConfirm.action, {
+                      selectionDecision: 'hold',
+                      runScopeMode: selectionConfirm.runScopeMode || undefined
+                    })}
+                  >
+                    Save configuration only: preserve Step 4 selections
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    data-testid="selection-change-apply"
+                    onClick={() => saveQuickActionAndContinueToReview(selectionConfirm.action, {
+                      selectionDecision: 'apply',
+                      confirmedSelectionKey: selectionChangesKey(selectionConfirm.changes),
+                      runScopeMode: selectionConfirm.runScopeMode || undefined
+                    })}
+                  >
+                    Apply selection changes: update only the items listed above
+                  </Button>
+                </div>
+                <p style={{ fontSize: '12px', color: mutedTextColor, marginBottom: 0 }}>
+                  Saving configuration only keeps everything else you edited and drops just these selection changes.
+                  Applying changes only the items listed above, one at a time, on top of the current Step 4 selection.
+                  No other component is touched.
+                </p>
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="link" onClick={() => setSelectionConfirm(null)}>Keep editing</Button>
+              </ModalFooter>
+            </Modal>
+          )}
+          {scopeChoice && (
+            <Modal
+              variant={ModalVariant.small}
+              isOpen
+              onClose={() => setScopeChoice(null)}
+              aria-label="Choose what this run covers"
+              data-testid="run-scope-choice"
+            >
+              <ModalHeader title="What should this run cover?" />
+              <ModalBody>
+                <p style={{ marginTop: 0 }}>
+                  You also selected these components in Step 4. Your selection is not changed by this choice.
+                </p>
+                <ul style={{ margin: '0 0 12px', paddingLeft: '18px', fontSize: '13px' }}>
+                  {scopeChoice.unrelated.map(item => (
+                    <li key={item.id}>{item.label}</li>
+                  ))}
+                </ul>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+                  <Button
+                    variant="secondary"
+                    data-testid="run-scope-quick-only"
+                    onClick={() => saveQuickActionAndContinueToReview(scopeChoice.action, { runScopeMode: 'quick-only', selectionDecision: scopeChoice.selectionDecision, confirmedSelectionKey: scopeChoice.confirmedSelectionKey })}
+                  >
+                    {operationLabel(scopeChoice.action)} only
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    data-testid="run-scope-quick-plus-selected"
+                    onClick={() => saveQuickActionAndContinueToReview(scopeChoice.action, { runScopeMode: 'quick-plus-selected', selectionDecision: scopeChoice.selectionDecision, confirmedSelectionKey: scopeChoice.confirmedSelectionKey })}
+                  >
+                    {operationLabel(scopeChoice.action)} plus the selected components
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    data-testid="run-scope-wizard"
+                    onClick={() => saveQuickActionAndContinueToReview(scopeChoice.action, { runScopeMode: 'wizard', selectionDecision: scopeChoice.selectionDecision, confirmedSelectionKey: scopeChoice.confirmedSelectionKey })}
+                  >
+                    Run everything saved (current behavior)
+                  </Button>
+                </div>
+                <p style={{ fontSize: '12px', color: mutedTextColor, marginBottom: 0 }}>
+                  For the first two, Step 5 asks the server to review exactly what would run, and Bootstrap runs only
+                  what the server reviewed. Anything you leave out stays saved for future runs.
+                </p>
+              </ModalBody>
+              <ModalFooter>
+                <Button variant="link" onClick={() => setScopeChoice(null)}>Keep editing</Button>
+              </ModalFooter>
+            </Modal>
+          )}
           {importOperationChoice?.ops?.length > 1 && (
             <Modal
               variant={ModalVariant.small}
@@ -23370,6 +26329,7 @@ ${vaultYaml}
                 initialCategory={docsFocus.category}
                 initialComponentId={docsFocus.componentId}
                 initialQuery={docsFocus.query}
+                initialSection={docsFocus.section}
                 onAskAssistant={(ask) => {
                   setAssistantSeedAsk(ask);
                   openAssistantDrawer();
@@ -23432,6 +26392,7 @@ ${vaultYaml}
                     openAssistantDrawer();
                   }}
                   onOpenStep6={() => { setSupportWorkspace(null); goInit('execution'); }}
+                  onOpenDoc={openDocumentation}
                 />
               </CardBody>
             </Card>
@@ -23443,7 +26404,13 @@ ${vaultYaml}
             <Card style={{ ...cardStyle, marginBottom: '12px' }} className="ado-qa-toolbar-card">
               <CardBody>
                 <div className="ado-qa-toolbar">
-                  <Button variant="link" isInline onClick={closeQuickAction}>← Back to Wizard</Button>
+                  <Button
+                    variant="link"
+                    isInline
+                    onClick={() => closeQuickAction({ discard: !isInstallConfigureOperation(quickAction) })}
+                  >
+                    ← Back to Wizard
+                  </Button>
                   {!isInstallConfigureOperation(quickAction) && (
                     <div className="ado-qa-toolbar-actions">
                       <Button variant="secondary" onClick={reviewQuickAction}>Review Configuration</Button>
@@ -23451,6 +26418,56 @@ ${vaultYaml}
                     </div>
                   )}
                 </div>
+                {isInstallConfigureOperation(quickAction) && (
+                  <p style={{ color: mutedTextColor, fontSize: '12px', margin: '8px 0 0' }}>
+                    Unsaved edits here are kept while you look at other steps. They are dropped when you refresh the page.
+                  </p>
+                )}
+                {quickAction === 'configure-aap' && isStandaloneRun(wizardData) && (
+                  <Alert
+                    variant="info"
+                    isInline
+                    isPlain
+                    title="Saved setting: Run AAP tabs only is on"
+                    data-testid="hub-only-saved-notice"
+                    style={{ marginTop: 8 }}
+                  >
+                    A run from here skips components and Controller apply. Nothing was changed by opening
+                    this page. Turn it off on the Hub tab for a full Bootstrap.
+                  </Alert>
+                )}
+                {draftConflicts.length > 0 && (
+                  <Alert
+                    variant="warning"
+                    isInline
+                    title="Some of your unsaved edits were not re-applied"
+                    data-testid="draft-edit-conflicts"
+                    style={{ marginTop: 8 }}
+                  >
+                    <p style={{ margin: '0 0 6px' }}>
+                      The saved value changed after you made these edits, so neither version was chosen for you.
+                      The saved value is shown now.
+                    </p>
+                    <ul style={{ margin: 0, paddingLeft: 18, fontSize: 13 }}>
+                      {draftConflicts.map(conflict => (
+                        <li key={conflict.path} style={{ marginBottom: 6 }}>
+                          <code>{conflict.path}</code>
+                          {conflict.secret
+                            ? ' (secret: values are not shown)'
+                            : ` — saved: ${conflict.savedDisplay}; your edit: ${conflict.mineDisplay}`}
+                          {' '}
+                          <Button variant="link" isInline onClick={() => useMyUnsavedValue(conflict.path)}>
+                            Use my edit
+                          </Button>
+                          {' · '}
+                          <Button variant="link" isInline onClick={() => keepSavedValue(conflict.path)}>
+                            Keep saved value
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  </Alert>
+                )}
                 {!isInstallConfigureOperation(quickAction) && (
                   <p style={{ color: mutedTextColor, fontSize: '13px', margin: '10px 0 0' }}>
                     Draft workspace. Back to Wizard discards this draft. Save Configuration copies reviewed fields into the wizard for a later Run Bootstrap.
@@ -23560,7 +26577,7 @@ ${vaultYaml}
               </CardBody>
             </Card>
           )}
-          {!supportWorkspace && (((initStep === 'setup' || initStep === 'platforms' || initStep === 'configure') && !quickAction) || (quickConfigure && quickAction === 'configure-aap')) && (
+          {!supportWorkspace && (((initStep === 'setup' || initStep === 'platforms') && !quickAction) || (quickConfigure && quickAction === 'configure-aap')) && (
           <Card style={cardStyle}>
             <CardBody>
               <div id="assistant-core-environment">
@@ -23570,7 +26587,6 @@ ${vaultYaml}
                     <Title headingLevel="h2">
                       {initStep === 'setup' && labelWithHelp('Environment & Platform Selection', '', 'wizard.step1')}
                       {initStep === 'platforms' && labelWithHelp('Platform Configuration', '', 'wizard.step3')}
-                      {initStep === 'configure' && labelWithHelp('Components & Profiles', '', 'wizard.step4')}
                     </Title>
                     {initStep === 'setup' && (
                       <p className="ado-setup-lead">
@@ -23606,7 +26622,7 @@ ${vaultYaml}
                     <Grid hasGutter>
                       <GridItem span={6}>
                         <FormGroup
-                          label={labelWithHelp('Environment name', 'Primary environment type written under group_vars/all/<name>.', 'wizard.step1')}
+                          label={labelWithHelp('Environment name', 'Primary environment type written under group_vars/all/<name>.', 'step1.environment')}
                           isRequired
                         >
                           <TextInput
@@ -23619,7 +26635,7 @@ ${vaultYaml}
                       </GridItem>
                       <GridItem span={6}>
                         <FormGroup
-                          label={labelWithHelp('Domain', 'Base infrastructure domain used for derived hostnames.', 'wizard.step1')}
+                          label={labelWithHelp('Domain', 'Base infrastructure domain used for derived hostnames.', 'step1.environment')}
                           isRequired
                         >
                           <TextInput
@@ -23644,7 +26660,8 @@ ${vaultYaml}
                                 <code>group_vars/all/&lt;primary&gt;</code> into each other selected name.
                                 Leave it off to keep these as job-template survey choices only.
                               </p>
-                            </>
+                            </>,
+                            'step1.additional_environments'
                           )}
                         >
                           <div className="ado-setup-checkbox-row">
@@ -23745,7 +26762,7 @@ ${vaultYaml}
                           label={labelWithHelp(
                             'Connectivity',
                             'Independent of TLS certificate verification. Disconnected does not skip certificate validation.',
-                            'wizard.step1'
+                            'step1.deployment_setup'
                           )}
                         >
                           <Radio
@@ -23778,7 +26795,7 @@ ${vaultYaml}
                         </FormGroup>
                       </GridItem>
                       <GridItem span={6}>
-                        <FormGroup label="Ansible Automation Platform" isRequired>
+                        <FormGroup label={labelWithHelp('Ansible Automation Platform', '', 'step1.aap_mode')} isRequired>
                           <Radio
                             id="core-using-aap"
                             name="core-aap-mode"
@@ -23793,9 +26810,6 @@ ${vaultYaml}
                             isChecked={data.aap?.enabled === false && !installAapMode}
                             onChange={() => setCoreAapChoice('not')}
                           />
-                          <p style={{ color: mutedTextColor, fontSize: '12px', margin: '8px 0 0' }}>
-                            Install AAP and Install OpenShift stay under Quick Actions.
-                          </p>
                         </FormGroup>
                       </GridItem>
                     </Grid>
@@ -23804,7 +26818,9 @@ ${vaultYaml}
 
                 <GridItem span={12}>
                   <section className="ado-setup-section" aria-labelledby="ado-setup-platforms">
-                    <h3 id="ado-setup-platforms" className="ado-setup-section-title">Target Platforms</h3>
+                    <h3 id="ado-setup-platforms" className="ado-setup-section-title">
+                      {labelWithHelp('Target Platforms', '', 'step1.target_platforms')}
+                    </h3>
                     <BootstrapProfiles
                       data={data}
                       isDark={isDark}
@@ -23840,7 +26856,7 @@ ${vaultYaml}
                         <FormGroup
                           label={labelWithHelp(
                             'Vault password',
-                            'Required for every bootstrap run. Written to .vault_pass and aap.vault_password.',
+                            'Required for every bootstrap run. Used through a temporary file outside Git; saved as aap.vault_password.',
                             'step1.automation_security'
                           )}
                           isRequired
@@ -23850,7 +26866,7 @@ ${vaultYaml}
                               type={showVaultPassword ? 'text' : 'password'}
                               value={data.aap.vault_password}
                               onChange={(_, v) => set('aap.vault_password', v)}
-                              placeholder="Required — no silent redhat123 default"
+                              placeholder="Required password"
                             />
                             <Button
                               variant="secondary"
@@ -23858,10 +26874,21 @@ ${vaultYaml}
                             >
                               {showVaultPassword ? 'Hide' : 'Show'}
                             </Button>
+                            <Button variant="primary" onClick={generateVaultPasswordClick}>
+                              Generate
+                            </Button>
                           </div>
+                          <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
+                            {VAULT_PASSWORD_HELP}
+                          </div>
+                          {vaultGenerateError && (
+                            <div style={{ color: '#c9190b', fontSize: '12px', marginTop: '4px' }}>
+                              {vaultGenerateError}
+                            </div>
+                          )}
                           {!String(data.aap.vault_password || '').trim() && (
                             <div style={{ color: '#c9190b', fontSize: '12px', marginTop: '4px' }}>
-                              Required for bootstrap encrypt and .vault_pass.
+                              Required.
                             </div>
                           )}
                         </FormGroup>
@@ -23882,10 +26909,6 @@ ${vaultYaml}
                                   </div>
                                 </div>
                                 <div className="ado-tls-summary-actions">
-                                  <FeatureStatusBadge
-                                    status={FEATURE_STATUS.under_construction}
-                                    reason="Under Construction — global TLS preference does not update all connections yet."
-                                  />
                                   <Button
                                     variant="secondary"
                                     isSmall
@@ -23899,7 +26922,7 @@ ${vaultYaml}
                               {!tlsAdvancedOpen && (
                                 <p className="ado-tls-summary-note">
                                   Connection-specific TLS settings remain available in their configuration forms.
-                                  The global apply-to-all option is still under construction.
+                                  Open Advanced to set Skip TLS verify on every connection at once.
                                 </p>
                               )}
                               {tlsAdvancedOpen && (
@@ -23927,33 +26950,20 @@ ${vaultYaml}
                                       </tbody>
                                     </table>
                                   </div>
-                                  <Grid hasGutter style={{ marginTop: '12px' }}>
-                                    <GridItem span={8}>
-                                      <Checkbox
-                                        id="tls-pref-default-skip"
-                                        label="Preferred default for new connections: Skip TLS verify (UI preference only)"
-                                        isChecked={data.tls_preferences?.default_skip_verify === true}
-                                        onChange={(_, checked) => set('tls_preferences.default_skip_verify', checked === true)}
-                                      />
-                                      <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
-                                        Stored in the form for later wiring. Does <strong>not</strong> change AAP, OpenShift, Git, or Keycloak rows above.
-                                      </div>
-                                    </GridItem>
-                                    <GridItem span={4} style={{ display: 'flex', alignItems: 'flex-end', justifyContent: 'flex-end' }}>
-                                      <span style={{ display: 'inline-flex', flexDirection: 'column', alignItems: 'flex-end', gap: '4px' }}>
-                                        <DisabledAction
-                                          status={FEATURE_STATUS.under_construction}
-                                          reason="Under Construction — global TLS apply-to-all is not wired."
-                                          variant="secondary"
-                                        >
-                                          Apply to all connections
-                                        </DisabledAction>
-                                        <span style={{ color: mutedTextColor, fontSize: '12px', textAlign: 'right', maxWidth: '220px' }}>
-                                          Under Construction — does not override individual Skip TLS settings.
-                                        </span>
-                                      </span>
-                                    </GridItem>
-                                  </Grid>
+                                  <div style={{ marginTop: '12px' }}>
+                                    <Checkbox
+                                      id="tls-pref-default-skip"
+                                      label="Skip TLS verify on all connections"
+                                      isChecked={tls.preference.state === 'all' ? true : (tls.preference.state === 'mixed' ? null : false)}
+                                      onChange={(_, checked) => setData(prev => applyGlobalSkipTls(prev, checked === true))}
+                                    />
+                                    <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
+                                      {tls.preference.state === 'mixed'
+                                        ? 'Mixed: some connections skip verification and some do not. Checking this sets all of them to yes; unchecking sets all to no.'
+                                        : 'Checking sets every connection above to yes; unchecking sets every one to no. A connection changed afterwards in its own form keeps its own value.'}
+                                      {' '}Skipping verification trusts any certificate, so leave it off for connections that have a valid certificate.
+                                    </div>
+                                  </div>
                                 </div>
                               )}
                             </div>
@@ -24047,22 +27057,27 @@ ${vaultYaml}
                         {activePlatformTab === 'aap' && data.aap?.enabled !== false && (
                           <>
                             {renderWizardRequired('aap')}
+                            {renderStepHelpLinks('platform.aap', { troubleshooting: 'ado-preflight-ui/docs/preflight-user-guide/troubleshooting.md' })}
                             {renderAapGeneralConfiguration()}
                             {renderWizardContinue('aap')}
                           </>
                         )}
                         {activePlatformTab === 'openshift' && (
                           <>
+                            {renderStepHelpLinks('platform.openshift', { troubleshooting: 'ado-preflight-ui/docs/preflight-user-guide/troubleshooting.md' })}
                             {renderOpenShiftIntegration({ showIntro: false })}
                           </>
                         )}
                         {['rhel', 'satellite', 'patching', 'aws', 'provision'].includes(activePlatformTab) && (
-                          <p style={{ color: mutedTextColor, fontSize: '13px', margin: 0 }}>
-                            Platform connection and day-2 fields for this target are configured with the
-                            component catalog. Choose an automation profile and components in
-                            {' '}
-                            <strong>Step 4 — Components & Profiles</strong>.
-                          </p>
+                          <>
+                            <p style={{ color: mutedTextColor, fontSize: '13px', margin: 0 }}>
+                              Platform connection and day-2 fields for this target are configured with the
+                              component catalog. Choose an automation profile and components in
+                              {' '}
+                              <strong>Step 4 — Components & Profiles</strong>.
+                            </p>
+                            {renderStepHelpLinks('platform.other')}
+                          </>
                         )}
                       </div>
                     </>
@@ -24074,18 +27089,32 @@ ${vaultYaml}
               {quickConfigure && (
               <GridItem span={12}>
                   {standaloneRun && (
-                    <div style={{
-                      color: '#795600',
-                      background: isDark ? 'rgba(240,171,0,0.12)' : 'rgba(240,171,0,0.15)',
-                      border: '1px solid #f0ab00',
-                      borderRadius: '8px',
-                      padding: '10px 12px',
-                      fontSize: '13px',
-                      marginBottom: '12px'
-                    }}>
-                      <strong>Run AAP tabs only (Hub/Galaxy/Auth)</strong> is enabled.
-                      Inventory, project, JT, and WT Contoller apply will be skipped.
-                      Uncheck this on the Hub tab for full Bootstrap.
+                    <div
+                      data-testid="legacy-standalone-notice"
+                      style={{
+                        color: '#795600',
+                        background: isDark ? 'rgba(240,171,0,0.12)' : 'rgba(240,171,0,0.15)',
+                        border: '1px solid #f0ab00',
+                        borderRadius: '8px',
+                        padding: '10px 12px',
+                        fontSize: '13px',
+                        marginBottom: '12px'
+                      }}
+                    >
+                      <strong>Older saved setting: Run AAP tabs only.</strong>{' '}
+                      This configuration still carries it. It does not limit a reviewed run: Configure AAP
+                      only runs the AAP settings you enabled, and a Quick Action never runs components you
+                      did not ask for. It still applies when you choose Run everything saved (Hub, Galaxy and
+                      Authentication only, no inventory, project, JT or WT apply).{' '}
+                      <Button
+                        type="button"
+                        variant="link"
+                        isInline
+                        data-testid="legacy-standalone-clear"
+                        onClick={() => setAapStandaloneRun(false)}
+                      >
+                        Clear the saved setting
+                      </Button>
                     </div>
                   )}
                   {(quickAction === 'configure-aap' || quickAction === 'onboard-aap' || quickAction === 'install-aap') && (
@@ -24177,36 +27206,11 @@ ${vaultYaml}
                   {activeAapConfigTab === 'hub' && (
                     <Grid hasGutter>
                       <GridItem span={12}>
-                        <Checkbox
-                          id="aap-standalone-run-hub"
-                          label={labelWithHelp(
-                            'Run AAP tabs only (Hub/Galaxy/Auth)',
-                            aapHelp.standaloneRun
-                          )}
-                          isChecked={standaloneRun}
-                          isDisabled={data.git?.vars_only === true}
-                          onChange={(_, v) => setAapStandaloneRun(v)}
-                        />
-                        <div style={{ color: mutedTextColor, fontSize: '12px', margin: '4px 0 8px' }}>
-                          Optional. Off = full ADO Bootstrap (org, credentials, inventory, project, and
-                          JT/WT from selected automation). On = Hub/Galaxy/Auth tabs only — skips
-                          inventory, project, JT, and WT Contoller apply.
-                        </div>
-                        {standaloneRun && !aapStandaloneWorkSelected(data) && (
-                          <div style={{ color: '#f0ab00', fontSize: '13px', margin: '6px 0 8px' }}>
-                            Standalone is on but no AAP tab work is selected yet. Enable something on
-                            Install AAP, License, Hub, Galaxy, or Authentication before Run Bootstrap.
-                          </div>
-                        )}
-                        {data.git?.vars_only === true && (
-                          <div style={{ color: mutedTextColor, fontSize: '12px', margin: '4px 0 8px' }}>
-                            Disabled while Git → Vars / Vault files only is checked.
-                          </div>
-                        )}
                         <div style={{ color: mutedTextColor, fontSize: '13px', marginBottom: '8px', marginTop: '8px' }}>
                           Publish the <code>infra.automation_development_office</code> collection and/or push the ADO execution
-                          environment image into Private Automation Hub. Use <strong>Run AAP tabs only</strong> above
-                          to apply Hub/Galaxy/Authentication/Onboard without OpenShift/RHEL component playbooks.
+                          environment image into Private Automation Hub. On the next screen choose
+                          {' '}<strong>Configure AAP only</strong> to apply just the AAP settings you enabled
+                          (Hub, Galaxy, Authentication, Onboard) without OpenShift/RHEL component playbooks.
                         </div>
                         <div
                           style={{
@@ -24233,7 +27237,7 @@ ${vaultYaml}
                             <span>
                               Hub hostname
                               <span style={{ color: mutedTextColor, fontWeight: 400 }}>
-                                {' — required for Hub-only runs; defaults from General AAP Hostname URL'}
+                                {' — required to publish to Hub; defaults from General AAP Hostname URL'}
                               </span>
                             </span>
                           )}
@@ -24245,7 +27249,7 @@ ${vaultYaml}
                               hostnameFromUrl(data.aap.hostname)
                               || 'aap.example.com'
                             }
-                            isRequired={standaloneRun && (
+                            isRequired={Boolean(
                               data.aap.hub_publish_ado_collection
                               || data.aap.hub_publish_preflight_collections
                               || data.aap.hub_push_ee
@@ -24659,7 +27663,7 @@ ${vaultYaml}
                           Contoller OAuth token or admin password. Shared Hub / Galaxy API token
                           (ansible-galaxy pulls) is below. Hub collection publish on gateway AAP uses
                           Contoller OAuth, not the Hub API token. Hub and Galaxy can run together or
-                          separately; with Run AAP tabs only (Hub tab), both still apply when both are checked.
+                          separately; when both are enabled and you choose Configure AAP only, both run.
                         </div>
                         <FormGroup
                           label="Hub / Galaxy API token"
@@ -25837,6 +28841,7 @@ ${vaultYaml}
                 'git',
                 String(data.aap?.git_url || '').trim() ? 'Project Git source set' : 'Project Git source'
               )}
+              {renderStepHelpLinks('wizard.step2', { troubleshooting: 'ado-preflight-ui/docs/preflight-user-guide/git-configuration.md' })}
               {expandedSteps.git && wizardUnlocked >= wizardStepNumber('git') && (
                 <>
                   {renderWizardRequired('git')}
@@ -25853,7 +28858,23 @@ ${vaultYaml}
           )}
 
           {initStep === 'review' && !quickAction && !supportWorkspace && (() => {
-            const allIssues = Object.entries(wizardRequirements(data) || {})
+            // Requirements for what the server will run: a standalone ("AAP tabs only")
+            // run drops components, so their missing fields must not block or warn here.
+            // A run with no components (AAP tabs only, or a focused Quick Action whose server review
+            // lists none) is not asked for a target platform or for component fields. That keeps this
+            // list from contradicting the server's "Problems to fix: none". A full Bootstrap is
+            // validated exactly as before.
+            const reviewCarriesComponents = runCarriesComponents({
+              kind: focusedKind,
+              preview: focusedReview.preview,
+              data
+            });
+            const requirementsData = reviewCarriesComponents
+              ? applyStandaloneRun(data)
+              : applyStandaloneRun(setRunAapTabsOnly(data, true));
+            const allIssues = Object.entries(
+              scopeRequirementsToRun(wizardRequirements(requirementsData), { carriesComponents: reviewCarriesComponents }) || {}
+            )
               .flatMap(([step, messages]) => (messages || []).map((message, index) => ({
                 id: `${step}-${index}-${message}`,
                 step,
@@ -25865,7 +28886,8 @@ ${vaultYaml}
                 installAapTarget,
                 openshiftConfigureReview,
                 storageClasses: storageClassLookup.classes,
-                rwxEvidence: storageClassLookup.rwxEvidence
+                rwxEvidence: storageClassLookup.rwxEvidence,
+                aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
               })
               : null;
             const readinessIssues = focused
@@ -25879,9 +28901,10 @@ ${vaultYaml}
               ]
               : allIssues;
             // Same effective selection Step 6 posts — never the raw imported snapshot.
-            const effectiveReviewData = reconcileLiveComponentSelection(
+            // applyStandaloneRun mirrors the server: "AAP tabs only" runs no components.
+            const effectiveReviewData = applyStandaloneRun(reconcileLiveComponentSelection(
               pruneInactiveComponentApps(JSON.parse(JSON.stringify(data)))
-            );
+            ));
             effectiveReviewData.selected_component_apps = selectedComponentAppsFrom(effectiveReviewData);
             const review = buildReviewModel({
               data: effectiveReviewData,
@@ -25893,7 +28916,7 @@ ${vaultYaml}
                   acc[key].push(issue.message);
                   return acc;
                 }, {})
-                : wizardRequirements(effectiveReviewData)
+                : scopeRequirementsToRun(wizardRequirements(effectiveReviewData), { carriesComponents: reviewCarriesComponents })
             });
             const toggleReviewExpand = id => {
               setReviewExpandedIds(prev => {
@@ -25919,7 +28942,10 @@ ${vaultYaml}
             const canContinue = focused
               ? operationReviewCanContinue(preferredOperation, data, {
                 installAapTarget,
-                openshiftConfigureReview
+                openshiftConfigureReview,
+                storageClasses: storageClassLookup.classes,
+                rwxEvidence: storageClassLookup.rwxEvidence,
+                aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
               })
               : true;
             return (
@@ -25929,7 +28955,9 @@ ${vaultYaml}
                   <div>
                     <Title headingLevel="h2">{labelWithHelp('Review & Validate', '', 'wizard.step5')}</Title>
                     <p style={{ color: mutedTextColor, margin: '4px 0 0' }}>
-                      {focused
+                      {installOpenShiftOwned
+                        ? `Recap for ${operationRecap.label}. Fix anything marked missing, then use Continue to Install OpenShift below. Bootstrap does not install OpenShift, and this does not start an installation.`
+                        : focused
                         ? `Recap for ${operationRecap.label}. Fix anything marked missing, then use Continue to Bootstrap below. This does not start Bootstrap yet.`
                         : 'Validate the effective automation payload. Continue to Bootstrap (below) opens Bootstrap Execution — it does not start a generate-only run.'}
                     </p>
@@ -25996,6 +29024,12 @@ ${vaultYaml}
                         );
                       })}
                     </div>
+                    <InstallPreviewPanels
+                      previews={operationRecap.previews}
+                      onDownload={downloadFile}
+                      mutedTextColor={mutedTextColor}
+                      borderColor={borderColor}
+                    />
                     {(operationRecap.checks || []).some((c) => c.ok && c.severity === 'warning') && (
                       <div
                         role="status"
@@ -26094,7 +29128,10 @@ ${vaultYaml}
                   </div>
                 )}
 
-                {(() => {
+                {!installOpenShiftOwned && (() => {
+                  // O1.1: this card and the run plan below describe a Bootstrap run (Vault encryption,
+                  // Controller apply, component scope). Install OpenShift is not one, so neither is
+                  // shown for it. Its own checks are the recap above and Step 6.
                   const planView = buildReviewPlanView({
                     data: effectiveReviewData,
                     bootstrapStatus,
@@ -26107,7 +29144,80 @@ ${vaultYaml}
                       }, {})
                       : wizardRequirements(effectiveReviewData)
                   });
+                  // A focused scope runs the server's reviewed plan (below), not the saved full
+                  // Bootstrap this card describes. Keep the card for reference, but say so.
+                  if (focusedKind !== 'legacy') {
+                    return (
+                      <div data-testid="saved-config-overview">
+                        <ExpandableSection toggleText="Saved configuration overview (not what this run executes)">
+                          <p style={{ margin: '0 0 8px', fontSize: 13 }}>
+                            This describes the full saved Bootstrap. This run executes only the reviewed plan below.
+                          </p>
+                          <ReviewExecutionPlan view={planView} />
+                        </ExpandableSection>
+                      </div>
+                    );
+                  }
                   return <ReviewExecutionPlan view={planView} />;
+                })()}
+
+                {!installOpenShiftOwned && (() => {
+                  // Focused scope (C4): the server's review is the plan. The client does not resolve
+                  // it again and never decides what runs. Nothing here starts a run, and neither
+                  // the plan's effective configuration nor the review token is ever rendered.
+                  if (focusedKind !== 'legacy') {
+                    const { view: serverView, status: serverStatus } = buildServerRunPlanView({
+                      review: focusedReview,
+                      gate: focusedGate,
+                      kind: focusedKind,
+                      action: preferredOperation,
+                      runScope
+                    });
+                    return (
+                      <RunPlanPreview
+                        view={serverView}
+                        status={serverStatus}
+                        onReviewAgain={reviewFocusedRunAgain}
+                        extra={leaveOutOffered.length > 0 ? (
+                          <LeaveOutSavedActions
+                            offers={leaveOutOffered}
+                            leftOut={Array.isArray(runScope?.excludeActions) ? runScope.excludeActions : []}
+                            onChange={(ids) => setRunScope(withExcludedActions(runScope, { data, excludeActions: ids }))}
+                            mutedTextColor={mutedTextColor}
+                          />
+                        ) : null}
+                        onNavigate={navigateToEditTarget}
+                        isDark={isDark}
+                        borderColor={borderColor}
+                        mutedTextColor={mutedTextColor}
+                      />
+                    );
+                  }
+                  // Run everything saved (today's behavior): the client preview, display only.
+                  const previewPlan = resolvePreviewPlan({ data, runScope, action: preferredOperation });
+                  const previewView = buildRunPlanPreview({
+                    plan: previewPlan,
+                    action: preferredOperation,
+                    runScope,
+                    data
+                  });
+                  return (
+                    <RunPlanPreview
+                      view={previewView}
+                      extra={leaveOutOffered.length > 0 ? (
+                        <LeaveOutSavedActions
+                          offers={leaveOutOffered}
+                          leftOut={[]}
+                          onChange={(ids) => setRunScope(withExcludedActions(runScope, { data, excludeActions: ids }))}
+                          mutedTextColor={mutedTextColor}
+                        />
+                      ) : null}
+                      onNavigate={navigateToEditTarget}
+                      isDark={isDark}
+                      borderColor={borderColor}
+                      mutedTextColor={mutedTextColor}
+                    />
+                  );
                 })()}
 
                 {!focused && review.items.length > 0 && (
@@ -26175,6 +29285,14 @@ ${vaultYaml}
                   </details>
                 )}
 
+                {installOpenShiftOwned && (
+                  <InstallOpenShiftScopeNotice
+                    scope={installOpenShiftScope}
+                    onSwitchToBootstrap={switchToFullBootstrap}
+                    idPrefix="install-step5"
+                  />
+                )}
+
                 <div style={{ marginTop: '18px' }}>
                   <div style={{ fontWeight: 700, marginBottom: '8px' }}>
                     {focused ? 'Validation' : 'Generation readiness'}
@@ -26200,7 +29318,7 @@ ${vaultYaml}
                   )}
                   {focused && !canContinue && (
                     <p style={{ color: '#c9190b', fontSize: '13px', margin: '8px 0 0' }}>
-                      Continue to Bootstrap (below) stays disabled until these are resolved.
+                      {installOpenShiftOwned ? 'Continue to Install OpenShift' : 'Continue to Bootstrap'} (below) stays disabled until these are resolved.
                       Use Edit {operationRecap.label} above to return to the form.
                     </p>
                   )}
@@ -26228,6 +29346,15 @@ ${vaultYaml}
           {!supportWorkspace && !quickAction && initStep !== 'execution' && initStep !== 'ocp-tools' && (
             <div className="ado-step-foot">
               <Button variant="secondary" onClick={() => {
+                // From a Quick Action trip, Previous returns to that Quick Action and tab.
+                // Normal wizard navigation (Step 4 -> Step 5 -> Previous) is unchanged.
+                if (initStep === 'review') {
+                  const previous = previousFromReview({ reviewOrigin, initOrder, initStep });
+                  if (previous.kind === 'quick-action') {
+                    openQuickAction(previous.origin.action);
+                    return;
+                  }
+                }
                 const index = initOrder.indexOf(initStep);
                 if (index > 0) goInit(initOrder[index - 1]);
               }} isDisabled={initStep === 'setup'}>
@@ -26237,47 +29364,616 @@ ${vaultYaml}
                 variant="primary"
                 isDisabled={
                   initStep === 'review'
-                  && !operationReviewCanContinue(preferredOperation, data, {
+                  && ((focusedKind !== 'legacy' && !focusedGate.canRun) || !operationReviewCanContinue(preferredOperation, data, {
                     installAapTarget,
-                    openshiftConfigureReview
-                  })
+                    openshiftConfigureReview,
+                    storageClasses: storageClassLookup.classes,
+                    rwxEvidence: storageClassLookup.rwxEvidence,
+                    aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
+                  }))
                 }
                 title={
-                  initStep === 'review'
+                  initStep === 'review' && focusedKind !== 'legacy' && !focusedGate.canRun
+                    ? focusedGate.message
+                    : (initStep === 'review'
                   && !operationReviewCanContinue(preferredOperation, data, {
                     installAapTarget,
-                    openshiftConfigureReview
+                    openshiftConfigureReview,
+                    storageClasses: storageClassLookup.classes,
+                    rwxEvidence: storageClassLookup.rwxEvidence,
+                    aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
                   })
-                    ? 'Fix missing prerequisites in Review & Validate before continuing to Bootstrap.'
-                    : undefined
+                    ? `Fix missing prerequisites in Review & Validate before continuing to ${installOpenShiftOwned ? 'Install OpenShift' : 'Bootstrap'}.`
+                    : undefined)
                 }
                 onClick={() => {
                   if (initStep === 'review') {
+                    // A focused scope continues only with a current server review. Continue only
+                    // navigates: it never submits the review token or starts Bootstrap.
+                    if (focusedKind !== 'legacy' && !focusedGate.canRun) return;
                     if (!operationReviewCanContinue(preferredOperation, data, {
                       installAapTarget,
-                      openshiftConfigureReview
+                      openshiftConfigureReview,
+                      storageClasses: storageClassLookup.classes,
+                      rwxEvidence: storageClassLookup.rwxEvidence,
+                      aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
                     })) return;
-                    // Direct to Bootstrap Console — Review already shows the target API.
-                    // Does not start Bootstrap; user must click Run Bootstrap on Step 6.
+                    // Step 6. For Install OpenShift this is the agent installer panel (prepare and
+                    // check only); for everything else it is the Bootstrap console. Starts nothing.
                     goInit('execution');
                     return;
                   }
                   const index = initOrder.indexOf(initStep);
-                  if (index >= 0 && index < initOrder.length - 1) goInit(initOrder[index + 1]);
+                  if (index >= 0 && index < initOrder.length - 1) {
+                    // Entering Step 5 by the wizard path is not a Quick Action trip.
+                    setReviewOrigin(null);
+                    setRunScope(null);
+                    goInit(initOrder[index + 1]);
+                  }
                 }}
               >
-                {initStep === 'review' ? 'Continue to Bootstrap' : 'Next'}
+                {initStep === 'review' && installOpenShiftOwned
+                  ? 'Continue to Install OpenShift'
+                  : <>{initStep === 'review' ? 'Continue to Bootstrap' : 'Next'}</>}
               </Button>
             </div>
           )}
           </div>
 
-          {initStep === 'execution' && !quickAction && !supportWorkspace && (
+          {initStep === 'execution' && !quickAction && !supportWorkspace && installOpenShiftOwned && (
+          <Card
+            style={{ ...cardStyle, paddingTop: 0 }}
+            className="ado-console-card is-workspace"
+            data-testid="install-openshift-step6"
+          >
+            <CardBody style={{ paddingTop: 12 }}>
+              <div className="ado-console-toolbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: 8 }}>
+                <Title headingLevel="h2" style={{ margin: 0 }}>Install OpenShift</Title>
+                <Button variant="secondary" onClick={() => goInit('review')}>Previous</Button>
+              </div>
+              <InstallOpenShiftScopeNotice
+                scope={installOpenShiftScope}
+                onSwitchToBootstrap={switchToFullBootstrap}
+                idPrefix="install-step6"
+              />
+              <InstallOpenShiftOperations
+                idPrefix="install-ops"
+                getBody={agentInstallerRequest}
+                disconnected={disconnectedState(data).value}
+                clusterName={agentInstallerConfig().cluster_name}
+                autoValidate
+                mutedTextColor={mutedTextColor}
+                borderColor={borderColor}
+              />
+            </CardBody>
+          </Card>
+          )}
+
+          {initStep === 'execution' && !quickAction && !supportWorkspace && !installOpenShiftOwned && (
           <Card
             style={{ ...cardStyle, paddingTop: 0 }}
             className="ado-console-card is-workspace"
           >
             <CardBody style={{ paddingTop: 12 }}>
+              {installAapMode && aapInstallVerify && (() => {
+                const verifyView = buildAapInstallVerifyDisplayRows(aapInstallVerify);
+                const border = verifyView.overall === 'ready'
+                  ? '#3e8635'
+                  : (verifyView.overall === 'failed' ? '#c9190b' : '#8a8d90');
+                return (
+                  <div
+                    data-testid="aap-install-verify-results-console"
+                    style={{
+                      marginBottom: 12,
+                      padding: 12,
+                      borderRadius: 8,
+                      border: `1px solid ${border}`,
+                      background: isDark ? '#1b1d21' : '#f8f8f8'
+                    }}
+                  >
+                    <div style={{ fontWeight: 700 }}>
+                      {verifyView.title}
+                      {' · '}
+                      {verifyView.overallLabel}
+                    </div>
+                    {verifyView.subtitle ? (
+                      <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 2 }}>
+                        {verifyView.subtitle}
+                      </div>
+                    ) : null}
+                    <dl style={{ margin: '8px 0 0', fontSize: 13 }}>
+                      {verifyView.rows.map((row) => (
+                        <div key={row.label} style={{ display: 'flex', gap: 8, marginBottom: 2 }}>
+                          <dt style={{ minWidth: 130, color: mutedTextColor }}>{row.label}</dt>
+                          <dd style={{ margin: 0 }}>{row.value}</dd>
+                        </div>
+                      ))}
+                    </dl>
+                    <div style={{ marginTop: 8, fontSize: 13 }}>
+                      <div style={{ fontWeight: 600 }}>AAP Access — {verifyView.access.label}</div>
+                      {verifyView.access.url ? (
+                        verifyView.access.clickable ? (
+                          <a href={verifyView.access.url} target="_blank" rel="noopener noreferrer">
+                            {verifyView.access.url}
+                          </a>
+                        ) : (
+                          <span>
+                            {verifyView.access.url}
+                            {verifyView.access.availableButUnhealthy
+                              ? ' (route present — application not healthy yet)'
+                              : ''}
+                          </span>
+                        )
+                      ) : (
+                        <span style={{ color: mutedTextColor }}>
+                          Gateway URL not discovered from a live OpenShift Route yet.
+                        </span>
+                      )}
+                    </div>
+                    {verifyView.failureTask ? (
+                      <div style={{ marginTop: 6, color: '#c9190b', fontSize: 12 }}>
+                        Operator failed task: {verifyView.failureTask}
+                      </div>
+                    ) : null}
+                    {(verifyView.blockers || []).length > 0 ? (
+                      <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12, color: '#c9190b' }}>
+                        {verifyView.blockers.map((b) => <li key={b}>{b}</li>)}
+                      </ul>
+                    ) : null}
+                    {verifyView.verifiedAt ? (
+                      <div style={{ marginTop: 6, fontSize: 11, color: mutedTextColor }}>
+                        Last verification: {verifyView.verifiedAt}
+                        {verifyView.attempt
+                          ? ` · attempt ${verifyView.attempt}/${verifyView.maxAttempts || '?'}`
+                          : ''}
+                        {' · '}
+                        {verifyView.engine}
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })()}
+              {installAapMode && (() => {
+                const aapCfgGuide = data.component_config?.aap || {};
+                const flagsGuide = resolveAapInstallFlags(aapCfgGuide);
+                const routeValidation = validateAapRouteHostnameAgainstAppsDomain({
+                  hostname: aapCfgGuide.hostname || aapCfgGuide.route_host || '',
+                  appsDomain: data.openshift?.apps_domain,
+                  apiHost: data.openshift?.api_host
+                });
+                const guidedStage = resolveAapInstallGuidedStage({
+                  inventory: aapInstallDiscovery.inventory,
+                  cleanupResult: aapInstallDiscovery.cleanupResult,
+                  cleanupBusy: aapInstallDiscovery.cleanupBusy,
+                  installMode: aapCfgGuide.install_mode,
+                  explicitStage: aapInstallGuidedStage,
+                  bootstrapStatus: consoleBootstrapStatus,
+                  readiness: aapInstallDiscovery.readiness,
+                  continueAcknowledged: aapInstallContinueAcknowledged
+                });
+                const checklist = buildAapInstallGuidedChecklist(guidedStage);
+                const nextAction = resolveAapInstallNextActionLabel({
+                  stage: guidedStage,
+                  cleanupBusy: aapInstallDiscovery.cleanupBusy,
+                  bootstrapStatus: consoleBootstrapStatus,
+                  continueAcknowledged: aapInstallContinueAcknowledged
+                });
+                const showConsoleCleanup = shouldShowConsoleCleanupActions({
+                  installMode: aapCfgGuide.install_mode,
+                  inventory: aapInstallDiscovery.inventory,
+                  cleanupBusy: aapInstallDiscovery.cleanupBusy
+                });
+                const consoleCleanupEnablement = assessCleanReinstallCleanupEnablement({
+                  namespace: aapCfgGuide.namespace,
+                  phrase: aapCfgGuide.clean_reinstall_confirm_phrase,
+                  acknowledged: aapCfgGuide.clean_reinstall_confirmed === true,
+                  cleanupBusy: aapInstallDiscovery.cleanupBusy,
+                  planDigest: aapInstallDiscovery.cleanupPlan?.planDigest,
+                  planItemCount: aapInstallDiscovery.cleanupPlan?.itemCount || 0
+                });
+                const operatorPresent = Boolean(
+                  (aapInstallDiscovery.inventory?.operatorManagerPods || []).length > 0
+                  || aapInstallDiscovery.cleanupResult?.cleanupVerified
+                );
+                const readinessView = aapInstallDiscovery.readiness
+                  || (aapInstallDiscovery.inventory
+                    ? assessAapInstallReadiness(
+                      aapInstallDiscovery.inventory,
+                      aapCfgGuide
+                    )
+                    : null);
+                const readyReview = buildAapInstallReadyReview({
+                  apiHost: data.openshift?.api_host,
+                  namespace: aapCfgGuide.namespace,
+                  installMode: aapCfgGuide.install_mode || 'fresh',
+                  flags: flagsGuide,
+                  postgresStorage: resolveAapPostgresStorageClass(aapCfgGuide)
+                    || resolveAapPostgresStorageClassExplicit(aapCfgGuide)
+                    || aapCfgGuide.postgres_storage,
+                  hubStorage: aapCfgGuide.hub_storage_type === 'S3'
+                    ? 'S3'
+                    : (resolveAapHubFileStorageClass(aapCfgGuide) || aapCfgGuide.storage || 'nfs-csi'),
+                  operatorPodsPresent: operatorPresent,
+                  cleanupVerified: aapInstallDiscovery.cleanupResult?.cleanupVerified === true
+                    || guidedStage === AAP_INSTALL_GUIDED_STAGES.ready
+                    || guidedStage === AAP_INSTALL_GUIDED_STAGES.install,
+                  routeValidation
+                });
+                const runConsoleCleanup = async () => {
+                  const lock = beginClientCleanupLock(aapCleanupInFlightRef);
+                  if (!lock.acquired) {
+                    setImportStatus(
+                      'Cleanup already running — waiting for the in-flight operation.'
+                    );
+                    return;
+                  }
+                  const operationId = lock.operationId;
+                  setAapInstallDiscovery((prev) => ({
+                    ...prev,
+                    cleanupBusy: true,
+                    cleanupResult: null,
+                    error: ''
+                  }));
+                  setImportStatus('Cleaning up AAP resources…');
+                  try {
+                    const response = await fetch('/api/openshift/aap-install/cleanup', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        api_host: data.openshift?.api_host,
+                        token: data.openshift?.token,
+                        skip_tls_verify: data.openshift?.skip_tls_verify !== false,
+                        namespace: aapCfgGuide.namespace,
+                        confirm_phrase: aapCfgGuide.clean_reinstall_confirm_phrase,
+                        plan_digest: aapCfgGuide.clean_reinstall_plan_digest,
+                        confirm_api_host: aapCfgGuide.clean_reinstall_confirm_api_host,
+                        confirm_namespace: aapCfgGuide.clean_reinstall_confirm_namespace,
+                        plan_items: aapInstallDiscovery.cleanupPlan?.items || [],
+                        operation_id: operationId,
+                        idempotency_key: operationId
+                      })
+                    });
+                    const body = await response.json().catch(() => ({}));
+                    const historyLine = body.historyLine
+                      || formatCleanupOperationHistoryLine(
+                        {
+                          operationId: body.operationId || operationId,
+                          apiHost: data.openshift?.api_host,
+                          namespace: aapCfgGuide.namespace
+                        },
+                        body
+                      );
+                    const pushHistory = (prev) => (
+                      Array.isArray(prev.cleanupHistory)
+                        ? [historyLine, ...prev.cleanupHistory].slice(0, 20)
+                        : [historyLine]
+                    );
+                    if (body.inProgress) {
+                      setAapInstallDiscovery((prev) => ({
+                        ...prev,
+                        cleanupResult: body,
+                        error: body.error || 'Cleanup already in progress',
+                        cleanupHistory: pushHistory(prev)
+                      }));
+                      setImportStatus(body.error || 'Cleanup already in progress');
+                      setEvents((prev) => `${prev || ''}\n${historyLine}\n`);
+                      return;
+                    }
+                    if (!response.ok || !body.cleanupVerified) {
+                      setAapInstallDiscovery((prev) => ({
+                        ...prev,
+                        cleanupResult: body,
+                        error: body.error || 'Cleanup did not verify clear state',
+                        inventory: body.postDiscovery || prev.inventory,
+                        cleanupPlan: body.freshPlan
+                          || (body.postDiscovery
+                            ? buildAapCleanReinstallPlan(body.postDiscovery)
+                            : prev.cleanupPlan),
+                        cleanupHistory: pushHistory(prev)
+                      }));
+                      setImportStatus(body.error || 'Cleanup incomplete — Refresh Discovery');
+                      setEvents((prev) => `${prev || ''}\n${historyLine}\n`);
+                      setAapInstallGuidedStage(AAP_INSTALL_GUIDED_STAGES.verify);
+                      return;
+                    }
+                    setAapInstallDiscovery((prev) => ({
+                      ...prev,
+                      cleanupResult: body,
+                      inventory: body.postDiscovery || prev.inventory,
+                      cleanupPlan: body.postDiscovery
+                        ? buildAapCleanReinstallPlan(body.postDiscovery)
+                        : prev.cleanupPlan,
+                      recommended: {
+                        mode: AAP_INSTALL_MODES.fresh,
+                        blocked: false,
+                        reason: 'Cleanup verified — ready for Fresh Install.'
+                      },
+                      cleanupHistory: pushHistory(prev)
+                    }));
+                    set('component_config.aap.install_mode', AAP_INSTALL_MODES.fresh);
+                    set('component_config.aap.clean_reinstall_confirmed', false);
+                    set('component_config.aap.clean_reinstall_plan_digest', '');
+                    set('component_config.aap.clean_reinstall_confirm_phrase', '');
+                    setAapInstallGuidedStage(AAP_INSTALL_GUIDED_STAGES.ready);
+                    setAapInstallContinueAcknowledged(false);
+                    setImportStatus(
+                      body.message
+                        || 'Cleanup verified — ready for Fresh Install. Continue to Install AAP next.'
+                    );
+                    setEvents((prev) => `${prev || ''}\n${historyLine}\n`);
+                  } catch (err) {
+                    setAapInstallDiscovery((prev) => ({
+                      ...prev,
+                      error: err.message || String(err)
+                    }));
+                    setImportStatus(err.message || String(err));
+                  } finally {
+                    endClientCleanupLock(aapCleanupInFlightRef);
+                    setAapInstallDiscovery((prev) => ({
+                      ...prev,
+                      cleanupBusy: false
+                    }));
+                  }
+                };
+                return (
+                  <div
+                    id="aap-install-guided-ready"
+                    data-testid="aap-install-guided-execution"
+                    style={{
+                      marginBottom: 12,
+                      padding: 12,
+                      borderRadius: 8,
+                      border: `1px solid ${
+                        guidedStage === AAP_INSTALL_GUIDED_STAGES.ready
+                        || guidedStage === AAP_INSTALL_GUIDED_STAGES.install
+                          ? '#3e8635'
+                          : '#8a8d90'
+                      }`,
+                      background: isDark ? '#1b1d21' : '#f0f0f0'
+                    }}
+                  >
+                    <div style={{ fontWeight: 700, marginBottom: 4 }}>
+                      Install AAP — Guided Execution
+                    </div>
+                    {aapInstallVerify && (() => {
+                      const verifyView = buildAapInstallVerifyDisplayRows(aapInstallVerify);
+                      const border = verifyView.overall === 'ready'
+                        ? '#3e8635'
+                        : (verifyView.overall === 'failed' ? '#c9190b' : '#8a8d90');
+                      return (
+                        <div
+                          data-testid="aap-install-verify-results"
+                          style={{
+                            marginBottom: 12,
+                            padding: 10,
+                            borderRadius: 6,
+                            border: `1px solid ${border}`,
+                            background: isDark ? '#151515' : '#fff'
+                          }}
+                        >
+                          <div style={{ fontWeight: 700 }}>
+                            {verifyView.title}
+                            {' · '}
+                            {verifyView.overallLabel}
+                          </div>
+                          {verifyView.subtitle && (
+                            <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 2 }}>
+                              {verifyView.subtitle}
+                            </div>
+                          )}
+                          <dl style={{ margin: '8px 0 0', fontSize: 13 }}>
+                            {verifyView.rows.map((row) => (
+                              <div key={row.label} style={{ display: 'flex', gap: 8, marginBottom: 2 }}>
+                                <dt style={{ minWidth: 120, color: mutedTextColor }}>{row.label}</dt>
+                                <dd style={{ margin: 0 }}>{row.value}</dd>
+                              </div>
+                            ))}
+                          </dl>
+                          <div style={{ marginTop: 8, fontSize: 13 }}>
+                            <div style={{ fontWeight: 600 }}>{verifyView.access.label}</div>
+                            {verifyView.access.url ? (
+                              verifyView.access.clickable ? (
+                                <a href={verifyView.access.url} target="_blank" rel="noopener noreferrer">
+                                  {verifyView.access.url}
+                                </a>
+                              ) : (
+                                <span>
+                                  {verifyView.access.url}
+                                  {verifyView.access.availableButUnhealthy
+                                    ? ' (route present — application not healthy yet)'
+                                    : ''}
+                                </span>
+                              )
+                            ) : (
+                              <span style={{ color: mutedTextColor }}>
+                                Gateway URL not discovered from a live OpenShift Route yet.
+                              </span>
+                            )}
+                          </div>
+                          {verifyView.failureTask && (
+                            <div style={{ marginTop: 6, color: '#c9190b', fontSize: 12 }}>
+                              Operator failed task: {verifyView.failureTask}
+                            </div>
+                          )}
+                          {(verifyView.blockers || []).length > 0 && (
+                            <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12, color: '#c9190b' }}>
+                              {verifyView.blockers.map((b) => <li key={b}>{b}</li>)}
+                            </ul>
+                          )}
+                          {verifyView.verifiedAt && (
+                            <div style={{ marginTop: 6, fontSize: 11, color: mutedTextColor }}>
+                              Last verification: {verifyView.verifiedAt}
+                              {verifyView.attempt
+                                ? ` · attempt ${verifyView.attempt}/${verifyView.maxAttempts || '?'}`
+                                : ''}
+                              {' · '}
+                              {verifyView.engine}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    <div style={{ fontSize: 12, color: mutedTextColor, marginBottom: 8 }}>
+                      {nextAction}
+                      {aapInstallDiscovery.busy ? ' · Discovering…' : ''}
+                      {aapInstallDiscovery.inventory?.flags?.gatewayReadyChildrenMissing
+                        ? ' · Gateway up; Controller/Hub CRs still missing (Operator reconciliation)'
+                        : ''}
+                    </div>
+                    <ol style={{ margin: '0 0 10px', paddingLeft: 18, fontSize: 13 }}>
+                      {checklist.map((row) => (
+                        <li
+                          key={row.id}
+                          style={{
+                            fontWeight: row.state === 'active' ? 700 : 400,
+                            color: row.state === 'done'
+                              ? '#3e8635'
+                              : (row.state === 'active' ? undefined : mutedTextColor)
+                          }}
+                        >
+                          {row.state === 'done' ? '✓ ' : (row.state === 'active' ? '→ ' : '')}
+                          {row.label}
+                        </li>
+                      ))}
+                    </ol>
+                    {showConsoleCleanup && (
+                      <div
+                        style={{
+                          padding: 10,
+                          borderRadius: 6,
+                          border: '1px solid #c9190b',
+                          background: isDark ? '#2a1212' : '#fff5f5',
+                          marginBottom: 10
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, color: '#c9190b', marginBottom: 6 }}>
+                          Clean Reinstall — Execute Cleanup
+                        </div>
+                        <div style={{ fontSize: 12, marginBottom: 6 }}>
+                          Target: <code>{data.openshift?.api_host || '(API)'}</code>
+                          {' · '}ns=<code>{aapCfgGuide.namespace || '(namespace)'}</code>
+                          {' · '}
+                          {(aapInstallDiscovery.cleanupPlan?.itemCount || 0)} planned resources
+                        </div>
+                        <Button
+                          type="button"
+                          variant="danger"
+                          isDisabled={
+                            !consoleCleanupEnablement.canExecute
+                            || aapInstallDiscovery.cleanupBusy
+                            || consoleBootstrapStatus === 'running'
+                          }
+                          onClick={runConsoleCleanup}
+                        >
+                          {aapInstallDiscovery.cleanupBusy
+                            ? 'Cleaning up AAP resources…'
+                            : 'Execute Cleanup'}
+                        </Button>
+                        <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 6 }}>
+                          Button disables immediately on click. Server rejects duplicate cleanup
+                          for the same cluster/namespace/plan. Install never starts automatically.
+                        </div>
+                        {!consoleCleanupEnablement.canExecute && (
+                          <div style={{ fontSize: 12, color: '#c9190b', marginTop: 4 }}>
+                            Complete phrase + acknowledgement on Install AAP configuration first
+                            ({consoleCleanupEnablement.requiredPhrase}).
+                          </div>
+                        )}
+                      </div>
+                    )}
+                    {guidedStage === AAP_INSTALL_GUIDED_STAGES.readiness && readinessView && (
+                      <div
+                        style={{
+                          padding: 10,
+                          borderRadius: 6,
+                          border: `1px solid ${readinessView.ready ? '#3e8635' : '#c9190b'}`,
+                          marginBottom: 10,
+                          background: isDark ? '#1b1d21' : '#fff'
+                        }}
+                      >
+                        <div style={{ fontWeight: 700 }}>
+                          Operator readiness: {readinessView.ready ? 'Ready' : readinessView.status}
+                          {readinessView.phase ? ` (${readinessView.phase})` : ''}
+                        </div>
+                        <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12 }}>
+                          {(readinessView.blockers || []).map((b) => (
+                            <li key={b} style={{ color: '#c9190b' }}>{b}</li>
+                          ))}
+                          {(readinessView.notes || []).slice(0, 6).map((n) => (
+                            <li key={n} style={{ color: mutedTextColor }}>{n}</li>
+                          ))}
+                        </ul>
+                      </div>
+                    )}
+                    {(guidedStage === AAP_INSTALL_GUIDED_STAGES.ready
+                      || guidedStage === AAP_INSTALL_GUIDED_STAGES.install) && (
+                      <div
+                        style={{
+                          padding: 10,
+                          borderRadius: 6,
+                          border: '1px solid #3e8635',
+                          background: isDark ? '#1e2a1e' : '#f3faf2'
+                        }}
+                      >
+                        <div style={{ fontWeight: 700, color: '#3e8635' }}>{readyReview.title}</div>
+                        <div style={{ fontSize: 13, marginTop: 4 }}>{readyReview.subtitle}</div>
+                        <div style={{ fontSize: 12, marginTop: 8, color: mutedTextColor }}>
+                          <div>Target API: <code>{readyReview.apiHost || '(missing)'}</code></div>
+                          <div>Namespace: <code>{readyReview.namespace || '(missing)'}</code></div>
+                          <div>
+                            Mode: {readyReview.installMode}
+                            {' · '}Controller={readyReview.components.controller ? 'yes' : 'no'}
+                            {' · '}Hub={readyReview.components.hub ? 'yes' : 'no'}
+                            {' · '}EDA={readyReview.components.eda ? 'yes' : 'no'}
+                          </div>
+                          <div>
+                            PostgreSQL StorageClass: <code>{readyReview.postgresStorage}</code>
+                            {' · '}Hub: <code>{readyReview.hubStorage}</code>
+                          </div>
+                          {readyReview.operatorReuse && (
+                            <div style={{ marginTop: 4 }}>
+                              AAP Operator managers in the namespace will be reused (not reinstalled).
+                            </div>
+                          )}
+                        </div>
+                        {readyReview.blockers.length > 0 && (
+                          <ul style={{ margin: '8px 0 0', paddingLeft: 18, color: '#c9190b', fontSize: 12 }}>
+                            {readyReview.blockers.map((b) => <li key={b}>{b}</li>)}
+                          </ul>
+                        )}
+                        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 10 }}>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            isDisabled={!readyReview.ready}
+                            onClick={() => {
+                              setAapInstallContinueAcknowledged(true);
+                              setAapInstallGuidedStage(AAP_INSTALL_GUIDED_STAGES.ready);
+                              setImportStatus(RUN_AAP_INSTALL_HINT);
+                              window.setTimeout(() => {
+                                const btn = document.getElementById('assistant-run-bootstrap');
+                                btn?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                                btn?.focus?.();
+                              }, 50);
+                            }}
+                          >
+                            {readyReview.continueLabel}
+                          </Button>
+                          {aapInstallContinueAcknowledged && (
+                            <span style={{ fontSize: 12, alignSelf: 'center', color: '#3e8635' }}>
+                              Next action: Run AAP Install (toolbar) — once only
+                            </span>
+                          )}
+                        </div>
+                        <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 8 }}>
+                          Continue does not start the installation. It only confirms you are ready
+                          and highlights Run AAP Install. Installation never starts automatically after cleanup.
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
               <div className="ado-console-toolbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: 4 }}>
                 <Title headingLevel="h2" style={{ margin: 0 }}>{labelWithHelp('ADO Bootstrap Console', '', 'wizard.step6')}</Title>
                 <Button variant="secondary" onClick={() => goInit('review')}>Previous</Button>
@@ -26313,6 +30009,9 @@ ${vaultYaml}
                     const primary = resolveStep6PrimaryAction({
                       bootstrapStatus: consoleBootstrapStatus,
                       deployStatus,
+                      playbookExecutionStatus:
+                        submittedConsoleView.consolePlaybookExecutionStatus,
+                      lastBootstrapResult,
                       simulationMode,
                       aapEnabled: data.aap?.enabled !== false,
                       componentPlan: consoleComponentPlan,
@@ -26324,6 +30023,17 @@ ${vaultYaml}
                       data,
                       preferredOperation
                     });
+                    // A focused scope can only run Bootstrap itself, with a current server review.
+                    let focusedPrimaryBlock = null;
+                    if (focusedKind !== 'legacy' && primary.phase !== STEP6_PRIMARY.running) {
+                      if (primary.phase === STEP6_PRIMARY.run_bootstrap) {
+                        focusedPrimaryBlock = focusedGate.canRun ? null : focusedGate.message;
+                      } else if (primary.phase === STEP6_PRIMARY.run_simulation) {
+                        focusedPrimaryBlock = SIMULATION_FOCUSED_MESSAGE;
+                      } else {
+                        focusedPrimaryBlock = COMPONENT_RUN_FOCUSED_MESSAGE;
+                      }
+                    }
                     const onPrimary = () => {
                       if (
                         primary.phase === STEP6_PRIMARY.run_playbooks
@@ -26343,8 +30053,8 @@ ${vaultYaml}
                         id="assistant-run-bootstrap"
                         variant="primary"
                         onClick={onPrimary}
-                        isDisabled={primary.disabled}
-                        title={primary.title}
+                        isDisabled={primary.disabled || Boolean(focusedPrimaryBlock)}
+                        title={focusedPrimaryBlock || primary.title}
                         style={{ borderRadius: '18px', fontWeight: 600 }}
                       >
                         {primary.label}
@@ -26389,7 +30099,14 @@ ${vaultYaml}
                       {(bootstrapStatus === 'complete' || playbooksExecutedOnce) && !simulationMode && (
                         <DropdownItem
                           onClick={() => runBootstrapInsideContainer()}
-                          isDisabled={bootstrapStatus === 'running' || deployStatus === 'running'}
+                          isDisabled={bootstrapRunStartBlocked({
+                            bootstrapStatus: consoleBootstrapStatus,
+                            deployStatus,
+                            playbookExecutionStatus:
+                              submittedConsoleView.consolePlaybookExecutionStatus,
+                            lastBootstrapResult,
+                            agentInstallRunning: agentInstallWatch?.running === true
+                          }).blocked}
                           description="Re-generate playbooks and configs. Prefer this when selections changed; does not cancel a finished playbook run."
                         >
                           {resolveBootstrapOperationLabels({
@@ -26485,32 +30202,6 @@ ${vaultYaml}
               </div>
 
               {(() => {
-                const consoleSummary = buildBootstrapConsoleSummary({
-                  data,
-                  activeQuickOperation,
-                  quickAction,
-                  bootstrapStatus,
-                  simulationMode
-                });
-                return (
-                  <BootstrapWorkflowBar
-                    formData={data}
-                    bootstrapStatus={bootstrapStatus}
-                    simulationMode={simulationMode}
-                    operationLabel={consoleSummary.selectionLabel}
-                    selectionDetail={consoleSummary.selectionDetail}
-                    targetApiHost={consoleSummary.targetApiHost}
-                    hideComponentCount={consoleSummary.hideFullWizardComponentCount}
-                    onEditOperation={
-                      isInstallConfigureOperation(consoleSummary.preferredOperation)
-                        ? () => openQuickAction(consoleSummary.preferredOperation)
-                        : null
-                    }
-                  />
-                );
-              })()}
-
-              {(() => {
                 const generateOnlyResult = lastBootstrapResult?.mode === 'generate_only'
                   || lastBootstrapResult?.mode === 'simulation'
                   || lastBootstrapResult?.simulation === true;
@@ -26534,12 +30225,21 @@ ${vaultYaml}
                 } catch {
                   plannedPayload = data;
                 }
-                const plannedSummary = buildPlannedAutomationSummary({
-                  data: plannedPayload,
-                  preferredOperation,
-                  bootstrapStatus: consoleBootstrapStatus,
-                  bootstrapConfigStale
-                });
+                // A focused run lists the operations the server reviewed, never the saved selection.
+                const plannedSummary = focusedKind !== 'legacy'
+                  ? (executionSummaryModel.planVisible
+                    ? buildReviewedPlannedAutomation({
+                      preview: focusedReview.preview,
+                      data: plannedPayload,
+                      operationLabelText: executionSummaryModel.operation
+                    })
+                    : null)
+                  : buildPlannedAutomationSummary({
+                    data: plannedPayload,
+                    preferredOperation,
+                    bootstrapStatus: consoleBootstrapStatus,
+                    bootstrapConfigStale
+                  });
                 const showPlanned = shouldShowPlannedAutomation({
                   summary: plannedSummary,
                   bootstrapStatus: consoleBootstrapStatus,
@@ -26593,6 +30293,13 @@ ${vaultYaml}
                 );
               })()}
 
+              <ExecutionSummary
+                model={executionSummaryModel}
+                onReview={reviewFocusedRunAgain}
+                onEditOperation={executionSummaryModel.editOperation ? () => openQuickAction(executionSummaryModel.editOperation) : null}
+                onViewRunHistory={() => setSupportWorkspace('run-history')}
+              />
+
               {workflowRows.length > 0 && (
                 <section className={`ado-workflow-panel${workflowPanelOpen ? ' is-open' : ''}`}>
                   <button
@@ -26606,8 +30313,9 @@ ${vaultYaml}
                     <span className={`ado-workflow-badge is-${workflowBadge}`}>{workflowBadgeLabel}</span>
                   </button>
                   {!bootstrapConfigStale && (consoleBootstrapStatus === 'complete' || consoleBootstrapStatus === 'failed'
-                    || playbookExecutionStatus === 'complete' || playbookExecutionStatus === 'failed'
-                    || bootstrapStatus === BOOTSTRAP_STATUS.interrupted) && (
+                    || submittedConsoleView.consolePlaybookExecutionStatus === 'complete'
+                    || submittedConsoleView.consolePlaybookExecutionStatus === 'failed'
+                    || presentedBootstrapStatus === BOOTSTRAP_STATUS.interrupted) && (
                     <div
                       className="ado-console-result-line"
                       style={{ margin: '8px 0 0', fontSize: 13, color: mutedTextColor }}
@@ -26626,16 +30334,22 @@ ${vaultYaml}
                           {consolePlaybookCounts.failed} failed
                         </>
                       )}
-                      {bootstrapRuntime ? ` · ${bootstrapRuntime}` : ''}
-                      {(bootstrapRunMeta?.runId || lastBootstrapResult?.runId)
-                        ? ` · ${bootstrapRunMeta?.runId || lastBootstrapResult?.runId}`
-                        : ''}
                     </div>
                   )}
                   {workflowPanelOpen && (
                     <ol className="ado-workflow-list">
-                      {workflowRows.map((row) => (
-                        <li key={row.id} className={`is-${row.state}`} title={row.detail || row.label}>
+                      {workflowRows.map((row, rowIndex) => (
+                        <React.Fragment key={row.id}>
+                        {row.group && row.group !== workflowRows[rowIndex - 1]?.group && (
+                          <li
+                            className="ado-workflow-group"
+                            aria-hidden="true"
+                            style={{ listStyle: 'none', fontWeight: 700, fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.4, opacity: 0.75, marginTop: rowIndex === 0 ? 0 : 8 }}
+                          >
+                            {row.group}
+                          </li>
+                        )}
+                        <li className={`is-${row.state}`} title={row.detail || row.label}>
                           <span className="ado-workflow-mark" aria-hidden="true">
                             {row.state === 'done' ? '✓' : row.state === 'failed' ? '!' : row.state === 'skipped' ? '–' : ''}
                           </span>
@@ -26666,6 +30380,7 @@ ${vaultYaml}
                             </>
                           )}
                         </li>
+                        </React.Fragment>
                       ))}
                     </ol>
                   )}
@@ -26727,6 +30442,17 @@ ${vaultYaml}
                         <Button
                           variant="link"
                           isInline
+                          data-help-link="troubleshooting"
+                          onClick={() => openDocumentation({
+                            path: 'ado-preflight-ui/docs/preflight-user-guide/troubleshooting.md',
+                            section: 'common-failures'
+                          })}
+                        >
+                          Troubleshooting
+                        </Button>
+                        <Button
+                          variant="link"
+                          isInline
                           onClick={() => {
                             setActiveTab('logs');
                             window.setTimeout(() => {
@@ -26755,18 +30481,6 @@ ${vaultYaml}
                 const generateOnlyResult = lastBootstrapResult?.mode === 'generate_only'
                   || lastBootstrapResult?.mode === 'simulation'
                   || lastBootstrapResult?.simulation === true;
-                const chips = step6PhaseStatusChips({
-                  bootstrapStatus: consoleBootstrapStatus,
-                  aapEnabled: data.aap?.enabled !== false,
-                  componentPlan: consoleComponentPlan,
-                  playbooksExecutedOnce: bootstrapConfigStale ? false : playbooksExecutedOnce,
-                  playbookExecutionStatus: bootstrapConfigStale
-                    ? 'idle'
-                    : (bootstrapStatus === 'running' && activeRunKind === 'playbooks'
-                      ? 'running'
-                      : playbookExecutionStatus),
-                  simulationMode
-                });
                 const offer = shouldOfferPlaybookRunner({
                   aapEnabled: false,
                   simulationMode,
@@ -26784,20 +30498,6 @@ ${vaultYaml}
                     || playbooksExecutedOnce);
                 return (
                   <>
-                    <div className="ado-phase-chips" role="status" aria-label="Bootstrap console phases">
-                      {chips.map((chip) => (
-                        <span key={chip.id} className="ado-phase-chip">
-                          <span className="ado-phase-chip-label">{chip.label}</span>
-                          <span className="ado-phase-chip-value">{chip.value}</span>
-                        </span>
-                      ))}
-                      {data.aap?.enabled === false && (
-                        <span className="ado-phase-chip">
-                          <span className="ado-phase-chip-label">Mode</span>
-                          <span className="ado-phase-chip-value">No AAP</span>
-                        </span>
-                      )}
-                    </div>
                     {showPanel && (
                       offer || componentPlan ? (
                         <PlaybookRunnerPanel
@@ -26959,7 +30659,7 @@ ${vaultYaml}
                 );
               })()}
 
-              {bootstrapConfigStale && bootstrapStatus !== BOOTSTRAP_STATUS.running && (
+              {bootstrapConfigStale && !priorRunIsHistory && (
                 <div
                   role="status"
                   data-testid="bootstrap-config-stale"
@@ -26974,8 +30674,41 @@ ${vaultYaml}
                 >
                   <div style={{ fontWeight: 700, marginBottom: 4 }}>{BOOTSTRAP_CONFIG_CHANGED_TITLE}</div>
                   <p style={{ margin: 0, fontSize: 13 }}>{BOOTSTRAP_CONFIG_CHANGED_BODY}</p>
+                  {(() => {
+                    let changes = [];
+                    try {
+                      changes = describeFingerprintChanges({
+                        runFingerprint: bootstrapRunMeta?.fingerprint || lastBootstrapResult?.fingerprint,
+                        formData: buildPreflightPayload()
+                      });
+                    } catch {
+                      changes = [];
+                    }
+                    if (!changes.length) {
+                      return (
+                        <p data-testid="bootstrap-config-stale-diff" style={{ margin: '6px 0 0', fontSize: 12, color: mutedTextColor }}>
+                          The run record has no field list to compare. Starting a new run records one.
+                        </p>
+                      );
+                    }
+                    return (
+                      <ul data-testid="bootstrap-config-stale-diff" style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12, color: mutedTextColor }}>
+                        {changes.map((change) => (
+                          <li key={change.key}>
+                            <strong>{change.label}</strong>: was {change.was}, now {change.now}
+                          </li>
+                        ))}
+                      </ul>
+                    );
+                  })()}
                   <p style={{ margin: '6px 0 0', fontSize: 12, color: mutedTextColor }}>
-                    Prior Bootstrap runs remain in Run History. They are not runnable for this selection.
+                    Submitted run
+                    {bootstrapRunMeta?.runId || lastBootstrapResult?.runId
+                      ? `: ${bootstrapRunMeta?.runId || lastBootstrapResult?.runId}`
+                      : ''}
+                    {' · '}status: {consoleBootstrapStatus}
+                    . Generated playbooks from that run stay bound to its fingerprint;
+                    start a new Bootstrap only when you intend a new installation.
                   </p>
                 </div>
               )}
@@ -26999,56 +30732,6 @@ ${vaultYaml}
                   {bootstrapStallWarning}
                 </p>
               )}
-              {(bootstrapRunMeta?.runId || bootstrapRunMeta?.fingerprintDigest) && (
-                <p style={{ margin: '0 0 6px', fontSize: 12, color: mutedTextColor }}>
-                  {bootstrapRunMeta.runId ? `Run ID: ${bootstrapRunMeta.runId}` : null}
-                  {bootstrapRunMeta.runId && bootstrapRunMeta.fingerprintDigest ? ' · ' : null}
-                  {bootstrapRunMeta.fingerprintDigest
-                    ? `Config fingerprint: ${bootstrapRunMeta.fingerprintDigest}`
-                    : null}
-                  {bootstrapStatus === BOOTSTRAP_STATUS.running && bootstrapRunMeta.startedAt
-                    ? ` · Elapsed: ${formatElapsedMs(bootstrapRunMeta.startedAt)}`
-                    : null}
-                  {bootstrapStatus === BOOTSTRAP_STATUS.running && lastEventLineFrom(events)
-                    ? ` · Last event: ${lastEventLineFrom(events).slice(0, 120)}`
-                    : null}
-                  {bootstrapRunMeta.runId ? (
-                    <>
-                      {' · '}
-                      <button
-                        type="button"
-                        className="ado-link-button"
-                        style={{
-                          background: 'none',
-                          border: 0,
-                          padding: 0,
-                          color: isDark ? '#73bcf7' : '#0066cc',
-                          cursor: 'pointer',
-                          font: 'inherit',
-                          textDecoration: 'underline'
-                        }}
-                        onClick={() => setSupportWorkspace('run-history')}
-                      >
-                        View in Run History
-                      </button>
-                    </>
-                  ) : null}
-                </p>
-              )}
-              {bootstrapRuntime && (
-                bootstrapStatus === 'complete'
-                || bootstrapStatus === 'failed'
-                || bootstrapStatus === BOOTSTRAP_STATUS.interrupted
-                || bootstrapStatus === 'running'
-              ) && (
-                <p style={{ margin: '0 0 6px', fontSize: 12, color: mutedTextColor }}>
-                  {bootstrapStatus === 'running' ? 'Elapsed' : 'Runtime'}
-                  :
-                  {' '}
-                  {bootstrapRuntime}
-                </p>
-              )}
-
               <div style={{ marginBottom: 4 }}>
                 {renderAnsibleExtraArgsCollapsible()}
               </div>
@@ -27198,6 +30881,7 @@ ${vaultYaml}
                 </div>
               </div>
               </div>
+              {priorRunInfo && <PreviousRunHistory info={priorRunInfo} />}
             </CardBody>
           </Card>
           )}
@@ -27284,7 +30968,7 @@ ${vaultYaml}
       hubPublishAdo={data.aap?.hub_publish_ado_collection === true}
       hubPublishPreflight={data.aap?.hub_publish_preflight_collections === true}
       hubPushEe={data.aap?.hub_push_ee === true}
-      hubOnly={data.aap?.standalone_run === true || data.aap?.hub_update_collection_only === true}
+      hubOnly={isStandaloneRun(data)}
       varsOnly={data.git?.vars_only === true}
     />
     {platformDependencyDialog && (
@@ -27292,45 +30976,51 @@ ${vaultYaml}
         variant={ModalVariant.small}
         isOpen
         onClose={() => setPlatformDependencyDialog(null)}
-        aria-label={`${platformDependencyDialog.platformLabel} has selected components`}
+        aria-label={`Remove ${platformDependencyDialog.platformLabel}`}
       >
         <ModalHeader
-          title={`${platformDependencyDialog.platformLabel} has selected components`}
+          title={`Remove ${platformDependencyDialog.platformLabel}?`}
           titleIconVariant="warning"
         />
         <ModalBody>
           <p style={{ marginTop: 0 }}>
-            You have {platformDependencyDialog.platformLabel} automation selected in Step 4.
-            Deselect those components before removing {platformDependencyDialog.platformLabel} as a target platform.
+            Removing {platformDependencyDialog.platformLabel} as a target platform also removes the
+            components it owns from this automation and from Bootstrap.
           </p>
-          <p style={{ marginBottom: 6, fontWeight: 600 }}>Selected now:</p>
-          <ul style={{ margin: '0 0 8px', paddingLeft: 20 }}>
-            {platformDependencyDialog.items.slice(0, 12).map((item) => (
-              <li key={`${item.kind}-${item.id}`}>{item.label}</li>
-            ))}
-            {platformDependencyDialog.items.length > 12 && (
-              <li>+{platformDependencyDialog.items.length - 12} more</li>
-            )}
-          </ul>
+          {platformDependencyDialog.remove.length > 0 && (
+            <>
+              <p style={{ marginBottom: 6, fontWeight: 600 }}>Will be removed:</p>
+              <ul style={{ margin: '0 0 8px', paddingLeft: 20 }}>
+                {platformDependencyDialog.remove.slice(0, 12).map((item) => (
+                  <li key={`${item.kind}-${item.id}`}>{item.label}</li>
+                ))}
+                {platformDependencyDialog.remove.length > 12 && (
+                  <li>+{platformDependencyDialog.remove.length - 12} more</li>
+                )}
+              </ul>
+            </>
+          )}
+          {platformDependencyDialog.keep.length > 0 && (
+            <>
+              <p style={{ marginBottom: 6, fontWeight: 600 }}>Stays selected (another platform also lists it):</p>
+              <ul style={{ margin: '0 0 8px', paddingLeft: 20 }}>
+                {platformDependencyDialog.keep.map((item) => (
+                  <li key={`keep-${item.kind}-${item.id}`}>{item.label}</li>
+                ))}
+              </ul>
+            </>
+          )}
           <p style={{ color: mutedTextColor, fontSize: 13, marginBottom: 0 }}>
-            Selections and configuration are kept. Nothing was removed.
+            Saved field values are kept. If you add the platform back, you start from its default
+            selection, and your earlier values fill the forms again.
           </p>
         </ModalBody>
         <ModalFooter>
-          <Button variant="secondary" onClick={() => setPlatformDependencyDialog(null)}>
-            Cancel
+          <Button variant="danger" onClick={() => removePlatform(platformDependencyDialog.platformId)}>
+            Remove platform and components
           </Button>
-          <Button
-            variant="primary"
-            onClick={() => {
-              const ids = (platformDependencyDialog.items || []).map((item) => item.id);
-              setStep4HighlightIds(ids);
-              setPlatformDependencyDialog(null);
-              setComponentCatalogViewMode('selected');
-              goInit('configure');
-            }}
-          >
-            Go to Components
+          <Button variant="link" onClick={() => setPlatformDependencyDialog(null)}>
+            Cancel
           </Button>
         </ModalFooter>
       </Modal>

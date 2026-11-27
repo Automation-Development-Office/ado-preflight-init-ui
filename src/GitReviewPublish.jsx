@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useConfirmDialog } from './useConfirmDialog.jsx';
 import {
   Alert,
   Button,
@@ -19,6 +20,7 @@ export default function GitReviewPublish({
   publishDisabled = false,
   onNotify = () => {}
 }) {
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog();
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [warnings, setWarnings] = useState([]);
@@ -110,12 +112,14 @@ export default function GitReviewPublish({
 
   const publishApproved = async () => {
     if (!candidate) return;
-    const ok = window.confirm(
-      `Publish ${selected.length} approved file(s) to:\n\n`
-      + `${destination.url}\nbranch: ${destination.branch}\n\n`
-      + 'Preflight will commit and push only the selected files.\n'
-      + 'This does not sync Controller or launch jobs.\n\nContinue?'
-    );
+    const ok = await askConfirm({
+      title: 'Publish approved files?',
+      message: `Publish ${selected.length} approved file(s) to:\n\n`
+        + `${destination.url}\nbranch: ${destination.branch}\n\n`
+        + 'Preflight will commit and push only the selected files.\n'
+        + 'This does not sync Controller or launch jobs.\n\nContinue?',
+      confirmLabel: 'Publish'
+    });
     if (!ok) return;
     setBusy('publish');
     setError('');
@@ -368,6 +372,7 @@ export default function GitReviewPublish({
           {syncResult.message}
         </Alert>
       )}
+      {confirmDialog}
     </div>
   );
 }

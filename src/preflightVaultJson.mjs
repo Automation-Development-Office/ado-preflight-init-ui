@@ -15,6 +15,7 @@ import {
   looksLikePreflightJson,
   suggestedVaultJsonFilename
 } from './preflightVaultJsonShared.mjs';
+import { createVaultPasswordFile } from './vaultRuntime.mjs';
 
 export {
   ANSIBLE_VAULT_HEADER,
@@ -99,14 +100,15 @@ export async function encryptPreflightJson(payload, vaultPassword) {
   const workDir = makeWorkDir();
   const plainName = `preflight-${randomBytes(4).toString('hex')}.json`;
   const plainPath = path.join(workDir, plainName);
-  const passPath = path.join(workDir, '.vault_pass');
+  let passHandle = null;
 
   try {
     fs.writeFileSync(plainPath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
-    fs.writeFileSync(passPath, `${password}\n`, { mode: 0o600 });
+    // Password file lives in the vault runtime directory (memory-backed when available), not in workDir.
+    passHandle = createVaultPasswordFile(password);
 
     const result = await runVault(
-      ['encrypt', plainName, '--vault-password-file', '.vault_pass'],
+      ['encrypt', plainName, '--vault-password-file', passHandle.path],
       workDir
     );
     if (result.code !== 0) {
@@ -124,6 +126,7 @@ export async function encryptPreflightJson(payload, vaultPassword) {
     }
     return { ciphertext, bytes: Buffer.byteLength(ciphertext, 'utf8') };
   } finally {
+    if (passHandle) passHandle.cleanup();
     wipeDir(workDir);
   }
 }
@@ -151,14 +154,14 @@ export async function decryptPreflightJson(ciphertext, vaultPassword) {
   const outName = `preflight-${randomBytes(4).toString('hex')}.json`;
   const vaultPath = path.join(workDir, vaultName);
   const outPath = path.join(workDir, outName);
-  const passPath = path.join(workDir, '.vault_pass');
+  let passHandle = null;
 
   try {
     fs.writeFileSync(vaultPath, text.endsWith('\n') ? text : `${text}\n`, { mode: 0o600 });
-    fs.writeFileSync(passPath, `${password}\n`, { mode: 0o600 });
+    passHandle = createVaultPasswordFile(password);
 
     const result = await runVault(
-      ['decrypt', vaultName, '--vault-password-file', '.vault_pass', '--output', outName],
+      ['decrypt', vaultName, '--vault-password-file', passHandle.path, '--output', outName],
       workDir
     );
     if (result.code !== 0) {
@@ -183,6 +186,7 @@ export async function decryptPreflightJson(ciphertext, vaultPassword) {
     }
     return { payload: parsed };
   } finally {
+    if (passHandle) passHandle.cleanup();
     wipeDir(workDir);
   }
 }

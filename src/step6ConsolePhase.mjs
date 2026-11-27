@@ -6,6 +6,7 @@
 
 import { shouldOfferPlaybookRunner, availablePlaybookSteps } from './playbookRunnerOffer.mjs';
 import { resolveBootstrapOperationLabels } from './bootstrapOperationLabel.mjs';
+import { bootstrapRunStartBlocked } from './bootstrapRunIsolation.mjs';
 
 export const STEP6_PRIMARY = Object.freeze({
   run_bootstrap: 'run_bootstrap',
@@ -22,6 +23,8 @@ export const STEP6_PRIMARY = Object.freeze({
 export function resolveStep6PrimaryAction({
   bootstrapStatus = 'idle',
   deployStatus = 'idle',
+  playbookExecutionStatus = 'idle',
+  lastBootstrapResult = null,
   simulationMode = false,
   aapEnabled = true,
   componentPlan = null,
@@ -37,13 +40,18 @@ export function resolveStep6PrimaryAction({
     data: data || {},
     preferredOperation
   });
-  const busy = bootstrapStatus === 'running' || deployStatus === 'running';
-  if (busy) {
+  const startGate = bootstrapRunStartBlocked({
+    bootstrapStatus,
+    deployStatus,
+    playbookExecutionStatus,
+    lastBootstrapResult
+  });
+  if (startGate.blocked) {
     return {
       phase: STEP6_PRIMARY.running,
       label: 'Running…',
       disabled: true,
-      title: 'A job is already running in this Preflight pod.'
+      title: startGate.reason
     };
   }
 

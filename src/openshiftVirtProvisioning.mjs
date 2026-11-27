@@ -13,6 +13,8 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
+import { resolveOpenshiftVirtConnection } from './openshiftVirtConnection.mjs';
+import { sshPublicKeyMessage, sshPublicKeyProblem } from './sshPublicKey.mjs';
 
 export const PROVISION_VIRT_JT_PLAYBOOK =
   'playbooks/provision/ado-provision-openshift-virt-vm-bootstrap.yml';
@@ -99,6 +101,43 @@ export const AUTH_EXTRA_VAR_BLOCKLIST = [
   'K8S_AUTH_API_KEY',
   'K8S_AUTH_VERIFY_SSL'
 ];
+
+/**
+ * Values the Controller JT survey accepts for its multiple-choice questions today
+ * (ado: bootstrap_controller/files/job_templates/ado-provision-openshift-virt-vm-bootstrap.jt.yml).
+ * Controller rejects a launch whose answer is not in the list. Detected cluster
+ * values outside it still work through Bootstrap-generated group_vars, so the
+ * launch panel only warns. Update this list together with that survey.
+ */
+export const VIRT_JT_SURVEY_CHOICES = {
+  provision_openshift_virt_source_name: ['rhel9', 'rhel10'],
+  provision_openshift_virt_preference: ['rhel.9', 'rhel.10'],
+  provision_openshift_virt_instance_type: ['u1.large', 'u1.xlarge', 'u1.2xlarge', 'custom'],
+  provision_openshift_virt_network_mode: ['bridge', 'multus', 'masquerade']
+};
+
+const SURVEY_FIELD_LABELS = {
+  provision_openshift_virt_source_name: 'Guest OS image',
+  provision_openshift_virt_preference: 'Preference',
+  provision_openshift_virt_instance_type: 'Instance type',
+  provision_openshift_virt_network_mode: 'Network mode'
+};
+
+/** Warnings for launch variables the JT survey would reject. */
+export function surveyChoiceWarnings(vars = {}) {
+  const warnings = [];
+  for (const [key, allowed] of Object.entries(VIRT_JT_SURVEY_CHOICES)) {
+    const value = String(vars[key] ?? '').trim();
+    if (value && !allowed.includes(value)) {
+      warnings.push(
+        `${SURVEY_FIELD_LABELS[key]} "${value}" is not in the Controller job template survey `
+        + `(${allowed.join(', ')}). Controller will reject a launch with this value. `
+        + 'Pick one of those for Launch, or use Bootstrap to apply it.'
+      );
+    }
+  }
+  return warnings;
+}
 
 function trim(value) {
   return String(value ?? '').trim();
@@ -231,17 +270,14 @@ export function resolveOpenshiftVirtFormConfig(formData = {}) {
     ...OPENSHIFT_VIRT_FORM_DEFAULTS,
     ...((formData.component_config || {}).openshift_virt || {})
   };
-  const openshift = formData.openshift || {};
   // Form OpenShift fields are for Generate / readiness only — not Contoller auth.
-  if (!trim(raw.api_host) && trim(openshift.api_host)) {
-    raw.api_host = openshift.api_host;
-  }
-  if (!trim(raw.api_token) && trim(openshift.token)) {
-    raw.api_token = openshift.token;
-  }
-  if (raw.skip_tls_verify === undefined || raw.skip_tls_verify === null) {
-    raw.skip_tls_verify = openshift.skip_tls_verify !== false;
-  }
+  // One rule for the form, preview, readiness check and payload: the shared
+  // OpenShift connection when that platform is selected and filled in, otherwise
+  // this component's own fields (openshiftVirtConnection.mjs).
+  const connection = resolveOpenshiftVirtConnection(formData);
+  raw.api_host = connection.apiHost;
+  raw.api_token = connection.token;
+  raw.skip_tls_verify = connection.skipTlsVerify;
   if (!trim(raw.hostname) && trim(raw.vm_name)) {
     raw.hostname = raw.vm_name;
   }
@@ -370,6 +406,9 @@ export function validateOpenshiftVirtLaunchConfig(formData = {}, opts = {}) {
   if (!v.provision_openshift_virt_namespace) errors.push('Namespace is required.');
   if (!v.provision_openshift_virt_ssh_public_key) {
     errors.push('SSH public key is required so you can reach the VM after it starts.');
+  } else {
+    const keyProblem = sshPublicKeyProblem(v.provision_openshift_virt_ssh_public_key);
+    if (keyProblem) errors.push(sshPublicKeyMessage(keyProblem));
   }
   if (!v.provision_openshift_virt_memory) errors.push('Memory is required.');
   if (!v.provision_openshift_virt_root_disk_size) errors.push('Root disk size is required.');
@@ -407,6 +446,8 @@ export function validateOpenshiftVirtLaunchConfig(formData = {}, opts = {}) {
       + 'Auth uses the Step 1 environment vault_openshift.yml via K8S_AUTH_*.'
     );
   }
+
+  warnings.push(...surveyChoiceWarnings(v));
 
   const stale = detectStaleSatelliteDefaults(opts.groupVarsSnapshot || {}, v);
   warnings.push(...stale.warnings);

@@ -8,6 +8,7 @@ import { readFileSync, existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
+import { installReadyHelpers } from './helpers/installAapDiscovery.mjs';
 import {
   AAP_INSTALL_COMPONENT_DEFAULTS,
   resolveAapInstallFlags,
@@ -43,7 +44,8 @@ const require = createRequire(import.meta.url);
 const { GIT_FORM_DEFAULTS } = require('../git-tls.js');
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
 const app = readFileSync(join(root, 'src/App.jsx'), 'utf8');
-const bar = readFileSync(join(root, 'src/BootstrapWorkflowBar.jsx'), 'utf8');
+const bar = readFileSync(join(root, 'src/ExecutionSummary.jsx'), 'utf8')
+  + readFileSync(join(root, 'src/executionSummary.mjs'), 'utf8');
 
 const classes = [
   { name: 'nfs-csi', provisioner: 'nfs.csi.k8s.io', default: true },
@@ -86,7 +88,7 @@ test('Ownership: Install AAP survives null UI focus via payload; EDA off by defa
   assert.match(summary.selectionDetail, /Controller/);
   assert.equal(summary.targetApiHost, 'https://api.ocp-dev.dev.rhlab:6443');
   assert.equal(summary.environmentName, 'prod');
-  assert.match(bar, /Wizard environment/);
+  assert.match(bar, /Environment/);
   assert.match(bar, /Target OpenShift API/);
 });
 
@@ -184,6 +186,8 @@ test('Review ≡ execution readiness for Install AAP', () => {
     component_config: {
       aap: {
         namespace: 'aap',
+        // Install AAP gate: Discover ran (inventory in the helpers) and a mode is chosen.
+        install_mode: 'fresh',
         storage: 'nfs-csi',
         install_controller: true,
         install_hub: true,
@@ -194,7 +198,7 @@ test('Review ≡ execution readiness for Install AAP', () => {
       }
     }
   };
-  const helpers = { installAapTarget: () => 'openshift' };
+  const helpers = installReadyHelpers(data);
   assert.equal(operationReviewCanContinue('install-aap', data, helpers), true);
   assert.deepEqual(listRequiredSecretGaps(data, { preferredOperation: 'install-aap' }), []);
 });

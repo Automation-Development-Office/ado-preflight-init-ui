@@ -9,6 +9,17 @@ import {
   inferHubS3Provider,
   resolveHubS3RegionField
 } from './hubS3SecretDetect.mjs';
+import {
+  assessAapInstallModeGate,
+  resolveAapInstallMode,
+  scrubAapInstallModeForExport
+} from './aapInstallDiscovery.mjs';
+
+export {
+  assessAapInstallModeGate,
+  resolveAapInstallMode,
+  scrubAapInstallModeForExport
+};
 
 export const AAP_INSTALL_CONFIG_TABS = [
   { id: 'general', label: 'General' },
@@ -38,7 +49,7 @@ export const AAP_INSTALL_COMPONENT_DEFAULTS = {
   hub_s3_region: HUB_S3_DEFAULT_REGION,
   hub_s3_endpoint: '',
   // Platform Gateway PostgreSQL (AAP 2.5+ unified: one managed instance, logical DBs).
-  // Maps via platform_manifest_overrides.database — not Hub file/S3 storage.
+  // Maps via platform_manifest_overrides.spec.database — not Hub file/S3 storage.
   database_type: 'managed',
   postgres_storage: '',
   postgres_storage_size: '20Gi',
@@ -50,16 +61,32 @@ export const AAP_INSTALL_COMPONENT_DEFAULTS = {
   controller_projects_persistence: false,
   controller_projects_storage_size: '8Gi',
   eda_replicas: 1,
-  replicas: 1
+  replicas: 1,
+  // Existing-install handling — never silently delete or reuse incompatible DB state.
+  // Empty until Discover runs; Run AAP Install is blocked without a mode when conflicts exist.
+  install_mode: '',
+  clean_reinstall_confirmed: false,
+  clean_reinstall_plan_digest: '',
+  clean_reinstall_confirm_api_host: '',
+  clean_reinstall_confirm_namespace: '',
+  clean_reinstall_confirm_phrase: ''
 };
 
 /**
  * Operator CR database contract (AAP 2.5+ AnsibleAutomationPlatform).
  * aap_ocp_install has no first-class postgres StorageClass key — use
- * aap_ocp_install_platform.platform_manifest_overrides.database.
+ * aap_ocp_install_platform.platform_manifest_overrides.spec.database.
+ *
+ * Why ``spec`` nesting: infra.aap_utilities 3.5.0 combines
+ * platform_manifest_overrides at the CR *document root*. A bare
+ * ``{database: ...}`` becomes a sibling of ``spec`` and is dropped by the CRD.
  */
 export const AAP_PLATFORM_DATABASE_OPERATOR_CONTRACT = {
   crPath: 'spec.database',
+  aapUtilitiesOverridePath: 'platform_manifest_overrides.spec.database',
+  aapUtilitiesCollection: 'infra.aap_utilities',
+  aapUtilitiesVersionObserved: '3.5.0',
+  aapUtilitiesMergeTask: 'roles/aap_ocp_install/tasks/build-platform-cr.yml',
   managedFields: {
     postgres_storage_class: 'Storage class for the managed PostgreSQL PVC',
     storage_requirements: 'PVC size under requests.storage (and optional limits)',
@@ -76,9 +103,10 @@ export const AAP_PLATFORM_DATABASE_OPERATOR_CONTRACT = {
     database_type: 'managed → omit database_secret; external → set database_secret',
     postgres_storage:
       'optional override → else General storage → else omit postgres_storage_class '
-      + '(Operator/cluster default). Maps to platform_manifest_overrides.database.postgres_storage_class',
-    postgres_storage_size: 'platform_manifest_overrides.database.storage_requirements.requests.storage',
-    database_secret: 'platform_manifest_overrides.database.database_secret'
+      + '(Operator/cluster default). Maps to platform_manifest_overrides.spec.database.postgres_storage_class',
+    postgres_storage_size:
+      'platform_manifest_overrides.spec.database.storage_requirements.requests.storage',
+    database_secret: 'platform_manifest_overrides.spec.database.database_secret'
   }
 };
 
@@ -288,7 +316,8 @@ export function resolveAapDatabaseSecret(cfg = {}) {
 }
 
 /**
- * Build spec.database fragment for platform_manifest_overrides.
+ * Build the database object that belongs under Platform CR ``spec.database``
+ * (and under ``platform_manifest_overrides.spec.database`` for aap_utilities).
  * Independent of Hub file/S3 storage.
  * Omits postgres_storage_class when both override and General are blank.
  *
@@ -438,8 +467,9 @@ export function expectedAapOcpInstallComponents(cfg = {}) {
       replicas: flags.install_eda ? minimal.edaReplicas : undefined
     },
     aap_ocp_install_platform: {
+      // Nest under spec — aap_utilities merges overrides at the CR document root.
       platform_manifest_overrides: databaseOverride
-        ? { database: databaseOverride }
+        ? { spec: { database: databaseOverride } }
         : {}
     },
     // Unified platform template sets spec.<component>.disabled: true when install is false.
@@ -607,7 +637,7 @@ export function aapInstallStorageSupportNotes() {
   return [
     'Default Storage Class (General) is the fallback for Hub file storage when Override is off — not for platform PostgreSQL.',
     'PostgreSQL StorageClass is optional. Resolution: explicit override → General StorageClass → leave unset (Operator/cluster default). Never invent a class when both are blank.',
-    'Managed PostgreSQL StorageClass maps to AnsibleAutomationPlatform spec.database.postgres_storage_class via aap_ocp_install_platform.platform_manifest_overrides.database. Prefer block/RWO (for example synology-iscsi-storage) when setting a class.',
+    'Managed PostgreSQL StorageClass maps to AnsibleAutomationPlatform spec.database.postgres_storage_class via aap_ocp_install_platform.platform_manifest_overrides.spec.database (required nesting for infra.aap_utilities 3.5.0 root merge). Prefer block/RWO (for example synology-iscsi-storage) when setting a class.',
     'Unified AAP 2.5+ installs normally use one managed PostgreSQL instance with separate logical databases for Gateway/Controller/Hub/EDA — not one Postgres pod per component.',
     'New Install AAP configs default Automation Hub to File Storage (PVC), Override off, size 20Gi, inheriting General StorageClass. S3/MinIO is never auto-selected.',
     'Hub file storage (storage_type=file) maps to aap_ocp_install_hub.file_storage_storage_class and requires ReadWriteMany (for example nfs-csi). RWO/iSCSI is a blocking error for file mode — ADO does not auto-switch to S3.',
@@ -767,6 +797,17 @@ export function aapInstallDatabaseMissing(cfg = {}, { storageClasses = null } = 
     }
   }
   return missing;
+}
+
+/**
+ * Blocking Install AAP mode / existing-install gaps (OpenShift only).
+ * @param {object} cfg
+ * @param {{ inventory?: object|null, installTarget?: string }} [options]
+ * @returns {string[]}
+ */
+export function aapInstallModeMissing(cfg = {}, { inventory = null, installTarget = 'openshift' } = {}) {
+  const gate = assessAapInstallModeGate({ cfg, inventory, installTarget });
+  return gate.blockers || [];
 }
 
 /**

@@ -17,6 +17,22 @@ import {
   buildOperationRecap,
   operationReviewCanContinue
 } from '../src/quickOperationRecap.mjs';
+import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mjs';
+
+const emptyDiscovery = buildAapInstallDiscoveryInventory({
+  apiHost: 'https://api.ocp.prod.rhlab:6443',
+  namespace: 'aap-chad',
+  platformList: { items: [] },
+  pvcList: { items: [] },
+  secretList: { items: [] },
+  podList: { items: [] },
+  errors: []
+});
+
+const installHelpers = {
+  installAapTarget: () => 'openshift',
+  aapInstallDiscoveryInventory: emptyDiscovery
+};
 
 function installAapSource(overrides = {}) {
   return {
@@ -38,6 +54,7 @@ function installAapSource(overrides = {}) {
     component_config: {
       aap: {
         namespace: 'aap-chad',
+        install_mode: 'fresh',
         storage: 'nfs-csi',
         install_controller: true,
         install_hub: true,
@@ -104,7 +121,7 @@ test('redacted Git PAT blocks when auto_push is on', () => {
 
 test('Review and Bootstrap agree for Install AAP with empty PAT + gitlab URL', () => {
   const data = installAapSource();
-  const helpers = { installAapTarget: () => 'openshift' };
+  const helpers = installHelpers;
   assert.equal(operationReviewCanContinue('install-aap', data, helpers), true);
   const gaps = listRequiredSecretGaps(data, { preferredOperation: 'install-aap' });
   assert.deepEqual(gaps, []);
@@ -125,7 +142,7 @@ test('Review blocks Install AAP when vault/admin missing (same as Bootstrap)', (
       vault_password: '[redacted]'
     }
   });
-  const helpers = { installAapTarget: () => 'openshift' };
+  const helpers = installHelpers;
   assert.equal(operationReviewCanContinue('install-aap', data, helpers), false);
   const gaps = listRequiredSecretGaps(data, { preferredOperation: 'install-aap' });
   assert.ok(gaps.some((g) => g.path === 'aap.vault_password'));
@@ -137,6 +154,7 @@ test('Review shows red Hub S3 storage blockers and disables Continue', () => {
     component_config: {
       aap: {
         namespace: 'aap-chad',
+        install_mode: 'fresh',
         storage: 'nfs-csi',
         install_controller: true,
         install_hub: true,
@@ -148,7 +166,7 @@ test('Review shows red Hub S3 storage blockers and disables Continue', () => {
       }
     }
   });
-  const helpers = { installAapTarget: () => 'openshift' };
+  const helpers = installHelpers;
   assert.equal(operationReviewCanContinue('install-aap', data, helpers), false);
   const recap = buildOperationRecap('install-aap', data, helpers);
   const storageCheck = recap.checks.find((c) => c.id === 'install-aap-hub-storage');

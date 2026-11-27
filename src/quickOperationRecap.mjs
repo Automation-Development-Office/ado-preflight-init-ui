@@ -9,9 +9,17 @@ import {
   aapInstallHubStorageWarnings,
   aapInstallDatabaseMissing,
   aapInstallDatabaseWarnings,
+  aapInstallModeMissing,
   ensureAapInstallHubStorageDefaults,
   resolveAapInstallFlags
 } from './aapInstallComponents.mjs';
+import {
+  installMethodRecapLines,
+  validateInstallMethod
+} from './openshiftInstallMethods.mjs';
+import { buildInstallPreviews } from './autoshiftPreview.mjs';
+import { scrubPatterns } from './secretGuard.mjs';
+import { isStandaloneRun } from './standaloneRun.mjs';
 import {
   credentialReviewStatuses,
   hasConfiguredSecret,
@@ -56,7 +64,14 @@ export function applyQuickOperationIntent(wizard, action) {
   if (!copy.component_config) copy.component_config = {};
   if (!Array.isArray(copy.components)) copy.components = [];
 
+  // Install AAP and Install OpenShift are separate operations. Applying one must
+  // not leave the other switched on, or the console keeps showing the other
+  // operation's guided execution, workflow rows and run gates. (A file that was
+  // exported while both were on opens the "Choose a workspace" prompt; the one
+  // picked wins.)
   if (action === 'install-aap') {
+    copy.pre_installs.openshift_agent_enabled = false;
+    copy.pre_installs.openshift_agent_flag = false;
     copy.pre_installs.install_aap = true;
     copy.aap.enabled = false;
     if (!copy.pre_installs.aap) copy.pre_installs.aap = {};
@@ -73,6 +88,14 @@ export function applyQuickOperationIntent(wizard, action) {
     // Hub file defaults when Hub is on — never clobber explicit S3/azure.
     ensureAapInstallHubStorageDefaults(copy.component_config.aap);
   } else if (action === 'install-openshift') {
+    copy.pre_installs.install_aap = false;
+    if (copy.component_config.aap && typeof copy.component_config.aap === 'object') {
+      copy.component_config.aap.install_during_bootstrap = false;
+      copy.component_config.aap.license_only = false;
+    }
+    if (copy.pre_installs.aap && typeof copy.pre_installs.aap === 'object') {
+      copy.pre_installs.aap.license_only = false;
+    }
     copy.pre_installs.openshift_agent_enabled = true;
     copy.pre_installs.openshift_agent_flag = true;
     if (!copy.pre_installs.openshift_agent || typeof copy.pre_installs.openshift_agent !== 'object') {
@@ -100,10 +123,10 @@ export function applyQuickOperationIntent(wizard, action) {
         copy.component_config.aap.install_during_bootstrap = false;
       }
     }
-  } else if (action === 'configure-openshift') {
-    const hasOcp = copy.components.includes('openshift') || copy.components.includes('all');
-    if (!hasOcp) copy.components = [...copy.components, 'openshift'];
   }
+  // Configure OpenShift deliberately changes nothing here. Step 4 owns the platform/component
+  // selection: a Quick Action never adds, removes or replaces it. When OpenShift is not selected,
+  // Review says so (see openshiftConfigureReview) and Step 4 is where to select it.
 
   return copy;
 }
@@ -172,6 +195,7 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
   const lines = [];
   const missing = [];
   const checks = [];
+  const previews = [];
 
   const env = String(source.environment || source.env || '').trim();
   const domain = String(source.domain || '').trim();
@@ -243,8 +267,19 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
     const databaseWarnings = target === 'rhel'
       ? []
       : aapInstallDatabaseWarnings(cfg, { storageClasses: storageClassesForChecks });
+    const modeMissing = target === 'rhel'
+      ? []
+      : aapInstallModeMissing(cfg, {
+        inventory: helpers.aapInstallDiscoveryInventory || null,
+        installTarget: target
+      });
+    modeMissing.forEach((item) => {
+      if (!missing.includes(item)) missing.push(item);
+    });
     const fieldMissing = missing.filter(
-      (m) => !storageMissing.includes(m) && !databaseMissing.includes(m)
+      (m) => !storageMissing.includes(m)
+        && !databaseMissing.includes(m)
+        && !modeMissing.includes(m)
     );
     checks.push({
       id: 'install-aap-target',
@@ -277,11 +312,26 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
         warnings: hubWarnings,
         editTarget: 'install-aap-hub'
       });
+      checks.push({
+        id: 'install-aap-mode',
+        label: 'Existing installation mode (Fresh / Resume / Clean Reinstall)',
+        ok: modeMissing.length === 0,
+        severity: modeMissing.length ? 'error' : 'ok',
+        fix: modeMissing.length
+          ? modeMissing[0]
+          : '',
+        editTarget: 'install-aap-general'
+      });
+      lines.push(
+        `Install mode: ${cfg.install_mode || '(not selected — Discover required)'}`
+      );
     }
   } else if (action === 'install-openshift') {
     const agent = source.openshift?.agent_installer || {};
     const apiHost = String(source.openshift?.api_host || '').trim();
     lines.push('Operation: Install OpenShift (agent installer settings)');
+    lines.push('Step 6: validate, generate, download and prepare the installation files. Starting the installer from Preflight is not available yet.');
+    lines.push('Not checked here: registry reachability, certificate acceptance, mirrored content, DNS, NTP and node access. Step 6 lists what Preflight could and could not check.');
     lines.push(`Cluster name: ${agent.cluster_name || source.openshift?.cluster_name || '(empty)'}`);
     lines.push(`Base domain: ${agent.base_domain || source.domain || '(empty)'}`);
     lines.push(`API host: ${apiHost || '(empty)'}`);
@@ -292,21 +342,48 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
     if (!(agent.base_domain || source.domain)) missing.push('Base domain');
     if (!agent.pull_secret) missing.push('Pull secret');
     if (!agent.ssh_public_key) missing.push('SSH public key');
+    // Installation method and Disconnected. Adds nothing for the default Agent-Based Installer.
+    const installMethod = validateInstallMethod(source);
+    installMethodRecapLines(source).forEach((line) => lines.push(line));
+    installMethod.missing.forEach((label) => missing.push(label));
+    // Generated AutoShift values and airgap mapping. Text only: nothing is published or run.
+    const installPreview = buildInstallPreviews(source);
+    previews.push(...installPreview.previews);
+    if (installMethod.method !== 'agent') {
+      const extra = installPreview.generation.errors.filter((message) => !installMethod.errors.includes(message));
+      if (extra.length) {
+        missing.push('AutoShift values cannot be generated');
+        checks.push({
+          id: 'autoshift-values',
+          label: 'AutoShift values can be generated',
+          ok: false,
+          severity: 'error',
+          fix: extra.join(' ')
+        });
+      }
+    }
     checks.push({
       id: 'install-ocp',
       label: 'OpenShift install prerequisites',
       ok: missing.length === 0,
-      fix: missing.length ? `Still needed: ${missing.join(', ')}` : ''
+      fix: missing.length ? `Still needed: ${[...new Set(missing)].join(', ')}` : ''
     });
+    if (!installMethod.execution.available) {
+      checks.push({
+        id: 'install-method',
+        label: 'Installation method can run from Preflight',
+        ok: false,
+        severity: 'error',
+        fix: installMethod.execution.reason
+      });
+    }
   } else if (action === 'configure-aap') {
-    const hubOnly = source.aap?.standalone_run === true
-      || source.aap?.hub_update_collection_only === true
-      || source.hub?.update_only === true;
+    const hubOnly = isStandaloneRun(source);
     lines.push('Operation: Configure AAP (day-2 Contoller / Hub / Galaxy — same ADO Bootstrap path)');
     lines.push(
       hubOnly
-        ? 'Scope: Run AAP tabs only (Hub/Galaxy/Auth) — inventory/project/JT/WT Contoller apply skipped'
-        : 'Scope: Full ADO Bootstrap by default (uncheck Hub → Run AAP tabs only to limit)'
+        ? 'Scope: older saved "Run AAP tabs only" setting (Hub/Galaxy/Auth) — applies to Run everything saved; a reviewed run uses the scope you choose'
+        : 'Scope: chosen on the next screen — Configure AAP only (just the AAP settings you enabled), or Run everything saved (full ADO Bootstrap)'
     );
     lines.push(`AAP hostname: ${source.aap?.hostname || '(empty)'}`);
     lines.push(`Version: ${aapDottedVersion(source.aap?.version) || '(empty)'}`);
@@ -334,7 +411,7 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
     lines.push(...(ocpReview.lines || []));
     (ocpReview.missing || []).forEach((m) => missing.push(m));
     if (!ocpReview.hasPlatform) {
-      lines.push('Note: select OpenShift on Step 1 / platforms before Bootstrap if it is not already selected.');
+      lines.push('Warning: OpenShift is not selected in Step 4 (Components & Profiles). Configure OpenShift does not select it for you, so a run that follows the Step 4 selection will not apply these settings until you select it there.');
     }
     const apiHost = String(source.openshift?.api_host || '').trim();
     lines.push(`OpenShift API host: ${apiHost || '(empty)'}`);
@@ -360,13 +437,25 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
   });
 
   // Same credential preflight Bootstrap uses — statuses only, never secret values.
-  const credStatuses = credentialReviewStatuses(source, { preferredOperation: action });
-  lines.push('Credential status (Review ≡ Bootstrap):');
+  // Install OpenShift (O1.1) is the exception: the installer preparation (validate, generate,
+  // download, bundle) runs on the Preflight server from the installer form alone. It uses no Vault
+  // password, no AAP or Controller credential, no Git token and no existing-cluster token, so none
+  // of those are asked for or can block Continue. The installer's own requirements (pull secret,
+  // SSH public key, cluster name, domain, mirror settings) are checked above.
+  const installerOnly = action === 'install-openshift';
+  const credStatuses = installerOnly
+    ? []
+    : credentialReviewStatuses(source, { preferredOperation: action });
+  lines.push(installerOnly
+    ? 'Credentials: Bootstrap credentials are not used by the installer preparation.'
+    : 'Credential status (Review ≡ Bootstrap):');
   credStatuses.forEach((row) => {
     lines.push(`  ${row.label}: ${credentialStatusWord(row.status)}`);
   });
 
-  const secretGaps = listRequiredSecretGaps(source, { preferredOperation: action });
+  const secretGaps = installerOnly
+    ? []
+    : listRequiredSecretGaps(source, { preferredOperation: action });
   secretGaps.forEach((gap) => {
     const label = gap.label || gap.path;
     if (!missing.includes(label)) missing.push(label);
@@ -374,7 +463,9 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
   const secretsOk = secretGaps.length === 0;
   checks.push({
     id: 'credentials',
-    label: 'Required credentials available (not redacted placeholders)',
+    label: installerOnly
+      ? 'Bootstrap credentials (not used by the installer preparation)'
+      : 'Required credentials available (not redacted placeholders)',
     ok: secretsOk,
     fix: secretsOk
       ? ''
@@ -385,7 +476,9 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
   return {
     action,
     label: operationLabel(action),
-    lines,
+    // A secret pasted into a field the recap quotes (cluster name, domain, a URL) must not be printed.
+    lines: lines.map(scrubPatterns),
+    previews,
     missing: uniqueMissing,
     checks,
     credentialStatuses: credStatuses,
@@ -398,6 +491,10 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
 export function filterReadinessForOperation(action, issues = []) {
   const list = Array.isArray(issues) ? issues : [];
   if (!isInstallConfigureOperation(action)) return list;
+  // Install OpenShift (O1.1): the issues passed in are Bootstrap requirements (target platform,
+  // Vault password, Controller and Git settings). None of them apply to the installer preparation.
+  // Its own requirements are in buildOperationRecap(...).missing, which the caller lists separately.
+  if (action === 'install-openshift') return [];
 
   return list.filter((issue) => {
     const step = String(issue.step || '').toLowerCase();
@@ -406,7 +503,7 @@ export function filterReadinessForOperation(action, issues = []) {
       return step === 'aap' || step === 'platforms' || step === 'core' || step === 'setup'
         || /aap|vault|galaxy|hub|oauth|organization|project|admin password/.test(msg);
     }
-    if (action === 'install-openshift' || action === 'configure-openshift') {
+    if (action === 'configure-openshift') {
       return step === 'core' || step === 'setup' || step === 'platforms' || step === 'components'
         || /openshift|api host|token|pull secret|cluster|domain/.test(msg);
     }

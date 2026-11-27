@@ -83,6 +83,19 @@ const CATEGORY_BY_ID = {
 export const PLATFORM_GROUP_ITEMS = ['rhel', 'patching', 'aws', 'provision', 'satellite'];
 
 /**
+ * Platform groups that stay in `components[]` (Bootstrap and Step 1 need them)
+ * but are NOT shown as a selectable Step 4 card. Provisioning is a platform;
+ * what you provision (`openshift_virt`, `aws_instance`) is the component, so a
+ * second "Provisioning" card would only duplicate it.
+ */
+export const STEP4_HIDDEN_GROUP_SHELLS = new Set(['provision']);
+
+/** True when a platform group is shown as its own selectable Step 4 card. */
+export function isStep4GroupShell(group) {
+  return PLATFORM_GROUP_ITEMS.includes(group) && !STEP4_HIDDEN_GROUP_SHELLS.has(group);
+}
+
+/**
  * Tabs that must not appear as "platform connection" shells in Step 4.
  * OpenShift API host/token live in Step 3; apps/options are catalog entries.
  */

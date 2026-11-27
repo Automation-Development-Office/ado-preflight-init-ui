@@ -167,3 +167,68 @@ test('shouldShowPlannedAutomation hides when runnable plan exists and not stale'
     hasRunnablePlaybookPlan: false
   }), true);
 });
+
+test('Install AAP OpenShift target is OpenShift API — never existing AAP Controller URL', () => {
+  const summary = buildPlannedAutomationSummary({
+    data: {
+      environment: 'prod',
+      components: [],
+      component_apps: {},
+      component_options: {},
+      pre_installs: {
+        install_aap: true,
+        aap: { install_target: 'openshift' }
+      },
+      component_config: {
+        aap: {
+          install_during_bootstrap: true,
+          install_target: 'openshift',
+          install_controller: true,
+          install_hub: true,
+          storage: 'nfs-csi'
+        }
+      },
+      openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443' },
+      // Lab default / leftover Controller URL — must not become Install target.
+      aap: {
+        enabled: false,
+        hostname: 'https://aap-aap.apps.ocp.prod.rhlab'
+      }
+    },
+    preferredOperation: 'install-aap',
+    bootstrapStatus: 'idle',
+    bootstrapConfigStale: true
+  });
+  assert.ok(summary);
+  assert.equal(summary.operation.id, 'install-aap');
+  assert.equal(summary.platform, 'OpenShift');
+  assert.equal(summary.target, 'https://api.ocp-dev.dev.rhlab:6443');
+  assert.notEqual(summary.target, 'https://aap-aap.apps.ocp.prod.rhlab');
+  assert.equal(summary.mode, 'Install AAP (local generate)');
+  // Draft diverged with no submitted run status → not "Not started" wipe wording.
+  assert.equal(summary.statusLabel, 'Submitted run (draft changed)');
+  assert.ok(summary.items.some((i) => i.id === 'install_aap'));
+});
+
+test('Install AAP standalone RHEL target uses standalone hostname', () => {
+  const summary = buildPlannedAutomationSummary({
+    data: {
+      environment: 'dev',
+      pre_installs: {
+        install_aap: true,
+        aap: {
+          install_target: 'rhel',
+          standalone_hostname: 'aap-vm.example.lab'
+        }
+      },
+      component_config: {
+        aap: { install_during_bootstrap: true, install_target: 'rhel' }
+      },
+      openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443' },
+      aap: { enabled: false, hostname: 'https://aap-aap.apps.ocp.prod.rhlab' }
+    },
+    preferredOperation: 'install-aap'
+  });
+  assert.equal(summary.platform, 'Standalone RHEL');
+  assert.equal(summary.target, 'aap-vm.example.lab');
+});

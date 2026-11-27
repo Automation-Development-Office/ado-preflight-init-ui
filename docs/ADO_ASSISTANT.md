@@ -19,8 +19,8 @@ Secrets (tokens, passwords, PEMs) are never included in Assistant context — on
 `(set)` / `(empty)` markers. Selection uses live `component_apps` /
 `component_options`, not stale `selected_component_apps`.
 
-Generate Only / Simulation answers must not claim Contoller apply runs in that
-mode. Cluster changes happen when Contoller JTs (or local playbooks) run after
+Generate Only / Simulation answers must not claim Controller apply runs in that
+mode. Cluster changes happen when Controller JTs (or local playbooks) run after
 publish/sync — not merely because scaffolding finished.
 
 Guided workflows still cover:
@@ -28,12 +28,27 @@ Guided workflows still cover:
 - **Install AAP on OpenShift**
 - **Not using AAP** (generate the playbook repo in the pod, then run generated playbooks)
 
-Ask / search also covers curated topics such as **Configure Default Ingress
-Certificate** (`ocp_default_ingress_cert`), **NFS CSI / NFS StorageClass**
-(`ocp_nfs_storage`), ACM Fleet Management, **OpenShift OIDC / Keycloak read
+Ask / search also covers curated topics such as ACM Fleet Management, **OpenShift OIDC / Keycloak read
 failures**, **RHBK Client-only playbook selection**, **MinIO OIDC / Keycloak
 client failures**, and the collection-wide **Ansible `no_log` overrides** audit
-via `docs/troubleshooting/`.
+via `docs/troubleshooting/`. Questions about **Configure Default Ingress
+Certificate** and **NFS CSI / NFS StorageClass** are answered from the matching
+component guides in `docs/components/` and cite the role README as a second
+source, so the wording always matches the form.
+
+### Sources open the cited section
+
+Each answer from the Preflight documentation lists its sources. A source taken
+from a guide carries the section it came from, and clicking it opens that
+section in the **Documentation** workspace (not just the top of the file).
+Section ids are the same ones the documentation viewer builds from headings
+(`src/docSlug.mjs`). Questions that name a component (for example “What are the
+required fields for RHEL?” or “How does STIG work in a disconnected
+environment?”) are routed to that component's guide and to the section that
+matches the wording: Purpose, Prerequisites, Required fields, Field reference,
+Options, Connected and disconnected, What runs, What happens on run, Verify,
+Troubleshooting, or Implementation status. Roadmap pages answer only questions
+that mention the roadmap, a phase, or a plan.
 
 Bootstrap Console **Ask Assistant** beside a failed run seeds the drawer with
 the failed playbook name, task, exit code, and sanitized reason so the offline
@@ -63,8 +78,11 @@ the selected collection.
 
 `scripts/build-assistant-knowledge.py` reads READMEs and `docs/**/*.md` from the
 same `infra-automation_development_office-*.tar.gz` Preflight executes (`sort -V` / numeric version order),
-plus preflight docs, `docs/troubleshooting/*.md`, and **`docs/preflight-user-guide/**`**
-(self-documenting Init UI). When the ado checkout is
+plus the root `README.md`, preflight docs, `docs/troubleshooting/*.md`,
+**`docs/preflight-user-guide/**`** (the six-step guide), and
+**`docs/components/*.md`** (one guide per catalog component). These are the
+single maintained source; the Assistant keeps no separate copy of their text.
+When the ado checkout is
 next to preflight, it also indexes `AGENTS.md`. The image build runs this
 script after the tarball is copied and writes `dist/assistant-knowledge.json`.
 Stable UI help IDs live in `src/uiHelpRegistry.mjs`; coverage is asserted by

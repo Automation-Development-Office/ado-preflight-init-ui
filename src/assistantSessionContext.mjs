@@ -90,7 +90,7 @@ export const COMPONENT_IMPLEMENTATION = {
     label: 'Grafana',
     role: 'infra.automation_development_office.install_grafana',
     docs: ['ado-preflight-ui/docs/preflight-user-guide/components.md'],
-    changes: ['Generates Grafana install/configure automation and Contoller JT/workflow nodes when Using AAP'],
+    changes: ['Generates Grafana install/configure automation and Controller JT/workflow nodes when Using AAP'],
     requiredFields: ['admin password'],
     verify: ['Grafana route responds; admin login works']
   }
@@ -157,7 +157,7 @@ function detectExecutionMode(payload = {}, {
     generates: flags.generate_playbooks,
     appliesController: flags.apply_aap_configs || flags.bootstrap_apply_aap_configs,
     pushesGit: flags.autoGitPush,
-    runsClusterPlaybooks: false // JT launch is separate Contoller/user action after sync
+    runsClusterPlaybooks: false // JT launch is separate Controller/user action after sync
   };
 }
 
@@ -205,15 +205,15 @@ export function buildAssistantSessionContext({
           .replace(/bootstrap_apply_aap_configs=false/g, 'bootstrap_apply_aap_configs=false');
       }
       if (/generate \+ apply\)/.test(line)) {
-        return line.replace(/generate \+ apply\)/g, 'generate only — Contoller apply skipped this run)');
+        return line.replace(/generate \+ apply\)/g, 'generate only — Controller apply skipped this run)');
       }
       if (/^Bootstrap scope: Full ADO Bootstrap/.test(line)) {
-        return `${line} — Contoller apply skipped this run (${mode.label})`;
+        return `${line} — Controller apply skipped this run (${mode.label})`;
       }
       return line;
     });
     executionPlanLines = [
-      `Active console mode: ${mode.label} (artifacts only; no Contoller apply / Git push this run)`,
+      `Active console mode: ${mode.label} (artifacts only; no Controller apply / Git push this run)`,
       ...executionPlanLines
     ];
   }
@@ -281,17 +281,52 @@ function matchFocusedComponent(question, session) {
   return '';
 }
 
-function wantsExecutionPlanAnswer(question) {
-  const q = String(question || '').toLowerCase();
-  return (
-    /what will (ado )?bootstrap do/.test(q)
-    || /what happens (for|with|when)/.test(q)
-    || /with the current (selection|selections|config)/.test(q)
-    || /for (configure |the )?default ingress/.test(q)
-    || /explain (the )?(component|selection|configure)/.test(q)
-    || /required configuration.*bootstrap generates/.test(q)
-  );
+/**
+ * What the person is asking for. A focused component only says WHICH component the question
+ * is about (so retrieval ranks its page first); it never decides WHAT is being asked.
+ *
+ *  - field_help   one form field: answered from the component's field reference
+ *  - plan         what Bootstrap will do for the current selection: live-session answer
+ *  - session_fact credentials / redaction / execution-mode facts about this session
+ *  - docs         everything else: normal documentation retrieval
+ */
+export const ASSISTANT_INTENT = Object.freeze({
+  FIELD_HELP: 'field_help',
+  PLAN: 'plan',
+  SESSION_FACT: 'session_fact',
+  DOCS: 'docs'
+});
+
+const QUOTE = '["\u201c\u201d\u2018\u2019\']';
+// The seed built by componentHelp.mjs fieldHelpEntry(), plus the natural variants of it.
+const FIELD_HELP_RE = new RegExp(
+  `^\\s*(?:what does|what is|explain)\\s+the\\s+${QUOTE}.+${QUOTE}\\s+field\\b`
+  + '|^\\s*what does this field do\\b',
+  'i'
+);
+
+const PLAN_PATTERNS = [
+  /what will (ado )?bootstrap do/,
+  /what happens (for|with|when)/,
+  /with the current (selection|selections|config)/,
+  /for the current (preflight )?(selection|selections)/,
+  /for (configure |the )?default ingress/,
+  /explain (the )?(component|selection|configure)/,
+  /required configuration.*bootstrap generates/
+];
+
+const SESSION_FACT_RE = /current selection|step 5|execution plan|generate only|controller apply|redacted|\[redacted\]|credential|vault password|git token|aap (auth|oauth|password)/;
+
+export function classifyAssistantIntent(question) {
+  const raw = String(question || '');
+  if (FIELD_HELP_RE.test(raw)) return ASSISTANT_INTENT.FIELD_HELP;
+  const q = raw.toLowerCase();
+  if (PLAN_PATTERNS.some((re) => re.test(q))) return ASSISTANT_INTENT.PLAN;
+  if (SESSION_FACT_RE.test(q)) return ASSISTANT_INTENT.SESSION_FACT;
+  return ASSISTANT_INTENT.DOCS;
 }
+
+export const isFieldHelpQuestion = (question) => classifyAssistantIntent(question) === ASSISTANT_INTENT.FIELD_HELP;
 
 /**
  * Structured contextual answer from live session + known implementation facts.
@@ -301,16 +336,11 @@ export function buildContextualAssistantAnswer(question, session, documents = []
   if (!session) return null;
   const q = String(question || '').trim();
   if (!q) return null;
+  // Intent decides. Focus only picks the component the plan/session answer is about.
+  const intent = classifyAssistantIntent(q);
+  if (intent === ASSISTANT_INTENT.FIELD_HELP || intent === ASSISTANT_INTENT.DOCS) return null;
 
   const focus = matchFocusedComponent(q, session);
-  const wantsPlan = wantsExecutionPlanAnswer(q) || Boolean(session.focusComponent);
-  if (
-    !focus
-    && !wantsPlan
-    && !/current selection|step 5|execution plan|generate only|controller apply|redacted|\[redacted\]|credential|vault password|git token|aap (auth|oauth|password)/.test(q.toLowerCase())
-  ) {
-    return null;
-  }
 
   const impl = focus ? COMPONENT_IMPLEMENTATION[focus] : null;
   const selected = session.selectedComponents || [];
@@ -336,7 +366,7 @@ export function buildContextualAssistantAnswer(question, session, documents = []
     const bits = Object.entries(cfg)
       .filter(([, v]) => v !== '' && v != null)
       .slice(0, 8)
-      .map(([k, v]) => `${k}=${v}`);
+      .map(([k, v]) => `\`${k}=${v}\``);
     if (bits.length) selectedLines.push(`Config summary (secrets redacted): ${bits.join('; ')}`);
   }
   if (readiness) {
@@ -349,15 +379,15 @@ export function buildContextualAssistantAnswer(question, session, documents = []
   const willDo = [
     `Execution mode: ${mode.label || 'Live Bootstrap'}`,
     `Generates playbooks/group_vars: ${mode.generates ? 'yes' : 'no'}`,
-    `Applies Contoller objects this run: ${mode.appliesController ? 'yes' : 'no'}`,
+    `Applies Controller objects this run: ${mode.appliesController ? 'yes' : 'no'}`,
     `Git auto-push this run: ${mode.pushesGit ? 'yes' : 'no'}`,
-    'Cluster/component playbooks run later via Contoller JT/workflow (or local Run selected playbooks when Not using AAP) — Bootstrap itself scaffolds and optionally applies Contoller objects.'
+    'Cluster/component playbooks run later via Controller JT/workflow (or local Run selected playbooks when Not using AAP) — Bootstrap itself scaffolds and optionally applies Controller objects.'
   ];
 
   if (impl) {
     willDo.push(`ADO role: ${impl.role}`);
     if (impl.playbook) willDo.push(`Bootstrap playbook seed: ${impl.playbook}`);
-    if (impl.jobTemplate) willDo.push(`Contoller job template seed: ${impl.jobTemplate}`);
+    if (impl.jobTemplate) willDo.push(`Controller job template seed: ${impl.jobTemplate}`);
     (impl.changes || []).forEach((line) => willDo.push(line));
   } else if (focus) {
     willDo.push(
@@ -382,7 +412,7 @@ export function buildContextualAssistantAnswer(question, session, documents = []
   }
   if (/generate only|controller apply|simulation/i.test(q)) {
     howItWorks.push(
-      'Generate Only / Simulation produce artifacts without Contoller apply or Git push. Live Using AAP Bootstrap still applies Contoller objects even when auto_push is off. Component cluster changes happen when Contoller jobs (or local playbooks) run after publish/sync.'
+      'Generate Only / Simulation produce artifacts without Controller apply or Git push. Live Using AAP Bootstrap still applies Controller objects even when auto_push is off. Component cluster changes happen when Controller jobs (or local playbooks) run after publish/sync.'
     );
   }
   if (/redacted|\[redacted\]|import.*secret|git.*token/i.test(q)) {

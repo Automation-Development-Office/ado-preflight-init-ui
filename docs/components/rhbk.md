@@ -1,0 +1,219 @@
+---
+title: RHBK (Keycloak)
+component: rhbk
+keywords: rhbk (keycloak), rhbk, install_rhbk, keycloak_login_events_exporter, ocp_routes, rhbk_client, rhbk_client_scope, rhbk_manage_federation, rhbk_manage_idp, rhbk_realm, rhbk_setup_mapper, openshift, standalone / rhel
+---
+
+# RHBK (Keycloak)
+<!-- help-id: component.rhbk -->
+
+Installs Red Hat Build of Keycloak on OpenShift or a RHEL host and manages realms, clients, federation, and identity providers.
+
+<!-- generated:begin at-a-glance -->
+## At a glance
+
+- **Catalog name:** RHBK (Keycloak) (`rhbk`)
+- **Type:** Catalog component · Step 4 category **Applications**
+- **Offered under:** OpenShift, Standalone / RHEL
+- **Readiness badge:** **Ready / Attention Needed** — a required-field validator exists. The Step 4 badge shows **Attention Needed** until the required fields below are filled, then **Ready**.
+- **Bundled collection:** `infra.automation_development_office 2.1.4` (the collection Preflight Init executes)
+<!-- generated:end at-a-glance -->
+
+## Purpose
+
+Select **RHBK (Keycloak)** to install Red Hat Build of Keycloak. The `install_rhbk` role installs the supported RHBK distribution only, never upstream Keycloak. Use the OpenShift target for the operator path or the RHEL / standalone target for a host install from a zip source.
+
+RHBK is usually the identity provider for other components (Grafana, GitLab, Quay, and others). Realm, client, scope, federation, and mapper work are separate job templates.
+
+## Prerequisites
+
+- OpenShift: OpenShift API URL and token, and the RHBK operator catalog.
+- RHEL / standalone: a RHEL host with `dnf`, Java 21 and `unzip`, and one zip source (HTTP or Satellite URL, git repository, or the bootstrap `files/` zip).
+- An admin password (or the standalone admin password in standalone mode).
+
+<!-- generated:begin required-fields -->
+## Required fields
+
+With the default form values the Step 4 validator reports these fields as missing (**Attention Needed**).
+Enabling options can add more; the badge always lists the current gaps.
+
+- Admin password
+<!-- generated:end required-fields -->
+
+<!-- generated:begin field-reference -->
+## Field reference
+
+Labelled inputs on this component's form, with the help text the UI shows next to them and the form default.
+
+| Field | Preflight JSON path | Default | Required now | Help shown in the UI |
+| --- | --- | --- | --- | --- |
+| IDP Name | `component_config.rhbk.idp_name` | — | No | — |
+| IDP Alias | `component_config.rhbk.idp_alias` | — | No | — |
+| IDP Provider | `component_config.rhbk.idp_provider` | `oidc` | No | — |
+| Client ID | `component_config.rhbk.idp_client_id` | — | No | — |
+| Client Secret | `component_config.rhbk.idp_client_secret` | — (secret; never shown) | No | — |
+| Discovery URL | `component_config.rhbk.idp_discovery_url` | — | No | — |
+| Mapper Name | `component_config.rhbk.group_mapper_name` | — | No | — |
+| Claim Name | `component_config.rhbk.group_mapper_claim` | `groups` | No | — |
+| Group Path | `component_config.rhbk.group_mapper_group_path` | — | No | — |
+| Sync Mode | `component_config.rhbk.group_mapper_sync_mode` | — | No | — |
+| Client Scope Name | `component_config.rhbk.client_scope_name` | `groups` | No | — |
+| Protocol | `component_config.rhbk.client_scope_protocol` | `openid-connect` | No | — |
+| Description | `component_config.rhbk.client_scope_description` | — | No | — |
+| Federation Name | `component_config.rhbk.federation_name` | `LDAP` | No | — |
+| Provider | `component_config.rhbk.federation_provider` | `ldap` | No | — |
+| LDAP URL | `component_config.rhbk.federation_ldap_url` | — | No | — |
+| Bind DN | `component_config.rhbk.federation_bind_dn` | — | No | — |
+| Bind Password | `component_config.rhbk.federation_bind_password` | — (secret; never shown) | No | — |
+| Users DN | `component_config.rhbk.federation_users_dn` | — | No | — |
+| Mapper Name | `component_config.rhbk.client_mapper_name` | — | No | — |
+| Claim Name | `component_config.rhbk.client_mapper_claim` | — | No | — |
+| User Attribute | `component_config.rhbk.client_mapper_user_attribute` | — | No | — |
+| Token Claim Type | `component_config.rhbk.client_mapper_claim_type` | — | No | — |
+| Realm | `component_config.rhbk.realm` | — | No | — |
+| Admin user | `component_config.rhbk.admin_user` | `admin` | No | — |
+| Admin password | `component_config.rhbk.admin_password` | — (secret; never shown) | Yes | Admin password for the existing Keycloak. Stored in vault_rhbk.yml. |
+| Replicas | `component_config.rhbk.replicas` | `1` | No | — |
+| Issuer kind | `component_config.rhbk.ocp_rhbk_issuer_kind` | `ClusterIssuer` | No | cert-manager Issuer or ClusterIssuer kind. Lab default: ClusterIssuer. |
+| Issuer name | `component_config.rhbk.ocp_rhbk_issuer_name` | `idm-acme` | No | Issuer name. Lab default: idm-acme. |
+| VM hostname (KC_HOSTNAME) | `component_config.rhbk.standalone_hostname` | — | No | — |
+| Zip URL (Satellite or HTTP) | `component_config.rhbk.standalone_zip_url` | — | No | — |
+| Git repo URL | `component_config.rhbk.standalone_zip_git_repo` | — | No | — |
+| Zip path in repo | `component_config.rhbk.standalone_zip_git_path` | — | No | — |
+| Git branch / tag (optional) | `component_config.rhbk.standalone_zip_git_branch` | — | No | — |
+| Admin user | `component_config.rhbk.standalone_admin_user` | `admin` | No | — |
+| Admin password | `component_config.rhbk.standalone_admin_password` | — (secret; never shown) | No | — |
+
+**Other form-state keys** (set by checkboxes, selects, lists, or filled in automatically). They are saved in the preflight JSON under the paths shown.
+
+| Preflight JSON path | Default |
+| --- | --- |
+| `component_config.rhbk.hostname` | — |
+| `component_config.rhbk.storage` | — |
+| `component_config.rhbk.client` | — |
+| `component_config.rhbk.clients` | — |
+| `component_config.rhbk.tls_mode` | — (secret; never shown) |
+| `component_config.rhbk.cert_manager` | `false` |
+| `component_config.rhbk.tls_crt` | — (secret; never shown) |
+| `component_config.rhbk.tls_key` | — (secret; never shown) |
+| `component_config.rhbk.standalone_zip` | — |
+| `component_config.rhbk.standalone_zip_file` | — |
+| `component_config.rhbk.standalone_zip_upload_path` | — |
+| `component_config.rhbk.standalone_zip_source` | `url` |
+| `component_config.rhbk.standalone_tls_crt` | — (secret; never shown) |
+| `component_config.rhbk.standalone_tls_key` | — (secret; never shown) |
+| `component_config.rhbk.standalone_rhn_org_id` | — |
+| `component_config.rhbk.standalone_rhn_activation_key` | — (secret; never shown) |
+| `component_config.rhbk.event_metrics_user_enabled` | `false` |
+| `component_config.rhbk.login_events_exporter_enabled` | `false` |
+<!-- generated:end field-reference -->
+
+<!-- generated:begin options -->
+## Options
+
+Checkboxes saved under `component_options.rhbk` in the preflight JSON:
+
+- Install (`install`)
+- Standalone (RHEL VM install) (`standalone`)
+- Realm (`realm`)
+- Client (`client`)
+- IDP (`idp`)
+- Federation (`federation`)
+- Group Mapper (`group_mapper`)
+- Client Scopes (`client_scopes`)
+- Client Mappers (`client_mappers`)
+<!-- generated:end options -->
+
+<!-- generated:begin collection-defaults -->
+## Collection defaults
+
+Values the bundled collection resolves for `rhbk` (`components_defaults` in the `bootstrap_resolve_component` role) when nothing else sets them. Secrets are never listed.
+
+| Variable | Default |
+| --- | --- |
+| `cert_manager` | `false` |
+| `create_rhbk_admin_user` | `true` |
+| `event_metrics_user_enabled` | `false` |
+| `install_rhbk_event_metrics_user_enabled` | `false` |
+| `install_rhbk_metrics_enabled` | `true` |
+| `install_rhbk_operator` | `true` |
+| `install_rhbk_platform` | `openshift` |
+| `install_rhbk_servicemonitor_enabled` | `true` |
+| `keycloak_login_events_exporter_enabled` | `false` |
+| `keycloak_login_events_exporter_namespace` | `grafana` |
+| `keycloak_login_events_realms` | `rhlab` |
+| `name_space` | `keycloak` |
+| `ocp_rhbk_admin_user` | `admin` |
+| `ocp_rhbk_hostname` | `keycloak.{{ bootstrap_resolve_component_app_domain }}` |
+| `ocp_rhbk_http_edge` | `true` |
+| `ocp_rhbk_realm` | `rhlab` |
+| `ocp_rhbk_use_default_ingress_cert` | `false` |
+| `operator_channel` | `stable-v26.2` |
+| `operator_csv_contains` | `rhbk-operator` |
+| `operator_name` | `rhbk-operator` |
+| `operator_name_substring` | `rhbk-operator` |
+| `operator_source` | `redhat-operators` |
+| `operator_source_namespace` | `openshift-marketplace` |
+| `operator_subscription_namespace` | `keycloak` |
+| `operatorgroup` | `rhbk-operator` |
+| `postgres_db_name` | `keycloak` |
+| `postgres_image` | `registry.redhat.io/rhel9/postgresql-15:latest` |
+| `postgres_service_name` | `postgres-db` |
+| `postgres_statefulset_name` | `postgresql-db` |
+| `postgres_storage_class` | — |
+
+14 more scalar defaults are in `components_defaults.yml` in the collection.
+
+Structured defaults (lists/maps): `openshift_oidc_auth`.
+<!-- generated:end collection-defaults -->
+
+<!-- generated:begin connectivity -->
+## Connected and disconnected
+
+Step 1 **Deployment Connectivity** (`connected` or `disconnected`) is recorded once for the whole run. In this UI it controls whether public Ansible Galaxy can be selected in Step 3; it does not change this component's form.
+
+This component installs the operator `rhbk-operator` from channel `stable-v26.2` using catalog source `redhat-operators` in `openshift-marketplace`, subscribed in namespace `keycloak`.
+On a disconnected cluster that catalog source (and the images it references) must already be mirrored and available; ADO does not mirror content for you.
+<!-- generated:end connectivity -->
+
+<!-- generated:begin what-runs -->
+## What runs
+
+Controller job templates the bundled collection maps to this component. Bootstrap generates the templates whose map key is part of your selection (options can add keys).
+
+| Job template | Playbook seed | Roles |
+| --- | --- | --- |
+| ADO \| Deploy RHBK | `playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml` | `install_rhbk`, `ocp_routes`, `rhbk_realm`, `keycloak_login_events_exporter`, `rhbk_manage_federation`, `rhbk_setup_mapper` |
+| ADO \| Install RHBK Standalone | `playbooks/rhbk/ado-install-rhbk-standalone-bootstrap.yml` | `install_rhbk` |
+| ADO \| Deploy RHBK Client | `playbooks/rhbk/ado-manage-client-bootstrap.yml` | `rhbk_client` |
+| ADO \| RHBK EntraID | `playbooks/rhbk/ado-manage-entraid-idp.yml` | `rhbk_manage_idp` |
+| ADO \| Deploy RHBK Realm | `playbooks/rhbk/ado-manage-realm-bootstrap.yml` | `rhbk_realm` |
+| ADO \| RHBK 389ds Federation | `playbooks/rhbk/ado-realm-bootstrap.yml` | `rhbk_realm`, `rhbk_manage_federation` |
+| ADO \| RHBK LDAP Group Mapper | `playbooks/rhbk/ado-setup-mapper-bootstrap.yml` | `rhbk_setup_mapper` |
+| ADO \| RHBK Client Scopes | `playbooks/rhbk/ado-manage-client-scope-bootstrap.yml` | `rhbk_client_scope` |
+| ADO \| RHBK login events exporter | `playbooks/rhbk/ado-rhbk-login-events-exporter-bootstrap.yml` | `keycloak_login_events_exporter` |
+
+Roles used (collection 2.1.4): `install_rhbk`, `keycloak_login_events_exporter`, `ocp_routes`, `rhbk_client`, `rhbk_client_scope`, `rhbk_manage_federation`, `rhbk_manage_idp`, `rhbk_realm`, `rhbk_setup_mapper`. Each role's README is in the bundle: search the role name in **Documentation**.
+<!-- generated:end what-runs -->
+
+## What happens on run
+
+**Run Bootstrap** generates the RHBK job templates under **What runs**. RHBK is installed when **Deploy RHBK** (or **Install RHBK Standalone**) runs. Client, realm, scope, federation, mapper, EntraID, and login-events-exporter work are separate job templates.
+
+## Verify
+
+- Step 4 badge reads **Ready**.
+- After the job runs: the Keycloak route answers and the admin console accepts the admin login.
+
+## Troubleshooting
+
+- **Attention Needed** — admin password missing.
+- Client-only playbook selection — see [RHBK client-only playbooks](../troubleshooting/rhbk-client-only-playbooks.md).
+- Blank LDAP federation URL — [RHBK LDAP federation blank URL](../troubleshooting/rhbk-ldap-federation-blank-url.md).
+- OAuth fields inherited unexpectedly — [RHBK OAuth inherit fields](../troubleshooting/rhbk-oauth-inherit-fields.md).
+
+<!-- generated:begin status -->
+## Implementation status
+
+**Ready / Attention Needed** — a required-field validator exists. The Step 4 badge shows **Attention Needed** until the required fields below are filled, then **Ready**.
+<!-- generated:end status -->

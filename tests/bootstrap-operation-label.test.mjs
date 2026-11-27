@@ -43,10 +43,13 @@ test('Configure AAP uses Run AAP Bootstrap', () => {
 });
 
 test('Install operations use Install labels; empty selection falls back disabled', () => {
-  assert.equal(
-    resolveBootstrapOperationLabels({ preferredOperation: 'install-openshift' }).bootstrapButtonLabel,
-    'Run OpenShift Install'
-  );
+  // O1: Bootstrap does not install OpenShift. The owner is the agent installer, it is not
+  // executable through Bootstrap, and it never presents a "Run ... Install" button.
+  const installOpenShift = resolveBootstrapOperationLabels({ preferredOperation: 'install-openshift' });
+  assert.equal(installOpenShift.bootstrapButtonLabel, 'Start installation');
+  assert.equal(installOpenShift.executable, false);
+  assert.equal(installOpenShift.ownership.agentInstall, true);
+  assert.doesNotMatch(installOpenShift.bootstrapButtonLabel, /^Run /);
   assert.equal(
     resolveBootstrapOperationLabels({ preferredOperation: 'install-aap' }).bootstrapButtonLabel,
     'Run AAP Install'

@@ -20,11 +20,22 @@ import {
 } from '../src/aapInstallComponents.mjs';
 import { buildOperationRecap } from '../src/quickOperationRecap.mjs';
 import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets } from '../src/preflightExport.mjs';
+import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mjs';
 
 const storageClasses = [
   { name: 'nfs-csi', provisioner: 'nfs.csi.k8s.io', default: true },
   { name: 'synology-iscsi-storage', provisioner: 'csi.san.synology.com', default: false }
 ];
+
+const emptyDiscovery = buildAapInstallDiscoveryInventory({
+  apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+  namespace: 'aap-chad',
+  platformList: { items: [] },
+  pvcList: { items: [] },
+  secretList: { items: [] },
+  podList: { items: [] },
+  errors: []
+});
 
 function baseSource(aapCfg = {}) {
   return {
@@ -47,6 +58,7 @@ function baseSource(aapCfg = {}) {
       aap: {
         namespace: 'aap-chad',
         deployment_version: '2.7',
+        install_mode: 'fresh',
         storage: 'nfs-csi',
         install_controller: true,
         install_hub: true,
@@ -211,10 +223,15 @@ test('Review lines show inherited vs explicit vs unset', () => {
 });
 
 test('buildOperationRecap allows blank override when General set; warns on NFS', () => {
+  const helpers = {
+    installAapTarget: () => 'openshift',
+    storageClasses,
+    aapInstallDiscoveryInventory: emptyDiscovery
+  };
   const ready = buildOperationRecap(
     'install-aap',
     baseSource({ postgres_storage: '', storage: 'nfs-csi' }),
-    { installAapTarget: () => 'openshift', storageClasses }
+    helpers
   );
   assert.equal(ready.ready, true);
   assert.equal(ready.missing.includes('PostgreSQL StorageClass'), false);
@@ -226,7 +243,7 @@ test('buildOperationRecap allows blank override when General set; warns on NFS',
   const blocked = buildOperationRecap(
     'install-aap',
     baseSource({ postgres_storage: 'missing-sc' }),
-    { installAapTarget: () => 'openshift', storageClasses }
+    helpers
   );
   assert.equal(blocked.ready, false);
   assert.ok(
@@ -252,9 +269,10 @@ test('expectedAapOcpInstallComponents inherits General when override blank', () 
     postgres_storage: '',
     hub_storage_type: 'S3'
   });
+  const overrides = expected.aap_ocp_install_platform.platform_manifest_overrides;
+  assert.equal(overrides.database, undefined);
   assert.equal(
-    expected.aap_ocp_install_platform.platform_manifest_overrides.database
-      .postgres_storage_class,
+    overrides.spec.database.postgres_storage_class,
     'synology-iscsi-storage'
   );
 });

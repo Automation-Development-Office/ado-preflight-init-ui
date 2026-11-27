@@ -19,16 +19,14 @@ One-page draft workspace with tabs: **General**, **Access & Security**, **Networ
 - **Storage & Registry** — NFS / iSCSI CSI storage class (`ocp_nfs_storage`), integrated image registry.
 
 ## Configure Default Ingress Certificate
-<!-- help-id: component.update_default_ingress -->
 
 ### What is it?
 Day-2 OpenShift option to replace the default IngressController TLS certificate.
 
 ### What does it do?
-Same contract as Step 4: PEMs under `component_config.cert_manager`, role `infra.automation_development_office.ocp_default_ingress_cert`, playbook `ado-update-default-ingress-cert-bootstrap.yml`. Does not mutate the cluster until the Contoller JT/workflow (or local playbook) runs.
+Same contract as Step 4 (see the [component guide](../components/update_default_ingress.md)): PEMs under `component_config.cert_manager`, role `infra.automation_development_office.ocp_default_ingress_cert`, playbook `ado-update-default-ingress-cert-bootstrap.yml`. Does not mutate the cluster until the Controller JT/workflow (or local playbook) runs.
 
 ## Storage class (NFS CSI)
-<!-- help-id: component.storage_class -->
 
 ### What is it?
 Install NFS CSI and/or Synology iSCSI CSI StorageClasses for the cluster.

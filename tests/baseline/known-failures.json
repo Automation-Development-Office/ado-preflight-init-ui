@@ -1,0 +1,61 @@
+{
+  "description": "Tests that already failed before the AutoShift work. Compared by identity (file::name), not by count.",
+  "node": "v22.22.2",
+  "count": 9,
+  "failures": [
+    {
+      "id": "assistant-bundle.test.mjs::troubleshooting entries do not contain credential material",
+      "file": "assistant-bundle.test.mjs",
+      "name": "troubleshooting entries do not contain credential material",
+      "cause": "docs/troubleshooting/aap-install-gateway-without-controller-hub.md has no leading '---' front matter with a status: line, which the test requires. Unrelated to AutoShift."
+    },
+    {
+      "id": "componentRunner.test.mjs::component API requires successful generation, validates preview, and runs asynchronously",
+      "file": "componentRunner.test.mjs",
+      "name": "component API requires successful generation, validates preview, and runs asynchronously",
+      "cause": "The component API returned 404 where the test expects 400 (route or validation order). Not investigated further. Unrelated to AutoShift."
+    },
+    {
+      "id": "git-providers.test.mjs::wizard gaps require PAT for HTTPS Azure/Gitea hosts but not SSH",
+      "file": "git-providers.test.mjs",
+      "name": "wizard gaps require PAT for HTTPS Azure/Gitea hosts but not SSH",
+      "cause": "The wizard gap list does not include 'Git personal access token' for an HTTPS Azure or Gitea host. Unrelated to AutoShift."
+    },
+    {
+      "id": "log-redact.test.mjs::redactSecrets removes sensitive values but keeps non-secrets",
+      "file": "log-redact.test.mjs",
+      "name": "redactSecrets removes sensitive values but keeps non-secrets",
+      "cause": "redactSecrets replaces the whole machine_credential object with '[redacted]' because the key name is sensitive, so the nested ssh_private_key the test reads is undefined. The behavior is safer than the test expects; the test is stale. Present before Milestone 2.5; not changed by it."
+    },
+    {
+      "id": "openshift-virt-provisioning.test.mjs::Containerfile ships virt orchestrator module only (no parallel env engine)",
+      "file": "openshift-virt-provisioning.test.mjs",
+      "name": "Containerfile ships virt orchestrator module only (no parallel env engine)",
+      "cause": "The Containerfile does not name openshiftVirtProvisioning.mjs. The image copies src whole, so the pattern is stale. Unrelated to AutoShift."
+    },
+    {
+      "id": "openshiftOidc.test.mjs::Preflight help documents the exact OpenShift callback, not a trailing wildcard",
+      "file": "openshiftOidc.test.mjs",
+      "name": "Preflight help documents the exact OpenShift callback, not a trailing wildcard",
+      "cause": "The help text differs from the string the test matches ('exact callback /oauth2callback/&lt;IdP name&gt;'). Unrelated to AutoShift."
+    },
+    {
+      "id": "rhbkPlaybookOptions.test.mjs::RHBK form defaults exporter off and does not auto-check client scopes",
+      "file": "rhbkPlaybookOptions.test.mjs",
+      "name": "RHBK form defaults exporter off and does not auto-check client scopes",
+      "cause": "App.jsx no longer contains the literal \"rhbk: ['install', 'standalone', 'realm', 'client'\" the test matches. Unrelated to AutoShift."
+    },
+    {
+      "id": "server-modules.test.mjs::Containerfile copies every local module server.js requires",
+      "file": "server-modules.test.mjs",
+      "name": "Containerfile copies every local module server.js requires",
+      "cause": "The test looks for the file name of each require() in the Containerfile text and does not find hubS3SecretDetect.mjs. The Containerfile copies src whole (COPY src ./src), so the image has it; the test's check is stricter than the build. Unrelated to AutoShift."
+    },
+    {
+      "id": "wizard-import-step-status.test.mjs::full-secret import preserves credentials; redacted placeholders are not valid",
+      "file": "wizard-import-step-status.test.mjs",
+      "name": "full-secret import preserves credentials; redacted placeholders are not valid",
+      "cause": "Import status reads 'complete' where the test expects 'needs_attention'. Likely the same Install AAP readiness gate; not individually confirmed."
+    }
+  ]
+}

@@ -11,6 +11,8 @@ title: ADO Product Roadmap
 **Source of truth:** Collection roles, Preflight UI/server behavior, and recorded lab verification — not the mere presence of a form field or role directory.
 
 > This page is a product plan. It does **not** implement STIG, Virtualization networking, ACM, or deployment-output features. Phase 5 (OpenShift deployment outputs) is explicitly **Tabled**.
+>
+> Status note: a **STIG Hardening** component is available in Step 4 today. See [STIG Hardening](../components/stig.md) for what it does and what is still limited. This page tracks the wider roadmap, not the current form.
 
 ## Executive overview
 
@@ -35,7 +37,7 @@ Do not invent delivery dates, sprint numbers, or completion percentages.
 | Area | Maturity (code-grounded) | Notes |
 |------|--------------------------|-------|
 | Six-step Preflight wizard + dedicated Install/Configure workspaces | Implemented but not validated as a whole | Guided defaults + Advanced; one wizard (not beginner/expert split). |
-| Bootstrap generate → Contoller apply / Git publish | Implemented but not validated | Lab evidence shows partial Contoller object success and JT/playbook gaps ([lifecycle matrix](../coverage/lifecycle-test-matrix.md)). |
+| Bootstrap generate → Controller apply / Git publish | Implemented but not validated | Lab evidence shows partial Controller object success and JT/playbook gaps ([lifecycle matrix](../coverage/lifecycle-test-matrix.md)). |
 | Simulation Mode (local generate only) | Implemented but not validated | Real Ansible scaffolding; not evidence of Passed deployment. |
 | Run History (AAP-style jobs table + retention volume) | Implemented but not validated | Filesystem history under `/var/lib/ado-preflight/history`; unit-tested; not process resume after kill. |
 | JSON import / redacted & full download | Implemented but not validated | Browser path; scrubbed vs secrets exports. |
@@ -57,21 +59,21 @@ Do not invent delivery dates, sprint numbers, or completion percentages.
 
 | Layer | Owns |
 |-------|------|
-| **`infra.ado` (ADO collection)** | Roles, playbooks, env/group_vars generation, Contoller JT/workflow seeds, STIG engines, Virtualization networking automation, ACM/GitOps manifest generation roles. |
+| **`infra.ado` (ADO collection)** | Roles, playbooks, env/group_vars generation, Controller JT/workflow seeds, STIG engines, Virtualization networking automation, ACM/GitOps manifest generation roles. |
 | **Preflight Init** | Forms, validation, readiness, bootstrap/orchestration UX, Run History, import/export (including Vault JSON), Documentation workspace, ADO Assistant knowledge bundle. |
 | **Shared** | Preflight JSON contract, CLI ≡ UI parity, honest success criteria (generate ≠ deployed), offline/disconnected-friendly defaults. |
 
-Related architecture: [ADO development model](../knowledge-sources/ADO_DEVELOPMENT_MODEL.md) (bundled), [components](components.md), [bootstrap execution](bootstrap-execution.md), [Git integration](git-integration.md).
+Related architecture: [ADO development model](../ADO_DEVELOPMENT_MODEL.md) (bundled), [components](components.md), [bootstrap execution](bootstrap-execution.md), [Git integration](git-integration.md).
 
 ## Roadmap initiatives
 
 | Initiative | Project | Priority | Status | Dependencies | Acceptance Criteria |
 |---|---|---|---|---|---|
-| Phase 1 — Preflight stability | Preflight (+ ADO where mapping/generation wrong) | Highest | In progress | None — blocks later phases | See [Phase 1](#phase-1--preflight-stability-highest-priority) |
-| Phase 2 — ADO component reliability | ADO + Preflight | High | Planned / partial | Phase 1 core execution honesty | See [Phase 2](#phase-2--ado-component-reliability) |
-| Phase 3 — STIG automation | ADO (primary); Preflight UX | High (after Phase 1–2 foundation) | Planned | Reliable inventory/patching paths; clear assess vs remediate | See [Phase 3](#phase-3--stig-automation-ado) |
-| Phase 4 — OpenShift Virtualization networking | ADO (primary); Preflight UX | High (parallel track after Phase 1) | Planned / partial | Working virt provision; OVN-K; explicit approval for disruptive NNCP | See [Phase 4](#phase-4--openshift-virtualization-networking-ado) |
-| Phase 5 — OpenShift deployment outputs (ACM/YAML) | ADO + Preflight | Deferred | **Tabled** | Phase 1 complete; ownership rules defined | See [Phase 5](#phase-5--openshift-deployment-outputs-tabled) |
+| Phase 1 — Preflight stability | Preflight (+ ADO where mapping/generation wrong) | Highest | In progress | None — blocks later phases | See [Phase 1](#phase-1-preflight-stability-highest-priority) |
+| Phase 2 — ADO component reliability | ADO + Preflight | High | Planned / partial | Phase 1 core execution honesty | See [Phase 2](#phase-2-ado-component-reliability) |
+| Phase 3 — STIG automation | ADO (primary); Preflight UX | High (after Phase 1–2 foundation) | Planned | Reliable inventory/patching paths; clear assess vs remediate | See [Phase 3](#phase-3-stig-automation-ado) |
+| Phase 4 — OpenShift Virtualization networking | ADO (primary); Preflight UX | High (parallel track after Phase 1) | Planned / partial | Working virt provision; OVN-K; explicit approval for disruptive NNCP | See [Phase 4](#phase-4-openshift-virtualization-networking-ado) |
+| Phase 5 — OpenShift deployment outputs (ACM/YAML) | ADO + Preflight | Deferred | **Tabled** | Phase 1 complete; ownership rules defined | See [Phase 5](#phase-5-openshift-deployment-outputs-tabled) |
 
 ---
 
@@ -81,7 +83,7 @@ Complete and validate existing Preflight behavior before adding product surface.
 
 ### Goals
 
-- Correct component → playbook mapping across selection, Bootstrap generation, and No-AAP / Contoller execution.
+- Correct component → playbook mapping across selection, Bootstrap generation, and No-AAP / Controller execution.
 - Fix incorrect playbook selection (Default Ingress Certificate versus Cert Manager deploy).
 - Reliable No-AAP generated-playbook execution with clear mismatch errors.
 - Persistent Bootstrap execution state and browser reconnection (history ≠ process resume).
@@ -110,7 +112,7 @@ Complete and validate existing Preflight behavior before adding product surface.
 
 ### Risks
 
-- Treating Simulation Mode or Contoller “started” as success.
+- Treating Simulation Mode or Controller “started” as success.
 - Shipping JT seeds without workflow wiring or playbook presence in SCM.
 - Overwriting prior run logs when starting a new Bootstrap.
 
@@ -122,7 +124,7 @@ Audit and validate existing ADO automation across supported platforms **after** 
 
 ### Goals
 
-OpenShift install/config and operators; storage / NFS CSI; default ingress certificate; OpenShift profiles; AAP Contoller integration; Satellite; RHEL config/provision; patching; dependency management; offline/disconnected support; consistent playbooks and JT/WF seeds.
+OpenShift install/config and operators; storage / NFS CSI; default ingress certificate; OpenShift profiles; AAP Controller integration; Satellite; RHEL config/provision; patching; dependency management; offline/disconnected support; consistent playbooks and JT/WF seeds.
 
 | Initiative | Project | Priority | Status | Dependencies | Acceptance Criteria |
 |---|---|---|---|---|---|
@@ -130,13 +132,13 @@ OpenShift install/config and operators; storage / NFS CSI; default ingress certi
 | Operator lifecycle (OLM) honesty | ADO | P1 | Implemented but not validated | — | “Installed” means documented desired state, not merely Operator Ready where ADO owns the capability |
 | Storage / NFS CSI / iSCSI | ADO + Preflight | P1 | Implemented but not validated | Phase 1 NFS | Lab-verified StorageClass bind |
 | Default ingress certificate management | ADO + Preflight | P1 | Implemented but not validated | Mapping fix | Ingress update verified on cluster; no accidental cert-manager deploy |
-| AAP Contoller integration (org/inv/project/JT/WF) | ADO + Preflight | P1 | In progress | Shared bootstrap primitives | Idempotent lookup-before-create; no org PATCH failures; JT ↔ workflow wired |
-| Satellite install / register / patch chain | ADO + Preflight | P1 | In progress | Contoller project sync | Register + patch JTs exist and succeed on lab client |
+| AAP Controller integration (org/inv/project/JT/WF) | ADO + Preflight | P1 | In progress | Shared bootstrap primitives | Idempotent lookup-before-create; no org PATCH failures; JT ↔ workflow wired |
+| Satellite install / register / patch chain | ADO + Preflight | P1 | In progress | Controller project sync | Register + patch JTs exist and succeed on lab client |
 | RHEL configuration & provisioning | ADO + Preflight | P1 | Implemented but not validated | Virt / inventory | Documented dual-mode (AAP vs standalone) evidence |
 | Patching automation | ADO | P1 | Implemented but not validated | Satellite/register | Patch JT/WF present; host evidence recorded |
 | Component dependency management | Shared | P1 | In progress | Resolve component map | Missing deps surfaced in Preflight validation, not silent generate |
 | Offline / disconnected defaults | ADO + Preflight | P1 | In progress | Hub/EE mirroring | No unexpected public Galaxy dependency for documented disconnected paths |
-| Generated playbooks ≡ Contoller JT seeds | ADO | P0 | In progress | Bootstrap seeds | CLI and Contoller run the same playbook paths for the same JSON |
+| Generated playbooks ≡ Controller JT seeds | ADO | P0 | In progress | Bootstrap seeds | CLI and Controller run the same playbook paths for the same JSON |
 
 ### Risks
 
@@ -151,7 +153,7 @@ First-class ADO initiative — **not** buried under generic OpenShift work.
 
 ### Existing foundation (do not re-invent blindly)
 
-- `rhel_stig_cac` — DISA STIG Compliance-as-Code via OpenSCAP; assess vs remediate (`rhel_stig_cac_remediate`).
+- `rhel_stig_cac` — DISA STIG Compliance-as-Code via OpenSCAP; modes `audit` (default, no host changes), `prepare`, `remediate` (needs approval, a recovery confirmation, and a controls list), and `verify` (`rhel_stig_cac_mode`).
 - Preflight RHEL/STIG profile fields and component groups (`compliance`, `stig`, RHEL 8/9 STIG labels).
 - OpenShift Compliance Operator roles (`ocp_compliance_*`) — related but not a full STIG product UX.
 
@@ -174,7 +176,7 @@ First-class ADO initiative — **not** buried under generic OpenShift work.
 | RHEL STIG assess/remediate productization | ADO | P1 | Planned | Inventory + EE content | Documented profiles; assess-only default option; remediation gated; reports under known path |
 | Preflight STIG UX (modes, exceptions) | Preflight | P1 | Planned | ADO variable contract | Operators select assess vs remediate without knowing XCCDF IDs; Advanced shows real vars |
 | OpenShift compliance / STIG-where-supported | ADO | P2 | Planned | Compliance Operator roles | Clear matrix of supported scans vs unsupported controls |
-| Scheduling & drift via AAP | ADO | P2 | Planned | Contoller schedules/WF | Recurring assess jobs; evidence retained |
+| Scheduling & drift via AAP | ADO | P2 | Planned | Controller schedules/WF | Recurring assess jobs; evidence retained |
 | Exception & unsupported-control catalog | ADO | P1 | Planned | — | Explicit lists; no silent skip of failed remediations |
 
 ---
@@ -245,7 +247,7 @@ Optional Configure OpenShift outputs (opt-in only; Ansible/AAP remains default):
 ## Dependencies and prerequisites (cross-phase)
 
 1. **Phase 1** before claiming new Phase 3–5 UI features.
-2. Contoller project sync + playbook presence before JT “Passed”.
+2. Controller project sync + playbook presence before JT “Passed”.
 3. Shared bootstrap primitives (org/inventory/project/EE/vault) remain lookup-then-create.
 4. Disconnected customers: no new public internet dependency without documentation and approval.
 5. Human-first UX: another Red Hat engineer can operate without an AI assistant.

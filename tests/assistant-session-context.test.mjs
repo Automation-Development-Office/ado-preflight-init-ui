@@ -136,7 +136,7 @@ test('Generate Only vs Controller Apply is stated from execution mode', () => {
     docs
   );
   assert.match(result.answer, /Generate Only/);
-  assert.match(result.answer, /Applies Contoller objects this run: no/);
+  assert.match(result.answer, /Applies Controller objects this run: no/);
   assert.match(result.answer, /bootstrap_apply_aap_configs=false \(forced by Generate Only\/Simulation\)/);
   assert.ok(!/bootstrap_apply_aap_configs=true/.test(result.answer));
 });
@@ -177,4 +177,54 @@ test('AAP credential requirements appear in session summary', () => {
   );
   assert.match(result.answer, /vault password: missing/);
   assert.match(result.answer, /AAP auth: missing/);
+});
+
+// The ? popover on a field seeds this question and focuses the component. The Assistant
+// used to answer it with the whole session summary and execution plan instead.
+const FIELD_ASK = 'What does the "Satellite Install Location" field do for Satellite in ADO Preflight, '
+  + 'what are valid values, and what is its default?';
+
+function satelliteSession() {
+  return buildAssistantSessionContext({
+    data: {
+      environment: 'prod',
+      components: ['satellite'],
+      component_apps: { satellite: ['satellite', 'satellite_server_install'] },
+      component_config: {
+        satellite: { hostname: 'sat.example.invalid', deployment_version: '6.19', size_profile: 'default' }
+      },
+      aap: { enabled: true, vault_password: 'x' },
+      git: { auto_push: true }
+    },
+    initStep: 'configure',
+    focusComponent: 'satellite'
+  });
+}
+
+test('a field-help question is not answered with the session summary, even when a component is focused', () => {
+  const session = satelliteSession();
+  assert.equal(session.focusComponent, 'satellite');
+  assert.equal(buildContextualAssistantAnswer(FIELD_ASK, session, docs), null);
+  const result = answerQuestion(FIELD_ASK, docs, [], session);
+  assert.ok(!result.contextual, 'not the contextual session answer');
+  assert.doesNotMatch(result.answer, /What is selected \(live Preflight session\)/);
+  assert.match(result.answer, /Satellite Install Location/);
+  assert.match(result.documents[0].path, /docs\/components\/satellite\.md$/);
+});
+
+test('the same focused session still gets the plan answer for a plan question', () => {
+  const session = satelliteSession();
+  const plan = buildContextualAssistantAnswer(
+    'What will ADO Bootstrap do for Satellite with the current selections?', session, docs
+  );
+  assert.ok(plan && plan.contextual);
+  assert.match(plan.answer, /What Bootstrap will do/);
+});
+
+test('config values in the session summary are code-formatted so underscores are not read as italics', () => {
+  const plan = buildContextualAssistantAnswer(
+    'What will ADO Bootstrap do for Satellite with the current selections?', satelliteSession(), docs
+  );
+  assert.match(plan.answer, /`deployment_version=6\.19`/);
+  assert.match(plan.answer, /`size_profile=default`/);
 });

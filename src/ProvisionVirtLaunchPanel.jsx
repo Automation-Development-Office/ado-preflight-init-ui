@@ -1,4 +1,5 @@
 import React, { useMemo, useState } from 'react';
+import { useConfirmDialog } from './useConfirmDialog.jsx';
 import {
   Alert,
   Button,
@@ -22,6 +23,7 @@ export default function ProvisionVirtLaunchPanel({
   disabled = false,
   expectedJobTemplateId = null
 }) {
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog();
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [preview, setPreview] = useState(null);
@@ -77,8 +79,10 @@ export default function ProvisionVirtLaunchPanel({
   const runLaunch = async () => {
     const summary = preview?.effective || localEffective.summary;
     const jt = preview?.jobTemplate;
-    const ok = window.confirm(
-      'Launch OpenShift Virt provisioning in AAP Contoller?\n\n'
+    const ok = await askConfirm({
+      title: 'Launch OpenShift Virt provisioning?',
+      confirmLabel: 'Launch',
+      message: 'Launch OpenShift Virt provisioning in AAP Contoller?\n\n'
       + `Step 1 environment: ${summary?.env || formData?.environment || '(missing)'}\n`
       + `OpenShift API (from env files): ${summary?.apiHost || preview?.environment?.apiHost || '(unknown)'}\n`
       + `VM: ${summary?.vmName || '(missing)'}\n`
@@ -93,7 +97,7 @@ export default function ProvisionVirtLaunchPanel({
       + 'Auth uses the Step 1 environment vault (K8S_AUTH_*), not launch extra_vars.\n'
       + 'This starts one Contoller job. It does not push Git, sync, or Apply.\n\n'
       + 'Continue?'
-    );
+    });
     if (!ok) return;
 
     setBusy('launch');
@@ -336,6 +340,7 @@ export default function ProvisionVirtLaunchPanel({
           {JSON.stringify(preview?.ansibleVars || localEffective.ansibleVars, null, 2)}
         </pre>
       </ExpandableSection>
+      {confirmDialog}
     </div>
   );
 }

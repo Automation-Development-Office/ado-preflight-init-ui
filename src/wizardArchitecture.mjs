@@ -434,9 +434,13 @@ export function wizardInitStepStatuses(data = {}, helpers = {}) {
   let review;
   if (focusedOp) {
     // Same gate as Review & Validate / footer Continue for Install|Configure shortcuts.
+    // Same helpers the footer Continue passes. Install AAP on OpenShift cannot pass without the
+    // Discover inventory, so dropping it here left the sidebar Review icon on "needs attention"
+    // after Discover and mode selection while footer Continue was already enabled.
     const opHelpers = {
       installAapTarget: helpers.installAapTarget,
-      openshiftConfigureReview: helpers.openshiftConfigureReview
+      openshiftConfigureReview: helpers.openshiftConfigureReview,
+      aapInstallDiscoveryInventory: helpers.aapInstallDiscoveryInventory
     };
     const canContinue = operationReviewCanContinue(focusedOp, data, opHelpers);
     const recap = buildOperationRecap(focusedOp, data, opHelpers);

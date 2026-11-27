@@ -261,8 +261,8 @@ function PlaybookOptionsDrawer({
           </div>
 
           <p style={{ margin: 0, color: mutedTextColor, fontSize: 12, lineHeight: 1.45 }}>
-            Vault password file is used automatically when <code>.vault_pass</code> exists in the
-            bootstrap repo. Controller credentials are not used in No-AAP mode.
+            The Vault password from Credentials → Vault is passed to each run through a temporary
+            file outside the bootstrap repo and removed when the run ends. Controller credentials are not used in No-AAP mode.
             Effective state for this step: <code>state={effectiveState}</code>.
           </p>
         </div>

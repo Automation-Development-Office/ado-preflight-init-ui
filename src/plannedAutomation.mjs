@@ -14,6 +14,7 @@ import {
   OCP_STORAGE_OPTIONS
 } from './openshiftConfigureFlow.mjs';
 import { operationLabel } from './quickOperationRecap.mjs';
+import { applyStandaloneRun, isStandaloneRun } from './standaloneRun.mjs';
 import {
   liveSelectedApps,
   liveSelectedOptions,
@@ -199,9 +200,7 @@ function withPhase(item, data) {
 function aapPlannedItems(data = {}) {
   const aap = data.aap || {};
   const items = [];
-  const hubOnly = truthy(aap.standalone_run)
-    || truthy(aap.hub_update_collection_only)
-    || truthy(data.hub?.update_only);
+  const hubOnly = isStandaloneRun(data);
 
   if (truthy(data.pre_installs?.install_aap)
     || truthy(data.component_config?.aap?.install_during_bootstrap)) {
@@ -320,6 +319,68 @@ function step4PlannedItems(data = {}) {
   return items;
 }
 
+/** Human name for one operation of a server-reviewed plan. Text only. */
+export function reviewedOperationLabel(op) {
+  if (!op || typeof op !== 'object') return '';
+  if (op.kind === 'component' && op.app) return labelFor(op.app);
+  if (op.kind === 'component-option' && op.option) return labelFor(op.option);
+  return String(op.label || op.id || '').trim();
+}
+
+const AAP_OP_TO_PLANNED_ID = Object.freeze({
+  'aap.controller_apply': 'controller_apply',
+  'aap.galaxy_setup': 'galaxy_setup',
+  'aap.hub_publish_ado': 'hub_publish_ado',
+  'aap.hub_publish_preflight': 'hub_publish_preflight',
+  'aap.hub_push_ee': 'hub_push_ee',
+  'aap.license_attach': 'attach_aap_license',
+  'aap.install': 'install_aap'
+});
+
+function reviewedPlannedId(op) {
+  if (op.kind === 'component' && op.app) return String(op.app);
+  if ((op.kind === 'component-option' || op.kind === 'cluster-change') && op.option) return String(op.option);
+  return AAP_OP_TO_PLANNED_ID[op.id] || String(op.id || '');
+}
+
+/**
+ * Planned Automation for a FOCUSED run: the operations the server's reviewed plan says will run,
+ * and nothing else. Saved configuration that the plan excludes is not listed (it is not part of
+ * this run). Built from `preview.included` only, so the list cannot disagree with what the server
+ * accepts. Items keep the shape the Options / Preview / Explain actions already read.
+ */
+export function buildReviewedPlannedAutomation({ preview = null, data = {}, operationLabelText = '' } = {}) {
+  const included = list(preview?.included);
+  const items = [];
+  const byId = new Map();
+  included.forEach((op) => {
+    if (!op || typeof op !== 'object') return;
+    const id = reviewedPlannedId(op);
+    if (!id) return;
+    const existing = byId.get(id);
+    if (existing) {
+      // A cluster change is the option's mutation: one row, flagged as changing the cluster.
+      if (op.kind === 'cluster-change') existing.runsDuringBootstrap = true;
+      return;
+    }
+    const isAap = String(op.id || '').startsWith('aap.');
+    const item = withPhase({
+      id,
+      label: reviewedOperationLabel(op),
+      group: isAap ? 'AAP' : (op.kind === 'component' ? groupFor(id) : (groupFor(id) === 'Components' ? 'OpenShift' : groupFor(id))),
+      detail: ''
+    }, data);
+    if (op.kind === 'cluster-change') item.runsDuringBootstrap = true;
+    byId.set(id, item);
+    items.push(item);
+  });
+  if (!items.length) return null;
+  return {
+    operation: { id: 'reviewed-run', label: operationLabelText || 'Reviewed run' },
+    items: orderPlannedItemsForExecution(items)
+  };
+}
+
 function resolveOperation(preferredOperation, data) {
   const ownership = resolveBootstrapExecutionOwnership({
     data,
@@ -368,7 +429,8 @@ export function buildPlannedAutomationSummary({
   bootstrapStatus = 'idle',
   bootstrapConfigStale = false
 } = {}) {
-  const live = reconcileLiveComponentSelection(data || {});
+  // Standalone runs drop components server-side; never list them as planned work.
+  const live = reconcileLiveComponentSelection(applyStandaloneRun(data || {}));
   const ownership = resolveBootstrapExecutionOwnership({
     data: live,
     preferredOperation
@@ -405,8 +467,23 @@ export function buildPlannedAutomationSummary({
   const aapHost = String(live.aap?.hostname || '').trim();
   let target = '';
   let platform = '';
-  // Prefer the operation's primary platform/endpoint (AAP vs OpenShift).
-  if (operation.id === 'configure-aap' || operation.id === 'install-aap') {
+  // Prefer the operation's primary platform/endpoint.
+  // Install AAP onto OpenShift must show the OpenShift API — never the existing
+  // AAP Controller URL (defaults often look like https://aap-aap.apps...).
+  if (operation.id === 'install-aap') {
+    const installTarget = String(
+      live?.pre_installs?.aap?.install_target
+      || live?.component_config?.aap?.install_target
+      || 'openshift'
+    ).trim().toLowerCase();
+    if (installTarget === 'rhel') {
+      platform = 'Standalone RHEL';
+      target = String(live?.pre_installs?.aap?.standalone_hostname || '').trim() || apiHost;
+    } else {
+      platform = 'OpenShift';
+      target = apiHost;
+    }
+  } else if (operation.id === 'configure-aap') {
     platform = 'AAP';
     target = aapHost || apiHost;
   } else if (operation.id === 'configure-openshift' || operation.id === 'install-openshift') {
@@ -420,18 +497,28 @@ export function buildPlannedAutomationSummary({
     target = aapHost;
   }
 
+  // Draft fingerprint mismatch must not label an existing run as "Not started".
   const statusLabel = bootstrapStatus === 'running'
     ? 'Generating…'
-    : (bootstrapConfigStale || bootstrapStatus === 'idle' || bootstrapStatus === 'failed'
-      || bootstrapStatus === 'interrupted'
-      ? 'Not started'
-      : 'Pending');
+    : bootstrapStatus === 'complete'
+      ? 'Generated'
+      : bootstrapStatus === 'failed'
+        ? 'Failed'
+        : bootstrapStatus === 'interrupted'
+          ? 'Interrupted'
+          : (bootstrapConfigStale ? 'Submitted run (draft changed)' : 'Not started');
+
+  // Install AAP forces aap.enabled=false (local generate / no existing Controller).
+  // Do not label that path as generic "No AAP".
+  const mode = operation.id === 'install-aap'
+    ? 'Install AAP (local generate)'
+    : (aapEnabled ? 'AAP' : 'No AAP');
 
   return {
     operation,
     ownership,
     environment: String(live.environment || live.env || '').trim() || '—',
-    mode: aapEnabled ? 'AAP' : 'No AAP',
+    mode,
     platform: platform || '—',
     target,
     items,

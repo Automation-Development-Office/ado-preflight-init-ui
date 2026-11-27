@@ -71,6 +71,13 @@ main() {
     cp ../ado/docs/ADO_DEVELOPMENT_MODEL.md docs/knowledge-sources/ADO_DEVELOPMENT_MODEL.md
   fi
 
+  # Regenerate component docs and the Assistant bundle from this source tree and the
+  # collection tarball, then fail on stale docs or broken links. Nothing is left to run by hand.
+  if ! bash ./scripts/docs-sync.sh; then
+    echo "Documentation check failed. Left the ${NAME} container running." >&2
+    exit 1
+  fi
+
   # Build before replacing the running container. A failed build leaves it up.
   # Fedora SELinux: rootless podman needs label=disable or RUN fails with
   # "cannot apply additional memory protection after relocation"
@@ -121,12 +128,17 @@ main() {
     apply_env=(-e "ADO_PREFLIGHT_ALLOW_CONTROLLER_APPLY=${allow_controller_apply}")
   fi
 
+  # /run/ado-vault is a memory-backed tmpfs: temporary Vault password files live only there
+  # (never under /workspace, never on disk) and vanish when the container is replaced.
+  # No uid=/gid= option: older podman rejects it. The mount is root:root 0770 and the image
+  # user is 1001 in group 0, so the server can create its own 0700 run directories in it.
   podman run -d \
     --name "${NAME}" \
     --cap-drop=ALL \
     --security-opt no-new-privileges \
     --security-opt label=disable \
     --add-host=host.containers.internal:host-gateway \
+    --tmpfs /run/ado-vault:rw,noexec,nosuid,nodev,size=1m,mode=0770 \
     -e AIRGAP_ARCHITECT_URL="${AIRGAP_ARCHITECT_URL:-http://host.containers.internal:8081}" \
     -e ADO_PREFLIGHT_DEPLOY_OPENSHIFT_ENABLED="${ADO_PREFLIGHT_DEPLOY_OPENSHIFT_ENABLED:-true}" \
     "${apply_env[@]}" \

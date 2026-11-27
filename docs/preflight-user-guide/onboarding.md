@@ -13,7 +13,7 @@ Sidebar **ONBOARDING**. One sidebar click opens one platform card. No cross-plat
 One-page tenant onboarding for organizations and Keycloak group → AAP role maps (`aap.onboard`).
 
 ### What does it do?
-Identity & access + AAP resources write the first `aap.onboard.tenants[]` entry and set `aap.onboard.enabled`. Optional Additional setup updates shared project/inventory/EE defaults. Test Connection reuses the Contoller ping. Preview summarizes readiness. Apply to Wizard, then Run Bootstrap from Step 6.
+Identity & access + AAP resources write the first `aap.onboard.tenants[]` entry and set `aap.onboard.enabled`. Optional Additional setup updates shared project/inventory/EE defaults. Test Connection reuses the Controller ping. Preview summarizes readiness. Apply to Wizard, then Run Bootstrap from Step 6.
 
 ### When should I use it?
 After AAP exists and Keycloak OIDC is configured under Configure AAP → Authentication.

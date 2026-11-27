@@ -9,6 +9,7 @@ import {
   sanitizeHref
 } from './assistantMarkdown.mjs';
 import { answerWithoutBundle, requestAssistantAnswer } from './assistantAnswerProvider.mjs';
+import { describeAsk } from './assistantKnowledge.mjs';
 import { suggestionAction, suggestTopics } from './assistantSuggestions.mjs';
 
 function GroupVarsPanel({ groupVars }) {
@@ -31,7 +32,7 @@ function GroupVarsPanel({ groupVars }) {
         <p className="ado-assistant-group-vars-state">
           <strong>state</strong>
           {contentHasState
-            ? ' — see this file (below). Contoller survey / Additional options -e state=absent still override.'
+            ? ' — see this file (below). Controller survey / Additional options -e state=absent still override.'
             : " — not in this file yet. Roles use state|default('present') so install runs without -e state. Use Common extra vars (state=absent) or -e state=absent to uninstall. Re-run Bootstrap to write state: present into vars_*.yml."}
         </p>
       )}
@@ -82,7 +83,10 @@ function InlineText({ tokens, onOpenDoc }) {
             key={index}
             type="button"
             className="ado-assistant-md-link"
-            onClick={() => onOpenDoc?.(href)}
+            onClick={() => {
+              const hashAt = href.indexOf('#');
+              onOpenDoc?.(hashAt >= 0 ? href.slice(0, hashAt) : href, hashAt >= 0 ? href.slice(hashAt + 1) : '');
+            }}
           >
             {token.text}
           </button>
@@ -279,12 +283,12 @@ const guides = {
   local: {
     label: 'Not using AAP',
     steps: [
-      ['local-mode', 'Choose Not using AAP', 'On Core Environment → Ansible Automation Platform Configuration, select “Not using AAP”. Bootstrap will generate the playbook repo in this pod without configuring Contoller.'],
-      ['local-env', 'Fill Core Environment', 'Set environment name, domain, Git settings, and OpenShift API details if you will deploy OpenShift apps. Secrets stay in the form (and later vault files), not in this chat.'],
-      ['local-components', 'Select components', 'Choose the OpenShift / platform components you want. Those selections drive generated playbooks and the ordered local run list.'],
-      ['local-options', 'Common extra vars + Additional options', 'Common extra vars sets state=present|absent for every playbook (install vs uninstall). Expand Additional ansible-playbook options only for rare global flags. Prefer each playbook’s Options for channel / freeform -e.'],
-      ['local-bootstrap', 'Run Bootstrap', 'Use ⊕ Run Bootstrap in the ADO Bootstrap Console. That only generates the repo and group_vars (no Contoller). Wait for the green complete banner.'],
-      ['local-playbooks', 'Run generated playbooks', 'On Step 6 after Bootstrap, expand Generated Playbooks. Check playbooks to run, use Options and Preview on each row, Preview Commands for all checked items, then Run Selected Playbooks. Click ? on a preview line for a step-through explain in this assistant.'],
+      ['local-mode', 'Choose Not using AAP', 'On Step 1 — Environment & Platform Selection, choose Not using AAP. Bootstrap will generate the playbook repository in this pod without configuring Controller. The Step 3 AAP tab is hidden in this mode.'],
+      ['local-env', 'Name the environment', 'Still on Step 1, set the environment name and domain, tick your target platforms, and set the vault password. Then complete Step 2 — Git configuration and Step 3 — Platform Configuration (OpenShift tab) for the cluster you will deploy to. Secrets stay in the form (and later vault files), not in this chat.'],
+      ['local-components', 'Select components', 'On Step 4 — Components & Profiles, choose a profile or pick components and configure them. Those selections drive the generated playbooks and the ordered local run list. Review them on Step 5 — Review & Validate.'],
+      ['local-bootstrap', 'Run Bootstrap', 'On Step 6 — Bootstrap Execution, use Run Bootstrap in the ADO Bootstrap Console. That only generates the repository and group_vars (no Controller). Wait for the run to finish and read the result in the log.'],
+      ['local-options', 'Common extra vars + Additional options', 'On Step 6, Common extra vars (shown once Bootstrap has produced a playbook plan) sets state=present|absent for every playbook (install vs uninstall). Additional ansible-playbook options in the console is for rare global flags. Prefer each playbook’s Options for channel / freeform -e.'],
+      ['local-playbooks', 'Run generated playbooks', 'On Step 6 after Bootstrap, open Generated Playbooks. Check the playbooks to run, use Options and Preview on each row, Preview Commands for all checked items, then Run Selected Playbooks. Click ? on a preview line for a step-through explanation in this assistant.'],
       ['local-acm-fleet', 'ACM Fleet Management UI', 'After ACM succeeds, refresh the OpenShift console. Open Fleet Management (or All Clusters). ADO enables acm + mce Console plug-ins by default; if missing, re-run the ACM playbook with state=present.']
     ]
   }
@@ -507,7 +511,8 @@ export default function AdoAssistant({
         topic: item.topic,
         answer: item.answer
       }));
-    setMessages(current => [...current, { key: exchangeKey, question: asked, pending: true }].slice(-40));
+    // Show a short label for article-seeded asks; the seed text carries the article path.
+    setMessages(current => [...current, { key: exchangeKey, question: describeAsk(asked), pending: true }].slice(-40));
     let docs = knowledgeRef.current?.documents;
     if (!Array.isArray(docs)) {
       const bundle = await loadKnowledge();
@@ -542,11 +547,14 @@ export default function AdoAssistant({
       };
     }
     setMessages(current => {
-      const index = current.findLastIndex(item => item.pending && item.question === asked);
+      // Match on the exchange key. The pending row shows a short label (describeAsk),
+      // so comparing question text never matched article-seeded asks and left the
+      // row on "Searching local ADO documentation…" forever.
+      const index = current.findLastIndex(item => item.pending && item.key === exchangeKey);
       if (index < 0) return current;
       const next = current.slice();
       scrollIntent.current = { key: current[index].key, part: 'answer' };
-      next[index] = { key: current[index].key, question: asked, step: 0, ...result };
+      next[index] = { key: current[index].key, question: describeAsk(asked), step: 0, ...result };
       return next;
     });
     composerRef.current?.focus();
@@ -774,12 +782,12 @@ export default function AdoAssistant({
                         <summary>Sources</summary>
                         {item.documents.map(doc => (
                           <button
-                            key={doc.path}
+                            key={`${doc.path}#${doc.section || ''}`}
                             type="button"
                             className="ado-assistant-source"
-                            onClick={() => onOpenDoc?.(doc.path)}
+                            onClick={() => onOpenDoc?.(doc.path, doc.section || '')}
                           >
-                            {doc.path}
+                            {doc.sectionTitle ? `${doc.sectionTitle} — ${doc.path}` : doc.path}
                           </button>
                         ))}
                       </details>

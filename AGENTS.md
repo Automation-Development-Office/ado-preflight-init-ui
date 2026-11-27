@@ -132,28 +132,56 @@ Cursor is a **SOURCE CODE DEVELOPMENT AGENT ONLY**.
 - Force-pushing or rewriting Git history.
 - Modifying anything associated with port **8080**.
 
-### WORKFLOW
+### WORKFLOW (nonnegotiable)
 
-1. Inspect existing host source.
-2. Make changes to host source only.
-3. Run local nondestructive tests.
-4. Report modified files, tests, and Git diff summary.
-5. **STOP.**
+```text
+One requested feature
+  → minimal host-source changes (no drive-by refactors)
+  → targeted tests for that feature
+  → complete source validation (buildable project)
+  → report
+  → user deploys / restarts 8099
+  → user commits
+```
+
+1. Inspect existing host source for the **requested** change only.
+2. Make the smallest host-source edit that solves it. Do not touch unrelated UI, docs, or helpers.
+3. Run **targeted** unit/regression tests for that change.
+4. Run **complete source validation** (see below) before claiming finished.
+5. Report modified files, tests, build validation, and Git diff summary.
+6. **STOP.** Do not declare the feature deployed or “working in the container.”
 
 The user will independently:
 
 - Review changes.
-- Build the required artifacts.
-- Restart the Podman container on port **8099**.
+- Build/restart the Podman container on port **8099** (when they choose).
 - Validate the running application.
 - Stage, commit, and push Git changes.
 
 Never claim a source change is deployed until the user confirms rebuilding and restarting the runtime.
 Do not attempt runtime hot patches or shortcuts, even when they appear faster.
+Passing unit tests alone is **not** done.
 
 These restrictions apply to every future Cursor task unless the user explicitly authorizes an exception.
 
-At the start of every task, re-read this section. In the final report, explicitly confirm: no runtime changes, no builds, no restarts, and no Git mutations.
+At the start of every task, re-read this section. In the final report, explicitly confirm: no runtime/container changes, no image rebuilds, no restarts, no Git mutations, and that **complete source validation** ran (or list exactly what failed).
+
+### MANDATORY — Complete source validation before “finished”
+
+Unit tests are necessary but not sufficient. Before reporting a Preflight Init task finished, Cursor **must** nondestructively verify the host tree is a complete, buildable application.
+
+**Check (all of these):**
+
+1. Required project files exist and are non-empty: `package.json`, `package-lock.json`, `index.html`, `Containerfile`, `server.js`, and `src/App.jsx` (plus any file this task’s imports newly require).
+2. `package.json` scripts still define a working `build` and `start`.
+3. Imports introduced or touched by this task resolve on disk (no dangling relative imports).
+4. Run a **local** production build: `npm run build` (host only). Exit 0 required.
+   Prefer `./scripts/check-source-buildable.sh` (files + `npm run build` in one step).
+5. If `npm run build` cannot run (missing lockfile/deps/config), **say so explicitly** — do not recommend the user rebuild/restart 8099 until the host source builds.
+
+**Allowed:** host `npm run build` / `scripts/check-source-buildable.sh`, file existence checks, `node --test` on targeted suites, read-only `git status`/`diff`.
+
+**Forbidden (unchanged):** Podman/image rebuilds, `restart_pod.sh`, container/`podman`/`oc` file edits, collection tarball rebuilds, Bootstrap, live OCP/AAP changes, Git mutations, port **8080**.
 
 ## Git integration boundary
 

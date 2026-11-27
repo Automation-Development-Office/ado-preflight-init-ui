@@ -11,6 +11,7 @@ import {
 } from './bootstrapExecutionPlan.mjs';
 import { displayName, shortDisplayName } from './displayNames.mjs';
 import { buildReviewModel } from './reviewModel.mjs';
+import { applyStandaloneRun } from './standaloneRun.mjs';
 
 const PLATFORM_GROUPS = ['openshift', 'rhel', 'patching', 'aws', 'provision', 'satellite'];
 
@@ -343,10 +344,12 @@ function buildSecuritySection(data = {}, flags = {}) {
  * @returns structured Step 5 card model. `plan.lines` / `plan.flags` stay authoritative.
  */
 export function buildReviewPlanView({
-  data = {},
+  data: rawData = {},
   bootstrapStatus = 'idle',
   validationIssues = null
 } = {}) {
+  // What the server will run. A standalone run drops components, so none are shown as chips.
+  const data = applyStandaloneRun(rawData || {});
   const flags = resolveLiveBootstrapFlags(data);
   const plan = buildBootstrapExecutionPlan(data);
   const review = buildReviewModel({

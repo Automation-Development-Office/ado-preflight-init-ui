@@ -5,6 +5,8 @@
 import { OPENSHIFT_CONFIG_OPTIONS } from './step4Catalog.mjs';
 import { enrichMissingFields } from './fieldFocus.mjs';
 import { SECRET_PLACEHOLDERS } from './preflightSecrets.mjs';
+import { missingStig } from './stigConfig.mjs';
+import { sshPublicKeyLabel, sshPublicKeyProblem } from './sshPublicKey.mjs';
 import {
   aapInstallStorageMissing,
   aapInstallDatabaseMissing
@@ -366,7 +368,19 @@ const CHECKERS = {
   console_banner: missingConsoleBanner,
   update_default_ingress: missingUpdateDefaultIngress,
   acm: missingAcm,
-  cert_manager: missingCertManager
+  cert_manager: missingCertManager,
+  stig: missingStig
+};
+
+/**
+ * Component checks that only report a definite mistake. They are not required-field validators,
+ * so a component with only one of these still shows "Not validated" when it has no mistake.
+ */
+const PROBLEM_CHECKERS = {
+  openshift_virt: (data) => {
+    const label = sshPublicKeyLabel(sshPublicKeyProblem(data?.component_config?.openshift_virt?.ssh_public_key));
+    return label ? [label] : [];
+  }
 };
 
 /** Ids that previously used empty Ready-on-select checkers; now intentionally unverified. */
@@ -432,6 +446,19 @@ export function componentReadiness(id, data, { selected = false } = {}) {
     };
   }
   const checker = CHECKERS[id];
+  if (!checker && PROBLEM_CHECKERS[id]) {
+    const problems = PROBLEM_CHECKERS[id](data) || [];
+    if (problems.length) {
+      return {
+        status: 'needs',
+        missing: problems,
+        missingFields: enrichMissingFields(id, problems),
+        label: 'Attention Needed',
+        message: `${problems.length} problem${problems.length === 1 ? '' : 's'} to fix`,
+        validated: true
+      };
+    }
+  }
   if (!checker) {
     return {
       status: 'unverified',

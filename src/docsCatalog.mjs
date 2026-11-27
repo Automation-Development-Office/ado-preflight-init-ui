@@ -1,7 +1,8 @@
 // Browse/search helpers over the SAME documentation bundle the Assistant uses.
 // Deterministic text matching only. Not a language model.
-import { expandNeedles } from './assistantKnowledge.mjs';
+import { expandNeedles, isComponentGuidePath } from './assistantKnowledge.mjs';
 import { titleCaseIdentifier } from './displayNames.mjs';
+import { plainInline, slugifyHeading } from './docSlug.mjs';
 
 export const DOC_CATEGORIES = [
   { id: 'getting-started', title: 'Getting Started' },
@@ -72,6 +73,8 @@ const FRIENDLY_ROLE_NAMES = {
   devspaces: 'Dev Spaces',
   dev_hub: 'Developer Hub'
 };
+
+const COMPONENT_GUIDE_ALIASES = { elastic: 'eck' };
 
 /** Map Step 4 / form component ids → likely role README stems. */
 const COMPONENT_ROLE_ALIASES = {
@@ -176,11 +179,14 @@ export function categorizeDocument(path, _text) {
   if (/^configure-/.test(name) || name === 'git-configuration' || name === 'git-integration') {
     return 'platform-guides';
   }
+  if (/\/docs\/components\/[^/]+\.md$/.test(p)) return 'components';
   if (name === 'components') return 'components';
   if (/\/roles\/[^/]+\/readme\.md$/.test(p)) return 'components';
   if (/(^|\/)docs\/roles\.md$/.test(p) || /\/docs\/roles\/[^/]+\.md$/.test(p)) return 'components';
 
   if (inGuide) return 'getting-started';
+  // The repository README is the front door the guides link back to.
+  if (p === 'ado-preflight-ui/readme.md') return 'getting-started';
   return '';
 }
 
@@ -253,15 +259,6 @@ export function documentRoleLabel(path) {
   return `infra.ado.${role}`;
 }
 
-function plainInline(value) {
-  return String(value || '')
-    .replace(/<!--[\s\S]*?-->/g, '')
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, '$1')
-    .replace(/[`*_]/g, '')
-    .replace(/\s+/g, ' ')
-    .trim();
-}
-
 function clip(value, max = 160) {
   const s = String(value || '');
   return s.length > max ? `${s.slice(0, max - 1).trimEnd()}…` : s;
@@ -284,6 +281,8 @@ function keywordList(meta) {
   return String(meta.keywords || '').split(',').map(s => s.trim().toLowerCase()).filter(Boolean);
 }
 
+export { isComponentGuidePath };
+
 function describe(doc) {
   const categoryId = categorizeDocument(doc.path, doc.text);
   if (!categoryId) return null;
@@ -298,7 +297,36 @@ function describe(doc) {
     roleName,
     roleLabel: roleName ? documentRoleLabel(doc.path) : '',
     helpId: extractHelpId(body),
+    componentId: meta.component || '',
+    isGuide: isComponentGuidePath(doc.path),
     keywords: keywordList(meta),
+    snippet: leadSnippet(body)
+  };
+}
+
+/**
+ * Describe any bundled document, including ones Browse does not list (maintainer docs such as
+ * RELEASING.md). A link inside an article can point at them, and the viewer must open that
+ * document, not fall back to the first guide.
+ */
+export function describeBundledDocument(documents, path) {
+  const doc = (Array.isArray(documents) ? documents : []).find(item => item.path === path);
+  if (!doc) return null;
+  const listed = describe(doc);
+  if (listed) return listed;
+  const { body } = parseFrontmatter(doc.text);
+  return {
+    path: doc.path,
+    text: doc.text,
+    body,
+    categoryId: 'reference',
+    title: documentTitle(doc.path, doc.text),
+    roleName: '',
+    roleLabel: '',
+    helpId: extractHelpId(body),
+    componentId: '',
+    isGuide: false,
+    keywords: [],
     snippet: leadSnippet(body)
   };
 }
@@ -308,8 +336,9 @@ function describeAll(documents) {
 }
 
 function byRankThenTitle(a, b) {
-  const ra = BASENAME_RANK[stem(a.path).toLowerCase()] ?? 100;
-  const rb = BASENAME_RANK[stem(b.path).toLowerCase()] ?? 100;
+  const rankOf = d => (d.isGuide ? -1 : (BASENAME_RANK[stem(d.path).toLowerCase()] ?? 100));
+  const ra = rankOf(a);
+  const rb = rankOf(b);
   if (ra !== rb) return ra - rb;
   return a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
 }
@@ -318,17 +347,26 @@ function byRankThenTitle(a, b) {
 export function buildDocsToc(documents) {
   const described = describeAll(documents);
   return DOC_CATEGORIES
-    .map(category => ({
-      categoryId: category.id,
-      title: category.title,
-      collapsible: DOC_COLLAPSIBLE_CATEGORIES.has(category.id),
-      items: described
+    .map(category => {
+      const items = described
         .filter(d => d.categoryId === category.id)
         .sort(byRankThenTitle)
-        .map(({ path, title, roleName, roleLabel, helpId, keywords, snippet }) => ({
-          path, title, roleName, roleLabel, helpId, keywords, snippet
-        }))
-    }))
+        .map(({ path, title, roleName, roleLabel, helpId, componentId, keywords, snippet }) => ({
+          path, title, roleName, roleLabel, helpId, componentId, keywords, snippet
+        }));
+      // A component page and an Ansible role README can share a name ("GitLab"). Two links with the
+      // same label would open different articles, so the role README says it is the role.
+      const counts = new Map();
+      items.forEach(item => counts.set(item.title, (counts.get(item.title) || 0) + 1));
+      return {
+        categoryId: category.id,
+        title: category.title,
+        collapsible: DOC_COLLAPSIBLE_CATEGORIES.has(category.id),
+        items: items.map(item => (
+          counts.get(item.title) > 1 && item.roleName ? { ...item, title: `${item.title} (role ${item.roleName})` } : item
+        ))
+      };
+    })
     .filter(group => group.items.length);
 }
 
@@ -372,13 +410,7 @@ export function highlightMatches(text, query) {
   return parts.length ? parts : [{ type: 'text', text: source }];
 }
 
-function slugifyHeading(text) {
-  return plainInline(text)
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '')
-    .slice(0, 64);
-}
+export { slugifyHeading };
 
 /**
  * Turn raw markdown into a reader-friendly article model without changing meaning.
@@ -391,6 +423,18 @@ export function prepareArticleView(markdown, articleTitle = '') {
   const out = [];
   let lede = '';
   let i = 0;
+
+  // Section ids are DOM ids, React keys and link targets, so each must be unique in an
+  // article. The first heading keeps its plain slug (links resolve to it); a repeat gets
+  // -2, -3 ... Duplicate ids made React keep stale sections from the previously opened
+  // article, which showed other documents' content on top of the one being read.
+  const usedIds = new Set();
+  const claimId = base => {
+    let id = base;
+    for (let n = 2; usedIds.has(id); n += 1) id = `${base}-${n}`;
+    usedIds.add(id);
+    return id;
+  };
 
   // Drop leading H1 that duplicates the article title shown in the chrome.
   if (blocks[0]?.type === 'heading' && blocks[0].level === 1) {
@@ -413,13 +457,13 @@ export function prepareArticleView(markdown, articleTitle = '') {
       const meta = META_HEADINGS.test(headingText);
       const callout = CALLOUT_HEADINGS.test(headingText);
       const procedure = PROCEDURE_HEADINGS.test(headingText);
-      const id = slugifyHeading(headingText) || `section-${out.length}`;
+      const baseId = slugifyHeading(headingText) || `section-${out.length}`;
 
       if (meta) {
         // Keep content; render a quieter label instead of another loud H2.
         const section = {
           type: 'section',
-          id,
+          id: '',
           title: headingText.replace(/\?$/, ''),
           quiet: true,
           blocks: []
@@ -436,6 +480,7 @@ export function prepareArticleView(markdown, articleTitle = '') {
           prev.blocks.push(...section.blocks);
           if (!/overview|summary/i.test(prev.title)) prev.title = 'Overview';
         } else {
+          section.id = claimId(baseId);
           out.push(section);
         }
         continue;
@@ -446,7 +491,7 @@ export function prepareArticleView(markdown, articleTitle = '') {
         const section = {
           type: 'callout',
           tone,
-          id,
+          id: claimId(baseId),
           title: headingText,
           blocks: []
         };
@@ -461,7 +506,7 @@ export function prepareArticleView(markdown, articleTitle = '') {
 
       const section = {
         type: procedure ? 'procedure' : 'section',
-        id,
+        id: claimId(baseId),
         title: headingText,
         quiet: false,
         blocks: []
@@ -489,6 +534,8 @@ export function prepareArticleView(markdown, articleTitle = '') {
 export function guideNavigationTarget(path) {
   const p = normPath(path).toLowerCase();
   const name = stem(path).toLowerCase();
+  if (isComponentGuidePath(path)) return { type: 'component', componentId: name };
+  if (/\/docs\/components\/readme\.md$/.test(p)) return { type: 'wizard', step: 'configure' };
   // Role READMEs share the stem "readme"; only the user-guide overview maps to setup.
   if (name === 'readme' && !p.includes('preflight-user-guide')) return null;
   const map = {
@@ -497,6 +544,9 @@ export function guideNavigationTarget(path) {
     'toolbar-and-json': { type: 'wizard', step: 'setup' },
     'git-configuration': { type: 'wizard', step: 'path' },
     assistant: { type: 'assistant' },
+    platforms: { type: 'wizard', step: 'platforms' },
+    review: { type: 'wizard', step: 'review' },
+    'run-history': { type: 'support', workspace: 'run-history' },
     components: { type: 'wizard', step: 'configure' },
     'bootstrap-execution': { type: 'wizard', step: 'execution' },
     'configure-openshift': { type: 'help', target: 'qa.configure_openshift' },
@@ -579,6 +629,12 @@ export function findComponentDocument(documents, componentId) {
   if (!id) return null;
   const all = describeAll(documents).filter(d => d.categoryId === 'components');
   if (!all.length) return null;
+
+  // The UI-oriented component guide wins over the technical role README.
+  const guide = all.find(d => d.isGuide && String(d.componentId || '').toLowerCase() === (COMPONENT_GUIDE_ALIASES[id] || id));
+  if (guide) {
+    return { path: guide.path, title: guide.title, roleName: '', roleLabel: '', categoryId: guide.categoryId, componentId: guide.componentId };
+  }
 
   const aliases = COMPONENT_ROLE_ALIASES[id] || [id];
   for (const alias of aliases) {
@@ -668,7 +724,10 @@ export function parseDocInlines(value) {
     else if (t.startsWith('[')) {
       const link = t.match(/^\[([^\]]+)\]\(([^)]+)\)$/);
       const href = link[2];
-      tokens.push(/^https?:\/\//i.test(href)
+      // External links, links to another document (`page.md#section`), and links to a section of this
+      // document (`#section`) are real links; the viewer opens documents inside the workspace.
+      // Links to files that are not documentation (scripts, examples) stay plain text.
+      tokens.push(/^(https?:\/\/|mailto:)/i.test(href) || href.startsWith('#') || /\.md(#|$)/i.test(href)
         ? { type: 'link', text: link[1], href }
         : { type: 'text', text: link[1] });
     } else tokens.push({ type: 'em', text: t.slice(1, -1) });
@@ -679,8 +738,13 @@ export function parseDocInlines(value) {
   return tokens;
 }
 
+/** Table cells. `\|` is a literal pipe inside a cell (GitHub-flavoured Markdown), not a column break. */
 function splitRow(line) {
-  return line.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map(c => c.trim());
+  return line.trim()
+    .replace(/^\|/, '')
+    .replace(/(?<!\\)\|$/, '')
+    .split(/(?<!\\)\|/)
+    .map(c => c.trim().replace(/\\\|/g, '|'));
 }
 
 const isTableSep = line => /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/.test(line) && line.includes('-');
@@ -749,4 +813,66 @@ export function parseDocBlocks(markdown) {
   }
   flush();
   return blocks;
+}
+
+/**
+ * Resolve a link found inside a bundled document to a bundle path + section.
+ * `fromPath` is the bundle path of the document containing the link.
+ * Returns { kind:'doc', path, section } | { kind:'section', section } | { kind:'external', href } | null.
+ * Pure — used by the Documentation workspace and by the link-integrity test.
+ */
+export function resolveDocLink(fromPath, href) {
+  const raw = String(href || '').trim();
+  if (!raw) return null;
+  if (/^https?:\/\//i.test(raw) || /^mailto:/i.test(raw)) return { kind: 'external', href: raw };
+  if (raw.startsWith('#')) return { kind: 'section', section: decodeURIComponent(raw.slice(1)) };
+  const hashAt = raw.indexOf('#');
+  const target = hashAt >= 0 ? raw.slice(0, hashAt) : raw;
+  const section = hashAt >= 0 ? decodeURIComponent(raw.slice(hashAt + 1)) : '';
+  if (!/\.md$/i.test(target)) return null;
+  const baseParts = normPath(fromPath).split('/');
+  baseParts.pop();
+  target.split('/').forEach(part => {
+    if (!part || part === '.') return;
+    if (part === '..') baseParts.pop();
+    else baseParts.push(part);
+  });
+  return { kind: 'doc', path: baseParts.join('/'), section };
+}
+
+/** Heading slugs (ids) a document exposes as link targets. Mirrors prepareArticleView ids. */
+export function documentSectionIds(markdown) {
+  const ids = new Set();
+  const counts = new Map();
+  parseDocBlocks(parseFrontmatter(markdown).body).forEach(block => {
+    if (block.type === 'heading') {
+      const id = slugifyHeading(block.text);
+      if (!id) return;
+      // The viewer numbers a repeated heading -2, -3 ... (see prepareArticleView).
+      const seen = (counts.get(id) || 0) + 1;
+      counts.set(id, seen);
+      ids.add(seen === 1 ? id : `${id}-${seen}`);
+    }
+  });
+  return ids;
+}
+
+/**
+ * Where an Assistant source or in-answer link should open in the Documentation workspace.
+ * `docPath` is a bundle path; `section` is a heading id (as built by slugifyHeading).
+ * Returns the openDocumentation() argument, or `{}` to open the Documentation home.
+ */
+export function assistantDocTarget(docPath, section = '') {
+  const raw = normPath(docPath);
+  if (!raw) return {};
+  const cleanSection = String(section || '').replace(/^#/, '');
+  if (raw.startsWith('infra.automation_development_office/') || raw.includes('/roles/')) {
+    return {
+      path: raw.startsWith('infra.') ? raw : `infra.automation_development_office/${raw}`,
+      category: 'components',
+      section: cleanSection
+    };
+  }
+  const path = raw.startsWith('ado-preflight-ui/') ? raw : `ado-preflight-ui/${raw.replace(/^\//, '')}`;
+  return { path, category: categorizeDocument(path, '') || 'getting-started', section: cleanSection };
 }

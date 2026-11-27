@@ -1,6 +1,9 @@
 /**
- * Read-only TLS / Skip-verify overview for Step 1.
- * Does not invent a global TLS controller — each row mirrors an existing form field.
+ * TLS / Skip-verify overview for Step 1.
+ *
+ * Each row mirrors one existing per-connection form field. The global checkbox is a
+ * shortcut that writes those same fields (see applyGlobalSkipTls); it keeps no state of
+ * its own, so a connection edited afterwards simply wins and the checkbox shows "mixed".
  */
 
 export function buildTlsOverview(source = {}) {
@@ -42,11 +45,40 @@ export function buildTlsOverview(source = {}) {
 
   return {
     rows,
-    // UI-only preference — never claim it mutates all connections until wired.
     preference: {
+      // Remembered default for connections added later (UI only, never sent to Bootstrap).
       default_skip_verify: source?.tls_preferences?.default_skip_verify === true,
-      apply_to_all: false
+      // What the connections say right now: 'all' | 'none' | 'mixed'.
+      state: tlsPreferenceState(rows)
     },
-    note: 'Per-connection Skip TLS settings above are Available. A single global TLS preference that updates every integration is Under Construction and does not change these rows yet.'
+    note: 'Checking the box below sets Skip TLS verify to yes on every connection listed here. Unchecking it sets them all to no. After that, each connection can still be changed in its own form, and its value wins.'
   };
+}
+
+/** 'all' when every connection skips verification, 'none' when none do, otherwise 'mixed'. */
+export function tlsPreferenceState(rows = []) {
+  if (!rows.length) return 'none';
+  const skipping = rows.filter(row => row.skipVerify === true).length;
+  if (skipping === rows.length) return 'all';
+  return skipping === 0 ? 'none' : 'mixed';
+}
+
+/**
+ * Return a copy of the form data with Skip TLS verify set on every connection row.
+ * Only fields that already have a row are written: the Keycloak gateway row is stored
+ * inverted (verify_ssl) and is left alone when Keycloak sign-in is not enabled.
+ */
+export function applyGlobalSkipTls(source = {}, skip = false) {
+  const next = JSON.parse(JSON.stringify(source || {}));
+  const flag = skip === true;
+  for (const key of ['aap', 'openshift', 'git', 'tls_preferences']) {
+    if (!next[key] || typeof next[key] !== 'object') next[key] = {};
+  }
+  next.aap.skip_tls_verify = flag;
+  next.openshift.skip_tls_verify = flag;
+  next.git.skip_tls_verify = flag;
+  next.tls_preferences.default_skip_verify = flag;
+  const keycloak = next.aap.auth?.keycloak_oidc;
+  if (keycloak && keycloak.enabled === true) keycloak.verify_ssl = !flag;
+  return next;
 }

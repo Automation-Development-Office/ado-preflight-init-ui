@@ -122,7 +122,12 @@ export function openshiftConfigureReview(source) {
 
   const hasPlatform = (source?.components || []).includes('openshift')
     || (source?.components || []).includes('all');
-  lines.push(`OpenShift platform selected: ${hasPlatform ? 'yes' : 'no (select on step 1 before bootstrap)'}`);
+  lines.push(`OpenShift platform selected: ${hasPlatform ? 'yes' : 'no (select OpenShift in Step 4: Components & Profiles)'}`);
+  // Configure OpenShift never selects the platform for you (Step 4 owns the selection). It is a
+  // warning, not a blocker: Review keeps allowing Continue, and the line above says what to do.
+  const warnings = hasPlatform
+    ? []
+    : ['OpenShift is not selected in Step 4. These settings are saved, but a run that follows the Step 4 selection will not apply them until it is selected.'];
 
   const enabledAccess = OCP_ACCESS_OPTIONS.filter(item => opts.includes(item.id)).map(item => item.label);
   const enabledNet = OCP_NETWORKING_OPTIONS.filter(item => opts.includes(item.id)).map(item => item.label);
@@ -152,6 +157,7 @@ export function openshiftConfigureReview(source) {
     lines,
     missing,
     ready: missing.length === 0,
+    warnings,
     hasPlatform,
     options: opts
   };

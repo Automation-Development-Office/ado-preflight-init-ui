@@ -16,8 +16,8 @@ const PLAYBOOK_EXPLAIN = {
       'group_vars/all/<env>/vars_console.yml'
     ],
     formSources: [
-      'Core Environment → OpenShift (API host / token used as K8S_AUTH_*)',
-      'Component Configuration → Console Banner option (banner text, location, colors, state)',
+      'Step 3 — Platform Configuration → OpenShift tab (API host / token used as K8S_AUTH_*)',
+      'Step 4 — Components & Profiles → Console banner (banner text, location, colors, state)',
       'Run Bootstrap writes those values into vars_openshift.yml / vars_console.yml (and vaults when encrypted)'
     ],
     commandExtras: [
@@ -37,7 +37,7 @@ const PLAYBOOK_EXPLAIN = {
       'group_vars/all/<env>/vars_openshift.yml'
     ],
     formSources: [
-      'OpenShift Options → Admin HTPasswd (must be explicitly selected)',
+      'Step 4 — Components & Profiles → Admin HTPasswd (must be explicitly selected)',
       'Login button name (IdP) → htpasswd_idp_name (console login button)',
       'OpenShift admin username / password / htpasswd_users fields',
       'Run Bootstrap materializes vault_admin_htpasswd.yml + vars_admin_htpasswd.yml'
@@ -59,8 +59,8 @@ const PLAYBOOK_EXPLAIN = {
       'group_vars/all/<env>/vars_cert_manager.yml'
     ],
     formSources: [
-      'OpenShift Apps → cert_manager',
-      'Component Configuration → Cert Manager (mode IdM ACME / AWS PCA / custom)',
+      'Step 4 — Components & Profiles → Cert Manager component selection',
+      'Step 4 — Components & Profiles → Cert Manager (mode IdM ACME / AWS PCA / custom)',
       'Run Bootstrap writes mode, IdM ACME URL, and CA into vars_cert_manager.yml'
     ],
     commandExtras: [
@@ -80,9 +80,9 @@ const PLAYBOOK_EXPLAIN = {
       'group_vars/all/<env>/vars_acm.yml'
     ],
     formSources: [
-      'OpenShift Apps → acm',
-      'Component Configuration → ACM (channel, policy options)',
-      'Not using AAP → Common extra vars (global state) and this playbook’s Options (state override, operator_channel, freeform -e)',
+      'Step 4 — Components & Profiles → ACM component selection',
+      'Step 4 — Components & Profiles → ACM (channel, policy options)',
+      'Step 6 — Bootstrap Execution (Not using AAP) → Common extra vars (global state) and this playbook’s Options (state override, operator_channel, freeform -e)',
       'Run Bootstrap writes channel/namespace into vars_acm.yml'
     ],
     commandExtras: [
@@ -103,8 +103,8 @@ const PLAYBOOK_EXPLAIN = {
       'group_vars/all/<env>/vars_ocp_virtualization.yml'
     ],
     formSources: [
-      'OpenShift Apps → ocp_virtualization',
-      'Not using AAP → Common extra vars (global state) and this playbook’s Options (state, operator_channel, Enable KubeSecondaryDNS, freeform -e)',
+      'Step 4 — Components & Profiles → OpenShift Virtualization component selection',
+      'Step 6 — Bootstrap Execution (Not using AAP) → Common extra vars (global state) and this playbook’s Options (state, operator_channel, Enable KubeSecondaryDNS, freeform -e)',
       'Run Bootstrap writes namespace/channel into vars_ocp_virtualization.yml'
     ],
     commandExtras: [
@@ -126,7 +126,7 @@ const PLAYBOOK_EXPLAIN = {
       'group_vars/all/<env>/vars_mtv.yml'
     ],
     formSources: [
-      'OpenShift Apps → mtv (Migration Toolkit for Virtualization)',
+      'Step 4 — Components & Profiles → Migration Toolkit for Virtualization (mtv) component selection',
       'Also select ocp_virtualization when this cluster is a migration target'
     ],
     commandExtras: [
@@ -147,10 +147,10 @@ const PLAYBOOK_EXPLAIN = {
       'group_vars/all/<env>/vars_openshift.yml'
     ],
     formSources: [
-      'OpenShift Options → Storage class (checkbox)',
-      'Component Configuration → Storage class → NFS CSI tab (nfs_server, nfs_share, StorageClass name)',
+      'Step 4 — Components & Profiles → Storage class (select the component)',
+      'Step 4 — Components & Profiles → Storage class → NFS CSI (nfs_server, nfs_share, StorageClass name)',
       'Install during Bootstrap (default on) runs install_nfs_csi.yml during scaffolding',
-      'Run Bootstrap also writes ocp_nfs_storage_* into group_vars for Contoller / local playbook ado-install-nfs-csi-bootstrap.yml'
+      'Run Bootstrap also writes ocp_nfs_storage_* into group_vars for Controller / local playbook ado-install-nfs-csi-bootstrap.yml'
     ],
     commandExtras: [
       'env — group_vars environment directory',
@@ -448,7 +448,7 @@ function formatExplain({
       ? resolvedFiles.map(f => `- \`${f}\``)
       : ['- `(see playbook vars_files)`']),
     '',
-    '`--vault-password-file .vault_pass` decrypts `vault_*.yml` written during bootstrap.',
+    'The run\'s temporary Vault password file (`--vault-password-file`, outside the repository) decrypts `vault_*.yml` written during bootstrap.',
     '',
     '## Command-line extra vars',
     '',
@@ -459,7 +459,7 @@ function formatExplain({
     '1. Run Bootstrap already wrote group_vars from the form (source of truth for no-AAP runs).',
     ...(formSources.length
       ? formSources.map((f, i) => `${i + 2}. ${f}`)
-      : ['2. Matching Component Configuration / OpenShift fields']),
+      : ['2. The matching Step 4 component fields and the Step 3 OpenShift tab']),
     '',
     'Inventory is the generated repo inventory (localhost). Collections come from `/workspace/collections` installed at bootstrap.',
     '',

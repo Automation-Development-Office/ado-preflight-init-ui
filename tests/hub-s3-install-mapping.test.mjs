@@ -16,6 +16,7 @@ import {
 } from '../src/hubS3SecretDetect.mjs';
 import { exportPreflightPayload } from '../src/preflightSecrets.mjs';
 import { buildOperationRecap, operationReviewCanContinue } from '../src/quickOperationRecap.mjs';
+import { installReadyHelpers } from './helpers/installAapDiscovery.mjs';
 
 test('Operator contract documents CR vs Secret fields (no invented CR endpoint)', () => {
   assert.deepEqual(AAP_HUB_S3_OPERATOR_CONTRACT.crFields, [
@@ -125,7 +126,6 @@ test('compatible Secret without s3-endpoint is flagged for MinIO', () => {
 });
 
 test('Install AAP Review blocks incomplete Hub S3; ready when Secret plan complete', () => {
-  const helpers = { installAapTarget: () => 'openshift' };
   const base = {
     environment: 'dev',
     aap: { admin_password: 'a', vault_password: 'v', enabled: false },
@@ -136,6 +136,9 @@ test('Install AAP Review blocks incomplete Hub S3; ready when Secret plan comple
     component_config: {
       aap: {
         namespace: 'aap-chad',
+        // Install AAP gate satisfied (Discover inventory in helpers + a chosen mode), so the
+        // blocks asserted below come from Hub S3 and nothing else.
+        install_mode: 'fresh',
         install_controller: true,
         install_hub: true,
         hub_storage_type: 'S3',
@@ -146,7 +149,11 @@ test('Install AAP Review blocks incomplete Hub S3; ready when Secret plan comple
       }
     }
   };
+  const helpers = installReadyHelpers(base);
   assert.equal(operationReviewCanContinue('install-aap', base, helpers), false);
+  const blocked = buildOperationRecap('install-aap', base, helpers).missing.join('\n');
+  assert.match(blocked, /S3|bucket|endpoint|region/i, 'blocked because Hub S3 is incomplete');
+  assert.doesNotMatch(blocked, /Discover existing AAP resources|Select Install mode/);
 
   base.component_config.aap.hub_s3_bucket = 'dev-aap-hub';
   base.component_config.aap.hub_s3_region = 'us-east-1';

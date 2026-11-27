@@ -1,0 +1,65 @@
+---
+apiVersion: "v1"
+baseDomain: "example.test"
+metadata:
+  name: "fixture-cluster"
+compute:
+  - name: "worker"
+    replicas: 1
+    architecture: "amd64"
+    hyperthreading: "Enabled"
+    platform: {}
+controlPlane:
+  name: "master"
+  replicas: 3
+  architecture: "amd64"
+  hyperthreading: "Enabled"
+  platform: {}
+networking:
+  networkType: "OVNKubernetes"
+  clusterNetwork:
+    - cidr: "10.128.0.0/14"
+      hostPrefix: 23
+  machineNetwork:
+    - cidr: "192.0.2.0/24"
+  serviceNetwork:
+    - "172.30.0.0/16"
+platform:
+  baremetal:
+    apiVIPs:
+      - "192.0.2.5"
+    ingressVIPs:
+      - "192.0.2.6"
+publish: "External"
+pullSecret: "{\"auths\":{\"cloud.openshift.com\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\",\"email\":\"fixture@example.test\"},\"registry.redhat.io\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\",\"email\":\"fixture@example.test\"},\"mirror.example.test:8443\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\"}}}"
+sshKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFIXTUREKEYFAKEFIXTUREKEYFAKEFIXTUREKEY fixture@example.test"
+additionalTrustBundlePolicy: "Always"
+additionalTrustBundle: |
+  -----BEGIN CERTIFICATE-----
+  MIIDSTCCAjGgAwIBAgIUWovcizanr+3psaP2q6sqPCeYpmswDQYJKoZIhvcNAQEL
+  BQAwMzExMC8GA1UEAwwobWlycm9yLmV4YW1wbGUudGVzdCBzeW50aGV0aWMgZml4
+  dHVyZSBDQTAgFw0yMDAxMDEwMDAwMDBaGA8yMTI2MTEwMzEzMDk0NlowMzExMC8G
+  A1UEAwwobWlycm9yLmV4YW1wbGUudGVzdCBzeW50aGV0aWMgZml4dHVyZSBDQTCC
+  ASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAJ1ieUjetqlY++TN0Yq011rV
+  gwg408s3/aayiSBpLOuCYH8IIIAFu9tfbAAW300f4E8cSzRmx5XL1lFU8JZ6yh4q
+  KRF2Kp2jUMNmu6n8yCVaaMQeYUYjthLp9t9QLmto58nlYidEuo0ak2eCNCgpIyPY
+  R6ezlf47gkg0JF+qn6RwjclCmM0Suw+BYW5mjBsePeTYgBi4hQjfyYK/p82ECSun
+  jEEMtDSUWkzimlO+ytJeMgBSV9QoTIP16NvK9Yn7L2K9BcnsLdw9CMyKXRpDa3NE
+  SEZ7hMg8EgxrRks0dClXi5GQasvWOLBpJxe/mksSBCHW/eu+cwmJCH4ckb+bPM8C
+  AwEAAaNTMFEwHQYDVR0OBBYEFFmz2aA1jG86n+VEhEC0N4fqtE4/MB8GA1UdIwQY
+  MBaAFFmz2aA1jG86n+VEhEC0N4fqtE4/MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZI
+  hvcNAQELBQADggEBAEkU0Cd6tcJwAFofyhrXfNyql3HQGYoBH29pGnicMms71V4z
+  cVw0wHqpTto4IwyCFeTkdvBm4XuRPGrUQ1YeIdGcCgy3tgM1gyt65TdZFR7rXOfd
+  JTZeLMlpxk4b5oZv9cGkhIQ+J2q0ZmoadoGsjziTdJwoMO4zus9GqiXj+rl2zW7U
+  ibQX4iW49+oKJVdAY6WMsPsCvdb+L66KN8lnK79b2wDcLsr6tU313HVyZNhB6xN1
+  zhoFn7852AcLshoaMaNp6pCuhimUQ7/ihsDzzahmfT6K2CmAGR2VTzZkQMx7Npfw
+  legmY5a/HeLzfXNEThy8t5Ddw5TxPuCmpGkgh28=
+  -----END CERTIFICATE-----
+  
+imageContentSources:
+  - source: "quay.io/openshift-release-dev/ocp-release"
+    mirrors:
+      - "mirror.example.test:8443/ocp4/openshift4"
+  - source: "quay.io/openshift-release-dev/ocp-v4.0-art-dev"
+    mirrors:
+      - "mirror.example.test:8443/ocp4/openshift4"

@@ -883,6 +883,9 @@ form.ado-init-column-form.pf-v6-c-form {
 
 .ado-console-card.is-workspace .ado-console-body {
   min-height: 0;
+  /* Keep the console's own height so the Previous Run History card that follows it sits below the
+     logs instead of on top of them. The workspace card still scrolls. */
+  flex: 0 0 auto;
 }
 
 .ado-console-card.is-workspace .ado-console-output {
@@ -1042,39 +1045,6 @@ form.ado-init-column-form.pf-v6-c-form {
 }
 
 /* Step 6 inline playbook runner (replaces blocking modal) */
-.ado-phase-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px 14px;
-  margin: 4px 0 10px;
-  font-size: 12px;
-  color: #6a6e73;
-}
-
-.ado-init-app.is-dark .ado-phase-chips {
-  color: #b8bbbe;
-}
-
-.ado-phase-chip {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-}
-
-.ado-phase-chip-label {
-  font-weight: 600;
-  letter-spacing: 0.01em;
-}
-
-.ado-phase-chip-value {
-  color: #151515;
-  font-weight: 600;
-}
-
-.ado-init-app.is-dark .ado-phase-chip-value {
-  color: #f0f0f0;
-}
-
 .ado-playbook-panel {
   margin: 8px 0 12px;
   border: 1px solid #d2d2d2;
@@ -1448,76 +1418,6 @@ form.ado-init-column-form.pf-v6-c-form {
   font-weight: 650;
 }
 
-.ado-planned-automation-status {
-  margin-left: auto;
-  border-radius: 999px;
-  padding: 2px 10px;
-  font-size: 12px;
-  font-weight: 700;
-  background: #f0f0f0;
-  color: #3c3f42;
-}
-
-.ado-planned-automation-status.is-not-started,
-.ado-planned-automation-status.is-pending {
-  background: #f0f0f0;
-  color: #3c3f42;
-}
-
-.ado-planned-automation-status.is-generating {
-  background: #e7f1fa;
-  color: #0066cc;
-}
-
-.ado-init-app.is-dark .ado-planned-automation-status {
-  background: #2b2f33;
-  color: #d2d2d2;
-}
-
-.ado-init-app.is-dark .ado-planned-automation-status.is-generating {
-  background: #1f3a5f;
-  color: #73bcf7;
-}
-
-.ado-planned-automation-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 10px;
-}
-
-.ado-planned-automation-chip {
-  display: inline-flex;
-  flex-direction: column;
-  gap: 1px;
-  padding: 4px 8px;
-  border-radius: 6px;
-  border: 1px solid #d2d2d2;
-  background: #ffffff;
-  min-width: 88px;
-}
-
-.ado-init-app.is-dark .ado-planned-automation-chip {
-  border-color: #3c3f42;
-  background: #212427;
-}
-
-.ado-planned-automation-chip-label {
-  font-size: 11px;
-  color: #6a6e73;
-  text-transform: uppercase;
-  letter-spacing: 0.02em;
-}
-
-.ado-init-app.is-dark .ado-planned-automation-chip-label {
-  color: #9c9c9c;
-}
-
-.ado-planned-automation-chip-value {
-  font-size: 13px;
-  font-weight: 600;
-}
-
 .ado-planned-automation-group {
   margin-top: 6px;
 }
@@ -1599,23 +1499,107 @@ form.ado-init-column-form.pf-v6-c-form {
   color: #9c9c9c;
 }
 
-.ado-planned-automation-footnote,
-.ado-planned-automation-target,
-.ado-planned-automation-hint {
-  margin: 8px 0 0;
+.ado-planned-automation-count {
+  margin-left: auto;
   font-size: 12px;
+  font-weight: 600;
   color: #6a6e73;
 }
 
-.ado-init-app.is-dark .ado-planned-automation-footnote,
-.ado-init-app.is-dark .ado-planned-automation-target,
-.ado-init-app.is-dark .ado-planned-automation-hint {
+.ado-init-app.is-dark .ado-planned-automation-count {
   color: #9c9c9c;
 }
 
-.ado-planned-automation-target code {
+/* Step 6 Execution Summary: one card above Workflow Progress. */
+.ado-exec-summary {
+  margin: 8px 0 12px;
+  padding: 10px 12px 12px;
+  border: 1px solid #d2d2d2;
+  border-radius: 10px;
+  background: #ffffff;
+}
+
+.ado-init-app.is-dark .ado-exec-summary {
+  border-color: #3c3f42;
+  background: #1b1e21;
+}
+
+.ado-exec-summary-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+
+.ado-exec-summary-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 650;
+}
+
+.ado-exec-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 8px 16px;
+  margin: 6px 0 0;
+}
+
+.ado-exec-summary-field {
+  min-width: 0;
+}
+
+.ado-exec-summary-field.is-wide {
+  grid-column: 1 / -1;
+}
+
+.ado-exec-summary-label {
+  margin: 0;
+  font-size: 11px;
+  font-weight: 600;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-exec-summary-label {
+  color: #9c9c9c;
+}
+
+.ado-exec-summary-value {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.ado-exec-summary-sub {
+  margin-top: 2px;
   font-size: 12px;
+  font-weight: 400;
+  opacity: 0.85;
+}
+
+.ado-exec-summary-break {
   word-break: break-all;
+}
+
+.ado-exec-summary-line {
+  margin-top: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 640px) {
+  .ado-exec-summary-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .ado-planned-automation-item {
+    flex-wrap: wrap;
+  }
+
+  .ado-planned-automation-item-actions {
+    margin-left: 24px;
+  }
 }
 
 .ado-workflow-panel {
@@ -1721,6 +1705,12 @@ form.ado-init-column-form.pf-v6-c-form {
   min-width: 0;
   padding: 2px 0;
   font-size: 13px;
+}
+
+/* Section label inside Workflow Progress (e.g. Bootstrap / AAP install). */
+.ado-workflow-list li.ado-workflow-group {
+  display: block;
+  grid-column: 1 / -1;
 }
 
 .ado-workflow-name {
@@ -3390,6 +3380,12 @@ input[aria-invalid='true'],
   background: #fff;
 }
 
+.ado-docs-step-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-wrap: break-word;
+}
+
 .ado-docs-list-steps li::before {
   content: counter(ado-docs-step);
   flex: 0 0 auto;
@@ -3825,4 +3821,18 @@ input[aria-invalid='true'],
 
 .ado-run-history [role='tablist'] .pf-v6-c-button {
   min-height: 2rem;
+}
+
+/* Section reached from a help link / Assistant citation. */
+.ado-docs-section.is-doc-target,
+.ado-docs-callout.is-doc-target {
+  outline: 2px solid #06c;
+  outline-offset: 6px;
+  border-radius: 6px;
+  transition: outline-color 0.4s ease;
+}
+
+.ado-init-app.is-dark .ado-docs-section.is-doc-target,
+.ado-init-app.is-dark .ado-docs-callout.is-doc-target {
+  outline-color: #2b9af3;
 }

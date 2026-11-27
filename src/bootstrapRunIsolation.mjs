@@ -80,3 +80,36 @@ export function shouldShowActiveFailureUi({
   }
   return bootstrapStatus === 'failed' || playbookExecutionStatus === 'failed';
 }
+
+/**
+ * Whether starting a new Bootstrap / Run AAP Install / playbook run must be blocked.
+ * Overlapping installs against the same target (e.g. aap-chad) are unsafe.
+ *
+ * Uses UI status and the submitted result so a wrongly demoted idle UI cannot
+ * re-enable Run while the prior execution is still running.
+ *
+ * @returns {{ blocked: boolean, reason: string }}
+ */
+export function bootstrapRunStartBlocked({
+  bootstrapStatus = 'idle',
+  deployStatus = 'idle',
+  playbookExecutionStatus = 'idle',
+  lastBootstrapResult = null,
+  agentInstallRunning = false
+} = {}) {
+  const submitted = String(lastBootstrapResult?.status || '').trim();
+  if (
+    bootstrapStatus === 'running'
+    || deployStatus === 'running'
+    || playbookExecutionStatus === 'running'
+    || submitted === 'running'
+    || agentInstallRunning === true
+  ) {
+    return {
+      blocked: true,
+      reason: 'An installation or Bootstrap run is already in progress. '
+        + 'Wait until it finishes or fails before starting another.'
+    };
+  }
+  return { blocked: false, reason: '' };
+}

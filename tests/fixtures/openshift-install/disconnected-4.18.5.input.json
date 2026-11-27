@@ -1,0 +1,55 @@
+{
+  "topology": "ha",
+  "cluster_name": "fixture-cluster",
+  "base_domain": "example.test",
+  "platform": "baremetal",
+  "publish": "External",
+  "network_type": "OVNKubernetes",
+  "machine_network_cidr": "192.0.2.0/24",
+  "cluster_network_cidr": "10.128.0.0/14",
+  "cluster_network_host_prefix": 23,
+  "service_network_cidr": "172.30.0.0/16",
+  "api_vip": "192.0.2.5",
+  "ingress_vip": "192.0.2.6",
+  "rendezvous_ip": "192.0.2.10",
+  "ssh_public_key": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFIXTUREKEYFAKEFIXTUREKEYFAKEFIXTUREKEY fixture@example.test",
+  "nodes": [
+    {
+      "hostname": "master-1",
+      "role": "master",
+      "macAddress": "52:54:00:00:00:01",
+      "interfaceName": "eno1",
+      "networkMode": "dhcp",
+      "diskDevice": "/dev/sda"
+    },
+    {
+      "hostname": "master-2",
+      "role": "master",
+      "macAddress": "52:54:00:00:00:02",
+      "interfaceName": "eno1",
+      "networkMode": "dhcp",
+      "diskDevice": "/dev/sda"
+    },
+    {
+      "hostname": "master-3",
+      "role": "master",
+      "macAddress": "52:54:00:00:00:03",
+      "interfaceName": "eno1",
+      "networkMode": "dhcp",
+      "diskDevice": "/dev/sda"
+    },
+    {
+      "hostname": "worker-4",
+      "role": "worker",
+      "macAddress": "52:54:00:00:00:04",
+      "interfaceName": "eno1",
+      "networkMode": "dhcp",
+      "diskDevice": "/dev/sda"
+    }
+  ],
+  "openshift_version": "4.18.5",
+  "pull_secret": "{\"auths\":{\"cloud.openshift.com\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\",\"email\":\"fixture@example.test\"},\"registry.redhat.io\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\",\"email\":\"fixture@example.test\"},\"mirror.example.test:8443\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\"}}}",
+  "additional_trust_bundle": "-----BEGIN CERTIFICATE-----\nMIIDSTCCAjGgAwIBAgIUWovcizanr+3psaP2q6sqPCeYpmswDQYJKoZIhvcNAQEL\nBQAwMzExMC8GA1UEAwwobWlycm9yLmV4YW1wbGUudGVzdCBzeW50aGV0aWMgZml4\ndHVyZSBDQTAgFw0yMDAxMDEwMDAwMDBaGA8yMTI2MTEwMzEzMDk0NlowMzExMC8G\nA1UEAwwobWlycm9yLmV4YW1wbGUudGVzdCBzeW50aGV0aWMgZml4dHVyZSBDQTCC\nASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAJ1ieUjetqlY++TN0Yq011rV\ngwg408s3/aayiSBpLOuCYH8IIIAFu9tfbAAW300f4E8cSzRmx5XL1lFU8JZ6yh4q\nKRF2Kp2jUMNmu6n8yCVaaMQeYUYjthLp9t9QLmto58nlYidEuo0ak2eCNCgpIyPY\nR6ezlf47gkg0JF+qn6RwjclCmM0Suw+BYW5mjBsePeTYgBi4hQjfyYK/p82ECSun\njEEMtDSUWkzimlO+ytJeMgBSV9QoTIP16NvK9Yn7L2K9BcnsLdw9CMyKXRpDa3NE\nSEZ7hMg8EgxrRks0dClXi5GQasvWOLBpJxe/mksSBCHW/eu+cwmJCH4ckb+bPM8C\nAwEAAaNTMFEwHQYDVR0OBBYEFFmz2aA1jG86n+VEhEC0N4fqtE4/MB8GA1UdIwQY\nMBaAFFmz2aA1jG86n+VEhEC0N4fqtE4/MA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZI\nhvcNAQELBQADggEBAEkU0Cd6tcJwAFofyhrXfNyql3HQGYoBH29pGnicMms71V4z\ncVw0wHqpTto4IwyCFeTkdvBm4XuRPGrUQ1YeIdGcCgy3tgM1gyt65TdZFR7rXOfd\nJTZeLMlpxk4b5oZv9cGkhIQ+J2q0ZmoadoGsjziTdJwoMO4zus9GqiXj+rl2zW7U\nibQX4iW49+oKJVdAY6WMsPsCvdb+L66KN8lnK79b2wDcLsr6tU313HVyZNhB6xN1\nzhoFn7852AcLshoaMaNp6pCuhimUQ7/ihsDzzahmfT6K2CmAGR2VTzZkQMx7Npfw\nlegmY5a/HeLzfXNEThy8t5Ddw5TxPuCmpGkgh28=\n-----END CERTIFICATE-----\n",
+  "disconnected_registry": "quay.io/openshift-release-dev/ocp-release: mirror.example.test:8443/ocp4/openshift4\nquay.io/openshift-release-dev/ocp-v4.0-art-dev: mirror.example.test:8443/ocp4/openshift4",
+  "disconnected": true
+}

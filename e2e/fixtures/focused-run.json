@@ -1,0 +1,44 @@
+{
+  "environment": "e2efocus",
+  "domain": "e2e.test",
+  "deployment_mode": "disconnected",
+  "components": [
+    "provision"
+  ],
+  "component_apps": {
+    "provision": [
+      "openshift_virt"
+    ]
+  },
+  "component_config": {
+    "openshift_virt": {
+      "vm_name": "web-01"
+    }
+  },
+  "aap": {
+    "enabled": true,
+    "hostname": "https://127.0.0.1:9",
+    "organization": "E2E",
+    "admin_password": "CANARY-e2e-admin-password",
+    "vault_password": "CANARY-e2e-vault-password",
+    "galaxy_setup_enabled": true,
+    "galaxy_hub_token": "CANARY-e2e-galaxy-token",
+    "galaxy_credentials": [
+      {
+        "id": "validated",
+        "name": "Validated",
+        "enabled": true,
+        "url": "https://hub.example.test/validated"
+      }
+    ]
+  },
+  "openshift": {
+    "api_host": "https://api.ocp.example.test:6443",
+    "token": "CANARY-e2e-ocp-token"
+  },
+  "git": {
+    "auto_push": false,
+    "vars_only": false,
+    "branch": "main"
+  }
+}

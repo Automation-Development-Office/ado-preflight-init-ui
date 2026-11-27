@@ -1,7 +1,7 @@
 /**
- * Compact Planned Automation block for Step 6 — shown before Bootstrap
- * produces runnable Generated Playbooks. Display-only generation intent;
- * Options / Preview / Explain reuse existing drawers and command preview.
+ * Compact Planned Automation list for Step 6: the operations and components in this run, grouped,
+ * with Options / Preview / Explain. Status, operation, environment and target live in the Execution
+ * Summary above Workflow Progress, not here. A focused run lists only what the server reviewed.
  */
 
 import React from 'react';
@@ -34,34 +34,11 @@ export default function PlannedAutomationPanel({
     >
       <div className="ado-planned-automation-header">
         <h3 className="ado-planned-automation-title">Planned Automation</h3>
-        <span
-          className={`ado-planned-automation-status is-${String(summary.statusLabel || 'pending')
-            .toLowerCase()
-            .replace(/\s+/g, '-')}`}
-        >
-          {summary.statusLabel || 'Not started'}
+        <span className="ado-planned-automation-count" data-testid="planned-automation-count">
+          {summary.items.length}
+          {' '}
+          {summary.items.length === 1 ? 'item' : 'items'}
         </span>
-      </div>
-
-      <div className="ado-planned-automation-meta" role="list">
-        <span className="ado-planned-automation-chip" role="listitem">
-          <span className="ado-planned-automation-chip-label">Operation</span>
-          <span className="ado-planned-automation-chip-value">{summary.operation?.label || '—'}</span>
-        </span>
-        <span className="ado-planned-automation-chip" role="listitem">
-          <span className="ado-planned-automation-chip-label">Environment</span>
-          <span className="ado-planned-automation-chip-value">{summary.environment}</span>
-        </span>
-        <span className="ado-planned-automation-chip" role="listitem">
-          <span className="ado-planned-automation-chip-label">Mode</span>
-          <span className="ado-planned-automation-chip-value">{summary.mode}</span>
-        </span>
-        {summary.platform && summary.platform !== '—' ? (
-          <span className="ado-planned-automation-chip" role="listitem">
-            <span className="ado-planned-automation-chip-label">Platform</span>
-            <span className="ado-planned-automation-chip-value">{summary.platform}</span>
-          </span>
-        ) : null}
       </div>
 
       {groups.map((group) => {
@@ -78,7 +55,7 @@ export default function PlannedAutomationPanel({
                       checked
                       disabled
                       readOnly
-                      aria-label={`${item.label} selected, pending generation`}
+                      aria-label={`${item.label} is part of this run`}
                     />
                     <span className="ado-planned-automation-item-body">
                       <span className="ado-planned-automation-item-label">{item.label}</span>
@@ -86,11 +63,13 @@ export default function PlannedAutomationPanel({
                         <span className="ado-planned-automation-item-detail">{item.detail}</span>
                       ) : null}
                       {item.runsDuringBootstrap ? (
-                        <span className="ado-planned-automation-item-warn" role="status">
-                          {item.executionBadge || 'Runs during Bootstrap — may modify the target cluster.'}
+                        <span
+                          className="ado-planned-automation-item-warn"
+                          role="status"
+                          title={item.executionBadge || 'Runs during Bootstrap and may modify the target cluster.'}
+                        >
+                          Changes the cluster
                         </span>
-                      ) : item.executionBadge ? (
-                        <span className="ado-planned-automation-item-detail">{item.executionBadge}</span>
                       ) : null}
                     </span>
                     <span className="ado-planned-automation-item-actions">
@@ -126,15 +105,6 @@ export default function PlannedAutomationPanel({
         );
       })}
 
-      <p className="ado-planned-automation-footnote">{summary.footnote}</p>
-      {summary.target ? (
-        <p className="ado-planned-automation-target">
-          Target:
-          {' '}
-          <code>{summary.target}</code>
-        </p>
-      ) : null}
-      <p className="ado-planned-automation-hint">{summary.generationHint}</p>
     </section>
   );
 }

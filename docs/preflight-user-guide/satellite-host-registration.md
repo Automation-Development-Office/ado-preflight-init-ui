@@ -9,7 +9,7 @@ keywords: satellite register, rhel_sat_reg, register host, limit, rhel inventory
 
 ## What is it?
 
-Register (or deregister) a RHEL managed host to Satellite using `infra.ado.rhel_sat_reg` via Contoller JT **ADO | Register Host to Satellite**.
+Register (or deregister) a RHEL managed host to Satellite using `infra.ado.rhel_sat_reg` via Controller JT **ADO | Register Host to Satellite**.
 
 ## Existing automation
 
@@ -34,7 +34,7 @@ Register (or deregister) a RHEL managed host to Satellite using `infra.ado.rhel_
 playbooks/satellite/ado-register-to-satellite-bootstrap.yml
 ```
 
-Inventory: generated/static inventory containing only the client (or Contoller-exported inventory with Limit equivalent). Use vault/vars for Satellite URL and activation key from `group_vars/all/<env>/`.
+Inventory: generated/static inventory containing only the client (or Controller-exported inventory with Limit equivalent). Use vault/vars for Satellite URL and activation key from `group_vars/all/<env>/`.
 
 Do not run AAP and standalone register against the same host simultaneously.
 

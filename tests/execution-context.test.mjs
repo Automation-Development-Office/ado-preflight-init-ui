@@ -16,9 +16,25 @@ import {
   gitPersonalAccessTokenRequirement
 } from '../src/preflightSecrets.mjs';
 import { operationReviewCanContinue } from '../src/quickOperationRecap.mjs';
+import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mjs';
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const emptyDiscovery = buildAapInstallDiscoveryInventory({
+  apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+  namespace: 'aap-chad',
+  platformList: { items: [] },
+  pvcList: { items: [] },
+  secretList: { items: [] },
+  podList: { items: [] },
+  errors: []
+});
+
+const installHelpers = {
+  installAapTarget: () => 'openshift',
+  aapInstallDiscoveryInventory: emptyDiscovery
+};
 
 function installAapData(overrides = {}) {
   return {
@@ -39,6 +55,7 @@ function installAapData(overrides = {}) {
     component_config: {
       aap: {
         namespace: 'aap-chad',
+        install_mode: 'fresh',
         storage: 'nfs-csi',
         install_controller: true,
         install_hub: true,
@@ -117,7 +134,7 @@ test('Step 6 primary stays executable when activeQuickOperation was cleared but 
 test('Review and execution readiness agree for Install AAP + auto_push off', () => {
   const data = installAapData();
   const preferred = resolvePreferredOperation({ data });
-  const helpers = { installAapTarget: () => 'openshift' };
+  const helpers = installHelpers;
   assert.equal(operationReviewCanContinue(preferred, data, helpers), true);
   assert.deepEqual(listRequiredSecretGaps(data, { preferredOperation: preferred }), []);
   assert.equal(gitPersonalAccessTokenRequirement(data, preferred).required, false);
@@ -126,7 +143,7 @@ test('Review and execution readiness agree for Install AAP + auto_push off', () 
 test('auto_push on + empty PAT blocks Review and Bootstrap the same way', () => {
   const data = installAapData({ git: { token: '', auto_push: true } });
   const preferred = 'install-aap';
-  const helpers = { installAapTarget: () => 'openshift' };
+  const helpers = installHelpers;
   assert.equal(operationReviewCanContinue(preferred, data, helpers), false);
   assert.ok(
     listRequiredSecretGaps(data, { preferredOperation: preferred })
@@ -156,11 +173,11 @@ test('App wires resolvePreferredOperation and console summary', () => {
   assert.match(app, /resolvePreferredOperation/);
   assert.match(app, /buildBootstrapConsoleSummary/);
   assert.match(app, /browserDraftSecretReentryNotice/);
-  assert.match(app, /hideComponentCount/);
-  const bar = readFileSync(join(root, 'src/BootstrapWorkflowBar.jsx'), 'utf8');
-  assert.match(bar, /Wizard environment/);
+  assert.match(app, /buildExecutionSummary/);
+  const bar = readFileSync(join(root, 'src/ExecutionSummary.jsx'), 'utf8')
+    + readFileSync(join(root, 'src/executionSummary.mjs'), 'utf8');
+  assert.match(bar, /Environment/);
   assert.match(bar, /Target OpenShift API/);
-  assert.match(bar, /hideComponentCount/);
   const draft = readFileSync(join(root, 'src/wizardDraftStore.mjs'), 'utf8');
   assert.match(draft, /activeQuickOperation/);
 });

@@ -7,10 +7,15 @@
     "start": "node server.js",
     "test": "npm run test:unit && npm run test:e2e",
     "test:unit": "node --test tests/*.test.mjs",
+    "docs:sync": "bash scripts/docs-sync.sh",
+    "docs:check": "node scripts/check-docs-fresh.mjs",
     "test:e2e": "npm run build && playwright test",
     "test:e2e:ui": "playwright test --ui",
+    "test:e2e:focused": "npm run build && playwright test -c playwright.focused.config.mjs",
     "changeset": "changeset",
-    "version-packages": "changeset version"
+    "version-packages": "changeset version",
+    "test:baseline": "node scripts/compare-test-baseline.mjs",
+    "check:autoshift-render": "node scripts/validate-autoshift-render.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "latest",

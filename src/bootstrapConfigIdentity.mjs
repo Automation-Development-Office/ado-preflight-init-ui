@@ -10,6 +10,7 @@ import {
   configurationFingerprint,
   fingerprintComponentOptions
 } from './wizardArchitecture.mjs';
+import { isStandaloneRun } from './standaloneRun.mjs';
 
 function list(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -39,7 +40,7 @@ export function bootstrapExecutionFingerprint(data = {}) {
     aap_enabled: aap.enabled !== false,
     aap_organization: String(aap.organization || '').trim(),
     aap_project: String(aap.project || '').trim(),
-    standalone_run: bool(aap.standalone_run) || bool(aap.hub_update_collection_only) || bool(data?.hub?.update_only),
+    standalone_run: isStandaloneRun(data),
     git_branch: String(aap.git_branch || git.branch || 'main').trim() || 'main',
     git_auto_push: bool(git.auto_push),
     git_vars_only: bool(git.vars_only),
@@ -76,6 +77,74 @@ export function bootstrapExecutionFingerprintDigest(data = {}) {
   return correlationDigest(JSON.stringify(bootstrapExecutionFingerprint(data)));
 }
 
+const FINGERPRINT_LABELS = Object.freeze({
+  environment: 'Environment',
+  domain: 'Domain',
+  deployment_mode: 'Deployment mode',
+  components: 'Components',
+  component_apps: 'Selected apps',
+  component_options: 'Component options',
+  git_url: 'Git URL',
+  git_branch: 'Git branch',
+  git_token_set: 'Git token',
+  vault_set: 'Vault password',
+  oauth_set: 'AAP OAuth token',
+  ocp_token_set: 'OpenShift token',
+  aap_hostname: 'AAP hostname',
+  aap_enabled: 'Use AAP',
+  aap_organization: 'AAP organization',
+  aap_project: 'AAP project',
+  standalone_run: 'AAP standalone run',
+  git_auto_push: 'Git auto-push',
+  git_vars_only: 'Git vars only',
+  ocp_api_host: 'OpenShift API host',
+  ocp_apps_domain: 'OpenShift apps domain',
+  storage_class_nfs: 'NFS storage class',
+  storage_class_iscsi: 'iSCSI storage class',
+  nfs_include_in_workflow: 'NFS in workflow',
+  iscsi_include_in_workflow: 'iSCSI in workflow',
+  install_nfs_during_bootstrap: 'Install NFS',
+  install_iscsi_during_bootstrap: 'Install iSCSI',
+  install_htpasswd_during_bootstrap: 'Install HTPasswd',
+  nfs_server: 'NFS server',
+  nfs_share: 'NFS share',
+  nfs_storage_class: 'NFS storage class name',
+  ansible_state: 'Ansible state'
+});
+
+function describeFingerprintValue(key, value) {
+  if (key.endsWith('_set')) return value ? 'set' : 'not set';
+  if (typeof value === 'boolean') return value ? 'on' : 'off';
+  if (value === '' || value === null || value === undefined) return '(empty)';
+  if (typeof value === 'object') return JSON.stringify(value);
+  return String(value);
+}
+
+/**
+ * Which fingerprint fields differ between a run and the current form.
+ * Non-secret values only (the fingerprint holds presence flags for secrets).
+ *
+ * @returns {Array<{ key: string, label: string, was: string, now: string }>}
+ */
+export function describeFingerprintChanges({ runFingerprint, formData } = {}) {
+  if (!runFingerprint || typeof runFingerprint !== 'object') return [];
+  const current = bootstrapExecutionFingerprint(formData || {});
+  const keys = new Set([...Object.keys(runFingerprint), ...Object.keys(current)]);
+  const changes = [];
+  keys.forEach((key) => {
+    const was = runFingerprint[key];
+    const now = current[key];
+    if (JSON.stringify(was) === JSON.stringify(now)) return;
+    changes.push({
+      key,
+      label: FINGERPRINT_LABELS[key] || key,
+      was: describeFingerprintValue(key, was),
+      now: describeFingerprintValue(key, now)
+    });
+  });
+  return changes;
+}
+
 /**
  * True when a prior Bootstrap run's fingerprint does not match the current form.
  * Missing run fingerprint ⇒ not "stale results" (nothing to isolate); treat as no current run.
@@ -87,11 +156,63 @@ export function isBootstrapRunStaleForForm({ formData, runFingerprintDigest } = 
   return formDigest !== runDigest;
 }
 
-export const BOOTSTRAP_CONFIG_CHANGED_TITLE = 'Bootstrap not started for current configuration';
+export const BOOTSTRAP_CONFIG_CHANGED_TITLE = 'Configuration changed since this run started';
 
-export const BOOTSTRAP_CONFIG_CHANGED_BODY = 'Your configuration has changed since the last Bootstrap. '
-  + 'Run Bootstrap to generate playbooks for the current selection.';
+export const BOOTSTRAP_CONFIG_CHANGED_BODY = 'Viewing execution for the previously submitted configuration. '
+  + 'Draft edits do not erase that run. Review the new draft separately when you are ready to start a new Bootstrap.';
 
+/**
+ * Console view for a submitted Bootstrap/Install run.
+ * Draft fingerprint mismatch must never invent "Not started" over a real run.
+ *
+ * @returns {{
+ *   draftDiverged: boolean,
+ *   consoleBootstrapStatus: string,
+ *   consoleComponentPlan: object|null,
+ *   consoleWorkflowLog: string,
+ *   consolePlaybookExecutionStatus: string,
+ *   consolePlaybooksExecutedOnce: boolean,
+ *   consoleWorkflowSnapshot: object|null,
+ *   viewingSubmittedRun: boolean
+ * }}
+ */
+export function resolveSubmittedExecutionConsoleView({
+  bootstrapConfigStale = false,
+  bootstrapStatus = 'idle',
+  lastBootstrapResult = null,
+  componentPlan = null,
+  events = '',
+  preview = '',
+  playbookExecutionStatus = 'idle',
+  playbooksExecutedOnce = false,
+  workflowProgressSnapshot = null
+} = {}) {
+  const submittedStatus = String(lastBootstrapResult?.status || '').trim();
+  const terminalOrActive = ['running', 'complete', 'failed', 'interrupted'].includes(submittedStatus);
+  let consoleBootstrapStatus = bootstrapStatus;
+  // Never hide an in-flight submitted run behind idle (button would re-enable).
+  if (bootstrapStatus === 'idle' && submittedStatus === 'running') {
+    consoleBootstrapStatus = 'running';
+  } else if (
+    // Draft divergence used to force idle — recover display from the submitted result.
+    bootstrapConfigStale
+    && bootstrapStatus === 'idle'
+    && terminalOrActive
+  ) {
+    consoleBootstrapStatus = submittedStatus;
+  }
+  return {
+    draftDiverged: bootstrapConfigStale === true,
+    consoleBootstrapStatus,
+    consoleComponentPlan: componentPlan,
+    consoleWorkflowLog: `${events || ''}\n${preview || ''}`,
+    consolePlaybookExecutionStatus: playbookExecutionStatus,
+    consolePlaybooksExecutedOnce: playbooksExecutedOnce === true,
+    consoleWorkflowSnapshot: workflowProgressSnapshot,
+    viewingSubmittedRun: (bootstrapConfigStale === true && terminalOrActive)
+      || (bootstrapStatus === 'idle' && submittedStatus === 'running')
+  };
+}
 /**
  * Authorize a generated-playbook preview/run against the last successful local Bootstrap.
  * Rejects stale plan IDs, fingerprint mismatches, and unknown playbook steps.

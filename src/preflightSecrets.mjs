@@ -3,6 +3,8 @@
  * Placeholder strings must never be treated as live credentials.
  */
 
+import { scrubAapInstallModeForExport } from './aapInstallDiscovery.mjs';
+
 export const SECRET_PLACEHOLDERS = new Set(['[redacted]', '***', '(set)']);
 
 /** Keys that look secret-ish but are names/flags/containers, not credential values. */
@@ -523,13 +525,22 @@ export function listConfiguredSecretPaths(payload) {
  * Callers must confirm before writing includeSecrets output to disk.
  */
 export function exportPreflightPayload(payload, { includeSecrets = false } = {}) {
+  const scrubInstallAuth = (obj) => {
+    // Clean Reinstall confirmation must never authorize deletion via JSON import.
+    if (obj?.component_config?.aap) {
+      obj.component_config.aap = scrubAapInstallModeForExport(obj.component_config.aap, {
+        includeSecrets: includeSecrets === true
+      });
+    }
+    return obj;
+  };
   if (includeSecrets) {
-    const out = JSON.parse(JSON.stringify(payload || {}));
+    const out = scrubInstallAuth(JSON.parse(JSON.stringify(payload || {})));
     delete out._scrubbed;
     delete out._scrubbed_note;
     return out;
   }
-  return scrubPreflightPayload(payload);
+  return scrubInstallAuth(scrubPreflightPayload(payload));
 }
 
 /**

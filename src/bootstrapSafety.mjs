@@ -9,6 +9,8 @@
  * apply and Git push off — producing publishable artifacts without external mutate.
  */
 
+import { isStandaloneRun } from './standaloneRun.mjs';
+
 const OPENSHIFT_INSTALL_DURING_BOOTSTRAP_OPTIONS = new Set([
   'admin_htpasswd',
   'integrated_image_registry',
@@ -31,9 +33,7 @@ export function installAapRequested(data) {
 }
 
 export function hubOnlyRequested(data) {
-  return truthy(data?.aap?.standalone_run)
-    || truthy(data?.aap?.hub_update_collection_only)
-    || truthy(data?.hub?.update_only);
+  return isStandaloneRun(data);
 }
 
 /** Explicit opt-in. Default / omitted is off (matches UI + normalizePreflightPayload). */

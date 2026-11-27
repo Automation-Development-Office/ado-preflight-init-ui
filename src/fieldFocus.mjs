@@ -199,6 +199,40 @@ export const COMPONENT_FIELD_META = {
       error: err('Root password')
     }
   },
+  stig: {
+    'STIG controls': {
+      key: 'stig.controls',
+      path: 'component_config.stig.controls',
+      focusId: 'component_config.stig.controls',
+      error: 'List the controls to remediate or verify, one per line.'
+    },
+    'Remediation approval': {
+      key: 'stig.remediation_approved',
+      path: 'component_config.stig.remediation_approved',
+      focusId: 'component_config.stig.remediation_approved',
+      error: 'Approve remediation to let this job change the hosts.'
+    },
+    'Recovery confirmation': {
+      key: 'stig.recovery_confirmed',
+      path: 'component_config.stig.recovery_confirmed',
+      focusId: 'component_config.stig.recovery_confirmed',
+      error: 'Confirm a recovery path (snapshot or backup) exists.'
+    }
+  },
+  openshift_virt: {
+    'SSH public key is a private key': {
+      key: 'openshift_virt.ssh_public_key',
+      path: 'component_config.openshift_virt.ssh_public_key',
+      focusId: 'component_config.openshift_virt.ssh_public_key',
+      error: 'This is a private key. Paste the public key instead (the one line from the .pub file). Treat this private key as exposed.'
+    },
+    'SSH public key is not a public key line': {
+      key: 'openshift_virt.ssh_public_key',
+      path: 'component_config.openshift_virt.ssh_public_key',
+      focusId: 'component_config.openshift_virt.ssh_public_key',
+      error: 'Must be a public key line such as ssh-ed25519 AAAA... or ssh-rsa AAAA... (the contents of a .pub file).'
+    }
+  },
   satellite: {
     'Admin password': {
       key: 'satellite.admin_password',

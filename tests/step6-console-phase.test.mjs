@@ -75,6 +75,18 @@ test('running disables primary as Running…', () => {
   assert.equal(a.disabled, true);
 });
 
+test('submitted running result disables primary even when UI status is idle', () => {
+  const a = resolveStep6PrimaryAction({
+    bootstrapStatus: 'idle',
+    lastBootstrapResult: { status: 'running' },
+    aapEnabled: false,
+    componentPlan: certPlan
+  });
+  assert.equal(a.phase, STEP6_PRIMARY.running);
+  assert.equal(a.disabled, true);
+  assert.match(a.title, /already in progress/i);
+});
+
 test('phase chips show generation vs execution for No AAP', () => {
   const chips = step6PhaseStatusChips({
     bootstrapStatus: 'complete',

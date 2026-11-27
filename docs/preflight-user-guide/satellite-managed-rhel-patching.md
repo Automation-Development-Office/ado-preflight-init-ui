@@ -9,7 +9,7 @@ keywords: rhel patching, satellite patch, rhel_patching, limit, patch host
 
 ## What is it?
 
-Apply package updates on a managed RHEL host through Satellite-backed repos using `infra.ado.rhel_patching` and Contoller JT **ADO | RHEL Patch Host**.
+Apply package updates on a managed RHEL host through Satellite-backed repos using `infra.ado.rhel_patching` and Controller JT **ADO | RHEL Patch Host**.
 
 ## Existing automation
 
@@ -19,7 +19,7 @@ Apply package updates on a managed RHEL host through Satellite-backed repos usin
 | JT | `ADO \| RHEL Patch Host` |
 | Workflow (optional) | `ado-patching-workflow-bootstrap.wf.yml` |
 | Playbook | `playbooks/rhel/ado-patch-host-bootstrap.yml` |
-| Inventory | `<org>-RHEL-Inventory` (`hosts: all` + Contoller Limit) |
+| Inventory | `<org>-RHEL-Inventory` (`hosts: all` + Controller Limit) |
 
 ## AAP path
 
@@ -33,7 +33,7 @@ Apply package updates on a managed RHEL host through Satellite-backed repos usin
 playbooks/rhel/ado-patch-host-bootstrap.yml
 ```
 
-Use a one-host inventory for the client. Prefer AAP path first for the shared Phase A guest; standalone execution only when not racing Contoller against the same mutable host.
+Use a one-host inventory for the client. Prefer AAP path first for the shared Phase A guest; standalone execution only when not racing Controller against the same mutable host.
 
 ## Test status
 

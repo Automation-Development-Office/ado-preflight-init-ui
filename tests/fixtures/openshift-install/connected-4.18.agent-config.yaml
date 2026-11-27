@@ -1,0 +1,35 @@
+---
+apiVersion: "v1alpha1"
+kind: "AgentConfig"
+metadata:
+  name: "fixture-cluster"
+rendezvousIP: "192.0.2.10"
+hosts:
+  - hostname: "master-1"
+    role: "master"
+    interfaces:
+      - name: "eno1"
+        macAddress: "52:54:00:00:00:01"
+    rootDeviceHints:
+      deviceName: "/dev/sda"
+  - hostname: "master-2"
+    role: "master"
+    interfaces:
+      - name: "eno1"
+        macAddress: "52:54:00:00:00:02"
+    rootDeviceHints:
+      deviceName: "/dev/sda"
+  - hostname: "master-3"
+    role: "master"
+    interfaces:
+      - name: "eno1"
+        macAddress: "52:54:00:00:00:03"
+    rootDeviceHints:
+      deviceName: "/dev/sda"
+  - hostname: "worker-4"
+    role: "worker"
+    interfaces:
+      - name: "eno1"
+        macAddress: "52:54:00:00:00:04"
+    rootDeviceHints:
+      deviceName: "/dev/sda"

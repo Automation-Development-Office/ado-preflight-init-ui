@@ -12,8 +12,24 @@ import {
 import { applyQuickDraft } from '../src/quickActionDraft.mjs';
 import { buildOperationRecap, applyQuickOperationIntent } from '../src/quickOperationRecap.mjs';
 import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets } from '../src/preflightExport.mjs';
+import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mjs';
 
 const installTarget = () => 'openshift';
+
+const emptyDiscovery = buildAapInstallDiscoveryInventory({
+  apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+  namespace: 'aap-chad',
+  platformList: { items: [] },
+  pvcList: { items: [] },
+  secretList: { items: [] },
+  podList: { items: [] },
+  errors: []
+});
+
+const recapHelpers = {
+  installAapTarget: installTarget,
+  aapInstallDiscoveryInventory: emptyDiscovery
+};
 
 function baseSource(aapCfg = {}) {
   return {
@@ -36,6 +52,7 @@ function baseSource(aapCfg = {}) {
       aap: {
         namespace: 'aap-chad',
         deployment_version: '2.7',
+        install_mode: 'fresh',
         storage: '',
         install_controller: true,
         install_hub: true,
@@ -67,7 +84,7 @@ test('Controller + Hub S3 does not require Default Storage Class; requires Hub S
   const missingSecret = aapInstallStorageMissing({ ...cfg, hub_s3_secret: '' });
   assert.deepEqual(missingSecret, ['Hub S3 secret name']);
 
-  const recap = buildOperationRecap('install-aap', baseSource(cfg), { installAapTarget: installTarget });
+  const recap = buildOperationRecap('install-aap', baseSource(cfg), recapHelpers);
   assert.equal(recap.missing.includes('AAP storage class'), false);
   assert.equal(recap.missing.includes('Hub S3 secret name'), false);
   assert.match(recap.lines.join('\n'), /Hub storage backend: S3/);
@@ -87,7 +104,7 @@ test('Controller only (Hub off) does not require Storage Class', () => {
   };
   assert.equal(aapInstallNeedsFileStorageClass(cfg), false);
   assert.deepEqual(aapInstallStorageMissing(cfg), []);
-  const recap = buildOperationRecap('install-aap', baseSource(cfg), { installAapTarget: installTarget });
+  const recap = buildOperationRecap('install-aap', baseSource(cfg), recapHelpers);
   assert.equal(recap.missing.includes('AAP storage class'), false);
   assert.match(recap.lines.join('\n'), /Hub=no/);
 });
@@ -115,7 +132,7 @@ test('Hub file PVC requires explicit Default Storage Class (or Hub override)', (
   const recap = buildOperationRecap(
     'install-aap',
     baseSource(withDefault),
-    { installAapTarget: installTarget }
+    recapHelpers
   );
   assert.equal(recap.missing.includes('AAP storage class'), false);
   assert.match(recap.lines.join('\n'), /Default Storage Class: nfs-csi/);
@@ -131,7 +148,7 @@ test('Hub S3 without global StorageClass is valid when secret is set', () => {
     hub_s3_region: 'us-east-1',
     hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
   });
-  const recap = buildOperationRecap('install-aap', source, { installAapTarget: installTarget });
+  const recap = buildOperationRecap('install-aap', source, recapHelpers);
   assert.equal(recap.missing.includes('AAP storage class'), false);
   assert.ok(recap.checks.filter(c => c.id !== 'git').every(c => c.ok));
   assert.match(recap.lines.join('\n'), /OpenShift API host:/);

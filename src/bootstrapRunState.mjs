@@ -10,6 +10,7 @@ import {
   bootstrapExecutionFingerprint,
   bootstrapExecutionFingerprintDigest
 } from './bootstrapConfigIdentity.mjs';
+import { isStandaloneRun } from './standaloneRun.mjs';
 
 export const BOOTSTRAP_STATUS = Object.freeze({
   idle: 'idle',
@@ -59,9 +60,7 @@ export function emptyBootstrapPayloadRejection(rawBody, normalized = null) {
     };
   }
 
-  const standalone = data?.aap?.standalone_run === true
-    || data?.aap?.hub_update_collection_only === true
-    || data?.hub?.update_only === true;
+  const standalone = isStandaloneRun(data);
   const components = Array.isArray(data.components) ? data.components.filter(Boolean) : [];
   const platforms = Array.isArray(data.platform) ? data.platform.filter(Boolean) : [];
   const apps = data.component_apps && typeof data.component_apps === 'object'
@@ -70,11 +69,16 @@ export function emptyBootstrapPayloadRejection(rawBody, normalized = null) {
   const hasComponentWork = components.length > 0 || platforms.length > 0 || apps.length > 0;
   const hasInstallAap = data?.pre_installs?.install_aap === true
     || data?.aap?.install_aap === true;
+  // Legacy: a payload that only carries the Install OpenShift flag is still accepted by the
+  // server. The UI no longer offers a Bootstrap run for it (Bootstrap does not install
+  // OpenShift; see bootstrapExecutionOwnership.mjs). This check is unchanged.
+  const hasInstallOpenShift = data?.pre_installs?.openshift_agent_enabled === true
+    || data?.pre_installs?.openshift_agent_flag === true;
 
-  if (!standalone && !hasComponentWork && !hasInstallAap) {
+  if (!standalone && !hasComponentWork && !hasInstallAap && !hasInstallOpenShift) {
     return {
       error:
-        'Bootstrap configuration is incomplete: no components, platforms, or Install AAP work selected. '
+        'Bootstrap configuration is incomplete: no components, platforms, Install AAP, or Install OpenShift work selected. '
         + 'Return to Steps 1–5 and select work before Run Bootstrap.'
     };
   }
@@ -87,16 +91,24 @@ export function emptyBootstrapPayloadRejection(rawBody, normalized = null) {
 export function buildAcceptedRunSnapshot({
   runId,
   data,
+  submittedData = null,
   mode = 'bootstrap',
   startedAt = Date.now()
 } = {}) {
-  const fingerprint = nonSecretConfigurationFingerprint(data);
+  // The browser fingerprints the form it submits. The server normalizes that
+  // body (defaults, pruning) before it gets here, so fingerprint the submitted
+  // body: the same input the browser used. Fingerprinting the normalized copy
+  // made the browser report "Configuration changed" with no edit.
+  const fingerprintSource = submittedData && typeof submittedData === 'object'
+    ? submittedData
+    : data;
+  const fingerprint = nonSecretConfigurationFingerprint(fingerprintSource);
   return {
     runId: runId || newBootstrapRunId(),
     status: BOOTSTRAP_STATUS.running,
     mode,
     startedAt,
-    fingerprintDigest: configurationFingerprintDigest(data),
+    fingerprintDigest: configurationFingerprintDigest(fingerprintSource),
     fingerprint,
     selectedComponents: Array.isArray(data?.components) ? [...data.components] : [],
     selectedComponentApps: Array.isArray(data?.selected_component_apps)

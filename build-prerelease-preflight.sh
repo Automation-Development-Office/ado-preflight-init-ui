@@ -1,6 +1,6 @@
 set -euo pipefail
 
-TAG=5.0.3-prerelease
+TAG=5.0.6-prerelease
 IMG=ghcr.io/automation-development-office/ado-preflight-ui
 SOURCE=localhost/ado-preflight-init:latest
 

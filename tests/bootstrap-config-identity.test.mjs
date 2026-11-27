@@ -4,7 +4,9 @@ import {
   bootstrapExecutionFingerprintDigest,
   isBootstrapRunStaleForForm,
   authorizeGeneratedPlaybookRequest,
-  BOOTSTRAP_CONFIG_CHANGED_BODY
+  BOOTSTRAP_CONFIG_CHANGED_BODY,
+  BOOTSTRAP_CONFIG_CHANGED_TITLE,
+  resolveSubmittedExecutionConsoleView
 } from '../src/bootstrapConfigIdentity.mjs';
 import { configurationFingerprintDigest } from '../src/bootstrapRunState.mjs';
 
@@ -158,7 +160,59 @@ test('authorize rejects fingerprint mismatch (stale HTPasswd under Storage Class
   assert.equal(auth.ok, false);
   assert.equal(auth.status, 409);
   assert.match(auth.error, /Configuration has changed/i);
-  assert.match(BOOTSTRAP_CONFIG_CHANGED_BODY, /Run Bootstrap/i);
+  assert.match(BOOTSTRAP_CONFIG_CHANGED_TITLE, /Configuration changed since this run started/i);
+  assert.match(BOOTSTRAP_CONFIG_CHANGED_BODY, /Viewing execution for the previously submitted/i);
+  assert.doesNotMatch(BOOTSTRAP_CONFIG_CHANGED_TITLE, /not started/i);
+});
+
+test('draft fingerprint mismatch does not invent Not started over a completed run', () => {
+  const view = resolveSubmittedExecutionConsoleView({
+    bootstrapConfigStale: true,
+    bootstrapStatus: 'idle',
+    lastBootstrapResult: {
+      status: 'complete',
+      runId: 'run-mwhwnyfz-1lx213gk',
+      fingerprintDigest: '3ce08e50d2403924'
+    },
+    events: 'PLAY RECAP',
+    preview: 'Bootstrap finished'
+  });
+  assert.equal(view.draftDiverged, true);
+  assert.equal(view.viewingSubmittedRun, true);
+  assert.equal(view.consoleBootstrapStatus, 'complete');
+  assert.match(view.consoleWorkflowLog, /PLAY RECAP|Bootstrap finished/);
+});
+
+test('draft fingerprint mismatch preserves running submitted status', () => {
+  const view = resolveSubmittedExecutionConsoleView({
+    bootstrapConfigStale: true,
+    bootstrapStatus: 'idle',
+    lastBootstrapResult: { status: 'running', runId: 'run-live' },
+    preview: 'TASK [install]'
+  });
+  assert.equal(view.consoleBootstrapStatus, 'running');
+  assert.equal(view.viewingSubmittedRun, true);
+});
+
+test('submitted running recovers console even when draft is not marked stale', () => {
+  const view = resolveSubmittedExecutionConsoleView({
+    bootstrapConfigStale: false,
+    bootstrapStatus: 'idle',
+    lastBootstrapResult: { status: 'running', runId: 'run-live' },
+    preview: 'TASK [install]'
+  });
+  assert.equal(view.consoleBootstrapStatus, 'running');
+  assert.equal(view.viewingSubmittedRun, true);
+});
+
+test('matching draft keeps live bootstrapStatus', () => {
+  const view = resolveSubmittedExecutionConsoleView({
+    bootstrapConfigStale: false,
+    bootstrapStatus: 'failed',
+    lastBootstrapResult: { status: 'complete' }
+  });
+  assert.equal(view.consoleBootstrapStatus, 'failed');
+  assert.equal(view.viewingSubmittedRun, false);
 });
 
 test('authorize rejects unknown playbook path for the run plan', () => {

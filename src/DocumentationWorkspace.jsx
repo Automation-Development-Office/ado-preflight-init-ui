@@ -5,6 +5,7 @@ import {
   DOC_COLLAPSIBLE_CATEGORIES,
   DOC_DEFAULT_EXPANDED,
   buildDocsToc,
+  describeBundledDocument,
   searchDocuments,
   groupSearchResults,
   relatedDocuments,
@@ -14,18 +15,44 @@ import {
   parseDocInlines,
   prepareArticleView,
   highlightMatches,
-  guideNavigationTarget
+  guideNavigationTarget,
+  resolveDocLink
 } from './docsCatalog.mjs';
+
+// Links inside a bundled document are resolved against that document's bundle path.
+// Relative `.md` links and `#section` links navigate inside the workspace (never a new tab);
+// only http(s) links leave the app.
+const DocLinkContext = React.createContext({ fromPath: '', navigate: null, known: null });
 
 // Presentational only. Renders the SAME bundle the ADO Assistant searches.
 // Markdown is turned into React text nodes; raw HTML is never injected.
 
 function Inlines({ text }) {
+  const { fromPath, navigate, known } = React.useContext(DocLinkContext);
   return parseDocInlines(text).map((t, i) => {
     if (t.type === 'code') return <code key={i} className="ado-docs-inline-code">{t.text}</code>;
     if (t.type === 'strong') return <strong key={i}>{t.text}</strong>;
     if (t.type === 'em') return <em key={i}>{t.text}</em>;
     if (t.type === 'link') {
+      const target = resolveDocLink(fromPath, t.href);
+      // A link to a document that is not in the bundle would do nothing when clicked: show the text only.
+      if (target?.kind === 'doc' && known && !known.has(target.path)) return <React.Fragment key={i}>{t.text}</React.Fragment>;
+      if (target && target.kind !== 'external' && typeof navigate === 'function') {
+        return (
+          <a
+            key={i}
+            href={`#${target.section || ''}`}
+            data-doc-link={target.kind === 'doc' ? target.path : ''}
+            data-doc-section={target.section || ''}
+            onClick={event => {
+              event.preventDefault();
+              navigate(target);
+            }}
+          >
+            {t.text}
+          </a>
+        );
+      }
       return <a key={i} href={t.href} target="_blank" rel="noopener noreferrer">{t.text}</a>;
     }
     return <React.Fragment key={i}>{t.text}</React.Fragment>;
@@ -74,7 +101,12 @@ function BlockView({ block }) {
     const List = block.ordered ? 'ol' : 'ul';
     return (
       <List className={`ado-docs-list${block.ordered ? ' ado-docs-list-steps' : ''}`}>
-        {block.items.map((it, j) => <li key={j}>{inl(it)}</li>)}
+        {/* Numbered steps are a flex row (counter badge + text). Without one wrapper, each
+            text run, <strong> and <code> in the item becomes its own flex column and the
+            sentence breaks apart ("Ch / oo / se ..."). Keep the item text in one element. */}
+        {block.items.map((it, j) => (
+          <li key={j}>{block.ordered ? <span className="ado-docs-step-text">{inl(it)}</span> : inl(it)}</li>
+        ))}
       </List>
     );
   }
@@ -104,7 +136,7 @@ function ArticleBody({ model }) {
       {model.blocks.map((b, i) => {
         if (b.type === 'section' || b.type === 'procedure') {
           return (
-            <section key={b.id || i} id={b.id} className={`ado-docs-section${b.quiet ? ' is-quiet' : ''}${b.type === 'procedure' ? ' is-procedure' : ''}`}>
+            <section key={i} id={b.id} className={`ado-docs-section${b.quiet ? ' is-quiet' : ''}${b.type === 'procedure' ? ' is-procedure' : ''}`}>
               <h2 className={`ado-docs-section-title${b.quiet ? ' is-quiet' : ''}`}>{b.title}</h2>
               <div className="ado-docs-section-body">
                 {b.blocks.map((child, j) => <BlockView key={j} block={child} />)}
@@ -114,7 +146,7 @@ function ArticleBody({ model }) {
         }
         if (b.type === 'callout') {
           return (
-            <aside key={b.id || i} id={b.id} className={`ado-docs-callout ado-docs-callout-${b.tone || 'note'}`}>
+            <aside key={i} id={b.id} className={`ado-docs-callout ado-docs-callout-${b.tone || 'note'}`}>
               <div className="ado-docs-callout-title">
                 <span className="ado-docs-callout-icon" aria-hidden="true">{b.tone === 'warning' ? '!' : 'i'}</span>
                 {b.title}
@@ -132,7 +164,7 @@ function ArticleBody({ model }) {
 }
 
 function categoryTitle(id) {
-  return (DOC_CATEGORIES.find(c => c.id === id) || {}).title || id;
+  return (DOC_CATEGORIES.find(c => c.id === id) || {}).title || (id === 'reference' ? 'Reference' : id);
 }
 
 function buildAskContext(selected, body, lede) {
@@ -159,16 +191,26 @@ export default function DocumentationWorkspace({
   initialCategory = '',
   initialComponentId = '',
   initialQuery = '',
-  focusKey = 0
+  initialSection = '',
+  focusKey = 0,
+  // Tests pass the bundle in so the workspace renders without fetch or effects.
+  initialDocuments = null
 }) {
-  const [state, setState] = useState({ status: 'loading', documents: [], error: '' });
+  const [state, setState] = useState(() => (
+    Array.isArray(initialDocuments)
+      ? { status: 'ready', documents: initialDocuments, error: '' }
+      : { status: 'loading', documents: [], error: '' }
+  ));
   const [query, setQuery] = useState(initialQuery || '');
   const [selectedPath, setSelectedPath] = useState(initialPath || '');
-  const [expandedCats, setExpandedCats] = useState(() => new Set(DOC_DEFAULT_EXPANDED));
+  const [expandedCats, setExpandedCats] = useState(() => new Set([...DOC_DEFAULT_EXPANDED, initialCategory].filter(Boolean)));
   const [componentFilter, setComponentFilter] = useState('');
   const [suggestOpen, setSuggestOpen] = useState(false);
   const searchRef = useRef(null);
   const articleRef = useRef(null);
+  const [pendingSection, setPendingSection] = useState(initialSection || '');
+  const pendingSectionRef = useRef(initialSection || '');
+  pendingSectionRef.current = pendingSection;
 
   useEffect(() => {
     let cancelled = false;
@@ -183,6 +225,10 @@ export default function DocumentationWorkspace({
   }, []);
 
   useEffect(() => {
+    setPendingSection(initialSection || '');
+  }, [focusKey, initialSection]);
+
+  useEffect(() => {
     if (initialPath) setSelectedPath(initialPath);
     if (initialQuery) {
       setQuery(initialQuery);
@@ -194,6 +240,7 @@ export default function DocumentationWorkspace({
   }, [focusKey, initialPath, initialCategory, initialQuery]);
 
   const toc = useMemo(() => buildDocsToc(state.documents), [state.documents]);
+  const knownPaths = useMemo(() => new Set(state.documents.map(d => d.path)), [state.documents]);
   const flat = useMemo(
     () => toc.flatMap(g => g.items.map(item => ({ ...item, categoryId: g.categoryId }))),
     [toc]
@@ -228,10 +275,13 @@ export default function DocumentationWorkspace({
   const selected = useMemo(() => {
     const byPath = flat.find(d => d.path === selectedPath);
     if (byPath) return byPath;
+    // A link can point at a bundled document Browse does not list. Open that document.
+    const unlisted = selectedPath ? describeBundledDocument(state.documents, selectedPath) : null;
+    if (unlisted) return unlisted;
     const gs = toc.find(g => g.categoryId === 'getting-started');
     if (gs?.items?.length) return { ...gs.items[0], categoryId: gs.categoryId };
     return flat[0] || null;
-  }, [flat, toc, selectedPath]);
+  }, [flat, toc, selectedPath, state.documents]);
 
   const selectedDoc = selected && state.documents.find(d => d.path === selected.path);
   const rawBody = selectedDoc ? parseFrontmatter(selectedDoc.text).body : '';
@@ -245,9 +295,38 @@ export default function DocumentationWorkspace({
   );
   const navTarget = selected ? guideNavigationTarget(selected.path) : null;
 
+  // Reset to the top when the article changes, unless a section deep link is pending.
   useEffect(() => {
-    if (articleRef.current) articleRef.current.scrollTop = 0;
+    if (articleRef.current && !pendingSectionRef.current) articleRef.current.scrollTop = 0;
   }, [selected?.path, searching]);
+
+  // Scroll to a deep-linked section once the article it lives in is rendered.
+  useEffect(() => {
+    if (!pendingSection || !articleRef.current) return;
+    const target = articleRef.current.querySelector(`[id="${String(pendingSection).replace(/"/g, '')}"]`);
+    if (!target) return;
+    target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    target.classList.add('is-doc-target');
+    window.setTimeout(() => target.classList.remove('is-doc-target'), 2400);
+    setPendingSection('');
+  }, [pendingSection, selected?.path, article]);
+
+  const navigateDocLink = target => {
+    if (!target) return;
+    if (target.kind === 'section') {
+      setPendingSection(target.section);
+      return;
+    }
+    if (target.kind === 'doc') {
+      const known = state.documents.some(d => d.path === target.path);
+      if (known) {
+        setPendingSection(target.section || '');
+        setSelectedPath(target.path);
+        setQuery('');
+        setSuggestOpen(false);
+      }
+    }
+  };
 
   const open = path => {
     setSelectedPath(path);
@@ -300,6 +379,10 @@ export default function DocumentationWorkspace({
       onOpenAction(navTarget);
       return;
     }
+    if (navTarget?.type === 'component' && typeof onShowInForm === 'function') {
+      onShowInForm({ componentId: navTarget.componentId, path: selected.path, title: selected.title });
+      return;
+    }
     if (navTarget?.type === 'wizard' && typeof onShowInForm === 'function') {
       onShowInForm({ wizardStep: navTarget.step, path: selected.path, title: selected.title });
       return;
@@ -320,6 +403,7 @@ export default function DocumentationWorkspace({
   const canShowInForm = Boolean(
     selected?.helpId
     || navTarget?.type === 'wizard'
+    || navTarget?.type === 'component'
     || navTarget?.type === 'help'
     || (selected?.roleName && typeof onShowInForm === 'function')
   );
@@ -524,7 +608,9 @@ export default function DocumentationWorkspace({
 
                   <div className="ado-docs-divider" />
 
-                  <ArticleBody model={article} />
+                  <DocLinkContext.Provider value={{ fromPath: selected?.path || '', navigate: navigateDocLink, known: knownPaths }}>
+                    <ArticleBody key={selected.path} model={article} />
+                  </DocLinkContext.Provider>
 
                   {related.length > 0 && (
                     <footer className="ado-docs-related">

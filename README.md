@@ -1,1261 +1,332 @@
-# ADO Pre-Flight UI
+# ADO Preflight Init
 
-🧭 **A guided web UI for generating ADO bootstrap automation for Ansible Automation Platform, RHEL, Satellite, OpenShift, and related platform components.**
+**A guided web UI that turns a set of environment answers into a working ADO bootstrap repository for Ansible Automation Platform (AAP), OpenShift, RHEL, Satellite, and related components.**
 
-The ADO Pre-Flight UI is a containerized questionnaire that turns a set of environment answers into a working bootstrap repository. It can generate environment variable files, vault files, playbooks, controller configuration, AAP credentials, inventories, projects, job templates, workflow templates, and optional Git commits.
+Preflight Init collects the same information you would otherwise gather by hand, writes one **preflight JSON** file, and runs the ADO bootstrap playbooks inside the container. The playbooks generate the environment variables, vault files, playbooks, Controller configuration, and (optionally) a Git commit. This README assumes you have never used ADO or this UI before.
 
-This README assumes you have never used ADO or this UI before.
+This file is the front door. The detailed pages it links to are the same files the in-app **Documentation** workspace and the **ADO Assistant** read, so the three always agree. See [How this documentation is maintained](#how-this-documentation-is-maintained).
 
-For maintainers: see [docs/RELEASING.md](docs/RELEASING.md) for creating GitHub Releases, GHCR image tags, and Changesets. See [docs/ADO_DEVELOPMENT_MODEL.md](docs/ADO_DEVELOPMENT_MODEL.md) for the development workflow (boundaries, changelogs, lint, tests).
-
----
-
-## 🧩 What This UI Does
-
-The UI asks for the same information you would normally collect before building an ADO automation repository by hand:
-
-- Environment name, such as `dev`, `test`, `preprod`, or `prod`
-- Base domain, such as `prod.rhlab`
-- Bootstrap components, such as RHEL, Satellite, RHBK, Grafana, Kafka, GitLab, IDM, or OpenShift
-- Component-specific settings, such as hostnames, storage classes, service accounts, profile selections, and tokens
-- Git repository settings for the generated bootstrap repo
-- AAP connection details and AAP object names
-- Credential information that should be created in AAP
-- Whether to push generated content to Git
-
-When you run bootstrap, the container writes a preflight JSON file and runs Ansible inside the container. The Ansible roles use that JSON to generate the repository content and optionally apply AAP configuration.
+For maintainers: [docs/RELEASING.md](docs/RELEASING.md) covers releases and image tags, and [docs/ADO_DEVELOPMENT_MODEL.md](docs/ADO_DEVELOPMENT_MODEL.md) covers the development workflow.
 
 ---
 
-## 🏗️ What ADO Means Here
+## What this UI does
 
-ADO stands for **Automation Development Office**. In this repository, ADO is a structured automation framework that keeps generated automation predictable:
+- Asks for the environment name, base domain, target platforms, Git repository, platform connections, and the components you want to automate.
+- Writes the answers to a preflight JSON file. The UI and the command line use the same JSON, so a run started in the UI can be repeated from a shell. See [CLI and UI parity](#cli-and-ui-parity).
+- Runs `run-ado-scaffolding.yml` from the ADO collection on the pod to generate the bootstrap repository: `group_vars`, vault files, playbooks, and, when AAP is used, Controller objects (organization, inventory, project, job templates, workflows).
+- Optionally pushes the generated repository to Git.
 
-- `group_vars/all/<env>/` stores environment variables and vault files.
-- `playbooks/<component>/` stores generated playbooks for selected components.
-- `configs/controller/` stores AAP controller objects such as organizations, credentials, inventories, projects, and execution environments.
-- `configs/job_templates/` stores AAP job template definitions.
-- `configs/workflows/` stores AAP workflow template definitions.
+It does not replace the ADO roles. The UI is the form and the runner; the automation lives in the ADO collection (`infra.automation_development_office`, bundled with the container).
 
-The UI does not replace the ADO roles. It collects answers and runs the ADO bootstrap roles for you.
+### What ADO means here
 
----
+ADO stands for **Automation Development Office**. A generated bootstrap repository is laid out predictably:
 
-## 🚦 Normal Workflow
-
-1. Start the ADO Pre-Flight UI container.
-2. Open the UI in a browser.
-3. Fill in the environment and component selections.
-4. Configure Git.
-5. Configure AAP.
-6. Add any required credentials.
-7. Preview or download the JSON if desired.
-8. Run bootstrap.
-9. Review logs and events.
-10. Validate generated files, Git, and AAP objects.
+- `group_vars/all/<env>/` holds environment variables and vault files.
+- `playbooks/<component>/` holds the generated playbooks for the components you selected.
+- `configs/controller/`, `configs/job_templates/`, and `configs/workflows/` hold the AAP Controller objects.
 
 ---
 
-## 🧰 Requirements
+## Prerequisites
 
 You need:
 
-- Podman on your workstation or jump host
-- Network access to your Git repository if Git push is enabled
-- Network access to AAP if AAP configuration is enabled
-- AAP admin username/password or OAuth token
-- A vault password for generated vault files
-- Optional Git token if the UI should push generated content
+- Podman on the workstation or jump host that runs the UI.
+- A vault password. Bootstrap requires one on every run; there is no default.
+- A Git repository for the generated bootstrap content, if you want Controller to sync it or the UI to push to it, plus a token with push rights when auto-push is on.
+- Network access from the pod to AAP (when you use AAP), to your Git server, and to any cluster or host you will target.
+- For AAP: the AAP hostname and either an OAuth token or admin credentials.
+- For OpenShift: the API URL and an API token. The role documentation expects cluster-admin level access. See [OpenShift automation service account token](#openshift-automation-service-account-token).
 
-Recommended:
-
-- A clean Git repository for generated bootstrap content
-- A known target branch, such as `main` or `production`
-- A service account for Satellite if Satellite dynamic inventory is used
-- SSH private key material if RHEL, Satellite, or patching jobs need a machine credential
+Disconnected use: choose **Disconnected / Air-gapped** in Step 1. ADO does not mirror content for you. Operator catalogs, images, collections, and execution environments must already be available inside your environment.
 
 ---
 
-## 🚀 Start The UI
+## Install and start
 
-Pull or build the UI image, then run it with Podman.
+From a checkout of this repository, with Podman installed:
 
 ```bash
-podman run --rm -d \
-  --name ado-preflight-ui \
-  -p 8080:8080 \
-  ghcr.io/automation-development-office/ado-preflight-ui:latest
+./restart_pod.sh
 ```
 
-Open:
+The script builds the image `localhost/ado-preflight-init:latest`, replaces the `ado-preflight-init` container, and waits until the UI answers. It prints the URL. By default the UI is published on host port **8099**; the server listens on 8080 inside the container.
 
-```text
-http://127.0.0.1:8080
-```
+| Setting | Effect |
+|---|---|
+| `PORT=9000 ./restart_pod.sh` | Publish on a different host port. The script refuses to start if the port is in use. |
+| `BIND_ADDR=127.0.0.1 ./restart_pod.sh` | Publish on localhost only. The default publishes on every host interface. |
+| `ADO_PREFLIGHT_TERMINAL_ENABLED=false` | Server setting that disables the browser Pod Terminal tab (useful on shared deployments). |
 
-View container logs:
+Open `http://127.0.0.1:8099` (or the URL the script printed). To view logs: `podman logs -f ado-preflight-init`. To stop: `podman stop ado-preflight-init`.
+
+To run the server from source instead, build the front end and start Node (it listens on `PORT`, default 8080):
 
 ```bash
-podman logs -f ado-preflight-ui
+npm install
+npm run build
+npm start
 ```
 
-Stop the UI:
-
-```bash
-podman stop ado-preflight-ui
-```
+The container build also bakes the dependency collections from `collections/`. To check which UI image and collection set you are actually running, open the question-mark menu in the masthead and choose **Show Collections**.
 
 ---
 
-## 🖥️ Main Screen
+## The six steps
 
-The UI is a single-page form. The major areas are:
+The sidebar entry **GET STARTED → Build Your Automation** opens a six-step wizard. The step names below are the names shown in the UI. Your entries are kept when you move between steps, and opening Documentation or the Assistant never changes the form. Each step has **What does this do?**, **Configuration help**, or **Troubleshooting** links that open the matching documentation or ask the Assistant without losing what you typed.
 
-- **Core Environment Information**
-- **Bootstrap Components**
-- **Component Configuration**
-- **Git Configuration**
-- **Ansible Automation Platform Configuration**
-- **Actions / Run Output**
-- **Collections and Local Ansible Tools**
+| Step | Name in the UI | What you do |
+|---|---|---|
+| 1 | Environment & Platform Selection | Name the environment, choose connectivity, choose Using AAP or Not using AAP, tick target platforms, set the vault password |
+| 2 | Git configuration | Point bootstrap at the repository that holds the generated automation |
+| 3 | Platform Configuration | Fill in connection details for the platform tabs |
+| 4 | Components & Profiles | Pick a profile, then select and configure components |
+| 5 | Review & Validate | Check readiness and the execution plan |
+| 6 | Bootstrap Execution | Run Bootstrap, watch the console, read the result |
 
-You can use the UI from top to bottom. The selected components determine which component configuration tabs are shown.
+Full reference: [Wizard and navigation](docs/preflight-user-guide/wizard.md).
 
----
+### Step 1 — Environment & Platform Selection
 
-## 🌎 Core Environment Information
+Four sections: **Environment**, **Deployment Setup**, **Target Platforms**, and **Automation Security**.
 
-### Environment Type
+- **Environment name** is the primary environment. Generated files go under `group_vars/all/<name>`. **Domain** is the base domain used to derive hostnames. **Additional environments** (presets plus **Other**) become survey choices on the generated Controller job templates.
+- **Connectivity** is **Connected** or **Disconnected / Air-gapped**. Disconnected turns off the public Galaxy credential. It does not turn on Skip TLS.
+- **Using AAP** applies Controller objects during bootstrap and shows an **AAP** tab in Step 3. **Not using AAP** only generates the playbook repository; no Controller is contacted and the AAP tab is hidden.
+- **Target Platforms** are OpenShift, Standalone / RHEL, Satellite, Patching, AWS, and Provisioning. Each one you tick adds a Step 3 tab and unlocks its components in Step 4. Step 4 stays locked until at least one is ticked.
+- **Vault password** is required before Bootstrap. It encrypts the generated vault files. Show reveals it and it hides again after 30 seconds.
 
-This is the environment name used for generated files.
+### Step 2 — Git configuration
 
-Example:
+The card titled **Git Configuration**. Set the Git provider, repository URL, branch, token, and optional username. The Advanced options cover auto-push, vars-only bootstrap, existing-file handling, and Skip Git TLS certificate verification. Bootstrap clones this repository onto the pod, writes the generated automation into it, and Controller uses it as the project source.
 
-```text
-prod
-```
+Two defaults worth knowing: auto-push is **on**, and Skip Git TLS verification is **on** (a lab convenience for self-signed Git servers; turn it off for a trusted certificate). There is no Review & Publish panel in the UI. Details for every field are in [Git configuration](docs/preflight-user-guide/git-configuration.md) and [Git Integration](docs/preflight-user-guide/git-integration.md).
 
-Generated files will be placed under:
+### Step 3 — Platform Configuration
 
-```text
-group_vars/all/prod/
-```
+A tab bar built from your Step 1 choices: **AAP** (only with Using AAP), **OpenShift**, **RHEL**, **Satellite**, **AWS**, **Patching**, **Provisioning**. Only two tabs hold connection fields:
 
-Use a short value such as:
+- **AAP** — hostname, authentication, TLS, organization, inventory, project, and execution environment of an existing AAP.
+- **OpenShift** — API URL, token, apps domain, and TLS for the cluster. Every OpenShift component and playbook uses this connection.
 
-- `dev`
-- `test`
-- `preprod`
-- `prod`
+The other tabs show a note that those targets are configured through the component catalog in Step 4. When Install AAP is on, there are no tabs. Each tab shows **Ready**, **Attention Needed**, or **Not configured**. Field-by-field help: [Platform configuration](docs/preflight-user-guide/platforms.md).
 
-### Additional Environments
+### Step 4 — Components & Profiles
 
-Optional space- or comma-separated environment names that should also appear in
-generated AAP job/workflow survey choices. Leave blank or set to `none` when
-only the primary Environment Type should be offered.
+A profile selector for each target platform plus a searchable component catalog that opens on **Selected** and can switch to **All Components**. Applying a profile selects a curated set of components; you can still change the selection. Open a component to fill in its fields. Each row shows one status:
 
-Example:
+| Status | Meaning |
+|---|---|
+| Ready | The UI has a required-field check for this component and every required field is filled |
+| Attention Needed | The check found missing or invalid required fields. The row lists them |
+| Not validated | The UI has no required-field check for this component yet. It can still be selected and bootstrapped |
+| Under Construction | The automation behind it is not wired and its actions stay disabled (no component is in this state today) |
 
-```text
-dev test
-```
+Every component has a guide covering what it installs, prerequisites, required and optional fields with defaults, connected and disconnected requirements, what runs, how to verify, and common errors: see [Component guides](docs/components/README.md) and [Components and profiles](docs/preflight-user-guide/components.md).
 
-With Environment Type `prod`, surveys get choices for `prod`, `dev`, and
-`test` instead of a hardcoded environment list.
+### Step 5 — Review & Validate
 
-### Base Infrastructure Domain
+A review of the effective selection (apps and OpenShift options, not only platform names) and the Bootstrap execution plan. It shows prerequisites and readiness. With Not using AAP the plan shows **Local / No AAP** and hides Controller details. **Continue** opens Step 6 and does not start Bootstrap. Fix any Attention Needed items first.
 
-This is the base DNS domain for the environment.
+### Step 6 — Bootstrap Execution
 
-Example:
+The **ADO Bootstrap Console**. **Run Bootstrap** sends the form payload to the server, which writes the preflight JSON into the pod workspace and runs Ansible. Progress shows in the **Logs** tab and the **Events / Debug** tabs. Completed runs show the returned `RESULT` JSON first, followed by the human-readable ADO Bootstrap Recap.
 
-```text
-prod.rhlab
-```
+- **Simulation Mode** (off by default) runs real local scaffolding in a disposable workspace with no Controller apply, no Git push, and no cluster changes, and labels the result **Simulation — Local Generation Only**. A simulated success is not proof that a live run works.
+- **Not using AAP:** after Bootstrap succeeds, **Generated Playbooks** lists the playbooks bootstrap produced. Tick the ones to run, use **Options** and **Preview** on each row, then **Run Selected Playbooks**. **Common extra vars** sets `state=present|absent` for all of them, and **Additional ansible-playbook options** adds global flags. Execution stops at the first failed step. The plan exists only while the pod keeps its successful bootstrap context; regenerate after a pod restart.
+- **Flush pod workspace** clears the pod's bootstrap clone (form values stay). It does not touch your Git remote or Controller.
+- **Workflow preview** lists the Controller workflow steps expected from the current form flags without running anything.
+- A failed run shows a failure summary with **Copy failure summary**, **Ask Assistant**, **Troubleshooting**, and **Jump to log**.
 
-The UI and roles use this value to derive related hostnames and defaults.
-
----
-
-## 🧱 Bootstrap Components
-
-This section controls what gets generated.
-
-### Top-Level Components
-
-You can select groups such as:
-
-- `all`
-- `openshift`
-- `rhel`
-- `patching`
-- `provision`
-
-Selecting a top-level group opens component-specific choices.
-
-### Install vs configure (OpenShift / RHEL)
-
-Bootstrap generates install and/or configure playbooks (and AAP job templates)
-per component. ✅ = supported today. ❌ = not in the generated bootstrap path.
-
-**Install** (deploy / stand up the product):
-
-| Component | OpenShift | RHEL / Linux |
-|-----------|:---------:|:------------:|
-| AAP | ✅ | ❌ |
-| ACS (RHACS) | ✅ | ❌ |
-| ACM | ✅ | ❌ |
-| Cert Manager | ✅ | ❌ |
-| Dev Spaces | ✅ | ❌ |
-| Directory Server (389) | ✅ | ❌ |
-| ECK / Elastic | ✅ | ❌ |
-| GitOps | ✅ | ❌ |
-| GitLab | ✅ | ❌ |
-| Grafana | ✅ | ❌ |
-| Kafka | ✅ | ❌ |
-| OADP | ✅ | ❌ |
-| OpenShift (base cluster) | ❌¹ | ❌ |
-| PEGA | ✅ | ❌ |
-| Quay | ✅ | ❌ |
-| RHBK | ✅ | ❌ |
-| Satellite | ❌ | ✅ |
-| IdM | ❌ | ✅ |
-| RHEL / patching / compliance / STIG | ❌ | ❌² |
-| OpenShift Virtualization (VM) | ✅ | ❌ |
-
-**Configure** (day-0/day-2 after or instead of a full install):
-
-| Component | OpenShift | RHEL / Linux |
-|-----------|:---------:|:------------:|
-| AAP (Controller / gateway objects) | ✅³ | ✅ |
-| ACS (deploy+configure, reports, policies) | ✅ | ❌ |
-| ACM | ✅ | ❌ |
-| Cert Manager (issuers, AWS PCA) | ✅ | ❌ |
-| Console banner / LDAP / OAuth / routes / pull secret / CSI | ✅ | ❌ |
-| Dev Spaces | ✅ | ❌ |
-| Directory Server | ✅ | ✅ |
-| ECK / Elastic | ✅ | ✅ |
-| GitOps | ✅ | ❌ |
-| GitLab | ✅ | ✅ |
-| Grafana (OIDC, dashboards, folders) | ✅ | ✅ |
-| Kafka | ✅ | ✅ |
-| OADP | ✅ | ❌ |
-| Quay | ✅ | ❌ |
-| RHBK (realm, client, IdP, federation) | ✅ | ✅ |
-| Satellite (configure, content view, client reg) | ❌ | ✅ |
-| IdM (client, DNS, AD trust, settings, sudo) | ❌ | ✅ |
-| RHEL patch / compliance / STIG | ❌ | ✅ |
-
-¹ Cluster is assumed to exist; agent-based install-config is a separate Install / Run path, not a generated OpenShift “install cluster” JT.  
-² Patching/compliance/STIG harden existing hosts; they do not install RHEL.  
-³ AAP install is on OpenShift; “Using AAP” configures Controller objects against that AAP URL (not a RHEL host install).
-
-> Some apps (AAP, Grafana, RHBK, …) appear under the RHEL group in the UI for convenience, but their generated playbooks target **OpenShift** only.
-
-### RHEL Components
-
-RHEL includes components such as:
-
-- RHEL
-- Satellite
-- IDM
-- AAP
-- Directory Server
-- ECK
-- GitLab
-- Grafana
-- Kafka
-- RHBK
-- Compliance
-- STIG
-
-Only selected RHEL components should generate directories and config files.
-
-### OpenShift Components
-
-OpenShift includes platform and application components such as:
-
-- AAP
-- ACS
-- ACM
-- Cert Manager
-- Console
-- DevSpaces
-- Directory Server
-- ECK
-- GitOps
-- GitLab
-- Grafana
-- Kafka
-- OADP
-- OpenShift
-- PEGA
-- Quay
-- RHBK
-
-### Patching Components
-
-Patching currently works with:
-
-- RHEL patching
-- Satellite
-- IDM
-
-### Selected-Only Behavior
-
-The UI intentionally sends only selected components in the generated preflight JSON. If Grafana is not selected, Grafana config should not be included in the generated payload. If a stale generated directory exists from a previous run, the bootstrap roles remove stale generated component vars and vault files for unselected components.
+Bootstrap does not launch Controller job templates. After a successful live run, push (if auto-push was off), sync the Controller project, and launch the job templates yourself. See [Bootstrap execution and monitoring](docs/preflight-user-guide/bootstrap-execution.md).
 
 ---
 
-## 🧾 Component Configuration
+## Beyond the wizard
 
-After selecting components, use the **Component Configuration** tabs to fill in component-specific variables.
+### Quick Actions
 
-### RHEL
+The sidebar also has focused workspaces: **INSTALL** (Install OpenShift, Install AAP), **CONFIGURE & TOOLS** (Configure OpenShift, Configure AAP), and **ONBOARDING** (Onboard to AAP, Onboard to OpenShift, Onboard to Satellite). Use them for a single day-0 or day-2 job instead of the full wizard. Install AAP and Install OpenShift can skip Step 4. Guides: [Install AAP](docs/preflight-user-guide/install-aap.md), [Install OpenShift](docs/preflight-user-guide/install-openshift.md), [Configure AAP](docs/preflight-user-guide/configure-aap.md), [Configure OpenShift](docs/preflight-user-guide/configure-openshift.md), [Onboarding](docs/preflight-user-guide/onboarding.md).
 
-RHEL configuration includes:
+### Run History
 
-- RHEL component selection
-- Compliance profile
-- STIG profile
-- RHEL hostname
-- Additional RHEL hosts
-- Optional machine credential configuration
+**SUPPORT → Run History** is a sidebar workspace (not a seventh step). It lists retained Bootstrap and playbook runs with Details, Logs, Events, Configuration, Artifacts, and Playbook Executions. Secrets are redacted before they are stored. See [Bootstrap execution and monitoring](docs/preflight-user-guide/bootstrap-execution.md).
 
-The first RHEL hostname is written to `component_config.rhel.hostname`.
-Additional RHEL hosts are written to `component_config.rhel.hosts`, one host
-per line. The generated AAP config places those hosts in
-`<organization>-RHEL-Inventory`.
+### Import and download JSON
 
-RHEL no longer asks for storage. Storage is only relevant to OpenShift-style
-components.
+The masthead has an **Import JSON** menu and a **Download JSON** menu. Downloads come in three forms: **With Secrets** (a full backup, confirm before saving), **Without Secrets** (secrets replaced by `[redacted]`, safe to share), and **Encrypted** (ansible-vault ciphertext). Downloaded JSON can be reused from the command line. Only selected components are included. See [Toolbar and JSON](docs/preflight-user-guide/toolbar-and-json.md).
 
-### Satellite
+### ADO Assistant and Documentation
 
-Satellite configuration includes:
-
-- Satellite hostname or URL
-- Satellite organization
-- Activation key
-- Satellite deployment version, with `6.17`, `6.18`, and `6.19` options
-- Satellite install location, such as `AWS` or a datacenter name
-- RHN organization ID from Red Hat Hybrid Cloud Console
-- RHN activation key for registering the Satellite host
-- Satellite sizing profile, such as `default`, `medium`, `large`,
-  `extra-large`, or `extra-extra-large`
-- Satellite storage mount rows with `mount_point`, `lv_name`, and `lv_size`
-- Service account username
-- Service account password
-- Admin password
-- TLS validation choice
-- Dynamic inventory settings
-
-Satellite no longer asks for an OpenShift storage class. Satellite install
-storage uses LVM mount rows that map to `satellite_install_satellite_req_dirs`.
-
-If dynamic inventory is enabled, the generated AAP controller config includes a Satellite 6 inventory source.
-The Satellite server host is placed in
-`<organization>-Satellite-Server-Inventory`. The Satellite dynamic inventory
-source is attached to `<organization>-RHEL-Inventory` because the hosts returned
-by Satellite are managed RHEL targets.
-
-### RHBK
-
-RHBK configuration includes:
-
-- Hostname / URL
-- Storage class
-- Realm
-- Selected RHBK options
-
-When these options are selected, additional tabs appear under RHBK:
-
-- **Client**
-- **IDP**
-- **Group Mapper**
-- **Client Scopes**
-- **Federation**
-- **Client Mappers**
-
-Each tab exposes the values needed for that RHBK area, such as client IDs, redirect URIs, IDP aliases, discovery URLs, LDAP federation values, mapper names, and claim names.
-
-### OpenShift
-
-OpenShift configuration includes base connection settings:
-
-- OpenShift API host
-- OpenShift apps domain
-- OpenShift API token
-- Skip TLS certificate verification
-
-Optional OpenShift configuration is controlled from **OpenShift Options**. When
-`Admin HTPasswd` is checked, the UI shows an Admin HTPasswd tab for username,
-password, and role. When `Console Banner` is checked, the UI shows a Console
-Banner tab for text, location, background color, and text color. Unchecked
-options are omitted from the generated preflight payload so the CLI/bootstrap
-path does not create those settings by default.
-
-The OpenShift skip TLS option defaults to enabled for self-signed environments.
-Selecting the `cert_manager` OpenShift app shows a **Cert Manager** tab (IdM ACME,
-AWS PCA, or custom PEMs for per-app issuers). Checking **Default Ingress Cert**
-under OpenShift Options shows a tab for the router wildcard
-(`update_default_ingress`, PEMs, optional cluster-wide CA trust).
-
-#### Agent Installer Config
-
-When `Agent Installer Config` is checked under **OpenShift Options**, the UI
-shows an **Agent Installer** tab. This tab generates OpenShift agent-based
-installer files without requiring operators to hand-edit YAML.
-
-The tab collects:
-
-- A browser-local profile name for saving, loading, cloning, and editing
-  reusable cluster profiles
-- Cluster name, base domain, OpenShift version, topology, pull secret, and SSH
-  public key
-- Machine, cluster, and service network CIDRs
-- API VIP, ingress VIP, rendezvous IP, optional boot artifacts URL, and NTP
-  sources
-- Optional proxy, trust bundle, and disconnected registry image content source
-  settings
-- Any number of nodes with hostname, role, MAC address, interface, DHCP/static
-  network mode, static IP details, DNS servers, root disk hints, labels, and
-  taints
-- Optional per-node **Form** modal for filling the same fields in a vertical
-  layout when the wide table is awkward to type into
-
-Actions on the tab:
-
-- **Save Profile** stores the current Agent Installer form in browser local
-  storage.
-- **Clone Current Profile** copies the current profile so it can be edited
-  without overwriting the original.
-- **Validate Configuration** checks required fields, CIDRs, VIP placement,
-  pull-secret JSON, SSH key format, duplicate hostnames, duplicate MACs,
-  duplicate static IPs, and SNO/HA topology rules.
-- **Generate YAML Preview** renders `install-config.yaml` and
-  `agent-config.yaml` in the browser.
-- **Download ZIP** downloads both generated YAML files together.
-- **Map to Airgap Architect** / **Download Architect handoff JSON** call
-  `POST /api/airgap-architect/map`. This is a thin adapter (not an embedded
-  Architect UI): it maps the Agent Installer form to OpenShift Airgap Architect
-  Bare Metal Agent-Based wizard state, regenerates install/agent YAML via the
-  existing generator, and returns an oc-mirror ImageSetConfiguration stub
-  (platform baremetal/agent, empty operators, OCP version from the form).
-  When the server env `AIRGAP_ARCHITECT_URL` is set, the adapter also POSTs the
-  mapped state to `${AIRGAP_ARCHITECT_URL}/api/generate` and includes the remote
-  response / diff summary. When unset, mapping is local-only.
-
-This generator is intentionally separate from the normal bootstrap run. It is
-used to prepare OpenShift installer input files. Future work can add ISO
-generation, PXE export, hardware inventory import, and GitOps export.
-
-### Grafana
-
-Grafana configuration includes:
-
-- Hostname / URL (lab default `grafana-ado.server.lab`)
-- Storage class
-- Standalone RHEL option (inventory note `192.168.0.66`, admin password
-  `redhat123`, optional airgap RPM path/URL) — similar to RHBK standalone
-- Dashboard folders, email/SMTP, and OIDC
-
-### GitLab
-
-GitLab configuration includes:
-
-- Hostname / URL (lab default `gitlab-ado.server.lab`)
-- Storage class / replicas for OpenShift operator installs
-- Standalone RHEL Omnibus option (inventory note `192.168.0.65`, root password
-  `redhat123`, CE/EE edition, optional airgap RPM path/URL)
-
-### Hub EE image name
-
-Hub registry image name defaults to lowercase `ado-ee` (registry-safe). The UI
-label remains **ADO EE**. The Contoller execution environment object name can
-remain org-scoped (`ADO-ee` / `ORG-ee`) as a separate field.
-
-### Contoller collections without ADO EE
-
-When job templates use a stock EE (`ee-supported-rhel9`) instead of ADO EE,
-Contoller only installs `collections/requirements.yml` (including the local
-`type: dir` vendored `infra.automation_development_office`) if the **organization already has Galaxy
-credentials** attached in Contoller.
-
-Quick start: attach Galaxy credentials once (preflight Galaxy tab, or Contoller
-UI). You do **not** need to re-check the Galaxy tab on every bootstrap if they
-are already on the org. Push ADO EE is the other option when you want
-`infra.automation_development_office` baked into the EE.
-
-### IDM
-
-IDM configuration includes:
-
-- Hostname
-- Domain
-- Realm
-- Admin password
-- Directory Manager password
-- Optional AD Trust settings (forest/realm, AD admin password, one-way or
-  two-way trust, and AD group mapping for SSH/sudo)
-
-Selecting IdM AD Trust drives collection role `infra.automation_development_office.idm_ad_trust` and the
-`ADO | IdM Manage AD Trust` job template.
-
-### Compliance and STIG
-
-Compliance and STIG configuration includes profile selection only. These do not require storage.
+- **ADO Assistant** (masthead) is an offline search over the bundled documentation. It is not a language model and needs no internet. Answers cite their source, and clicking a source opens the matching section in **Documentation**. Ask it what a step, component, or field does, or start a walkthrough (**Install AAP on OpenShift**, **Not using AAP**). It does not invent settings or commands; when nothing matches it says so. See [Assistant](docs/preflight-user-guide/assistant.md).
+- **SUPPORT → Documentation** browses the same files. The masthead question-mark menu also opens **ADO Preflight UI Documentation**, **Show known bugs**, and **Show Collections**.
 
 ---
 
-## 🔐 Credentials
+## Interpreting results and troubleshooting
 
-### AAP Vault Credential
+After a successful run, check:
 
-The UI creates a vault credential in AAP. By default, object names are based on the AAP organization.
+- The status shows complete and the PLAY RECAP has no failures.
+- **Repo Tree** and **Generated Configs** (Events / Debug tabs) show the files for the components you selected, and unselected components did not generate directories.
+- The Git repository has the generated files on the right branch (when you pushed).
+- Vault files are encrypted when encryption is enabled.
+- With Using AAP, after a Controller project sync: the organization, inventories, project, credentials, job templates, and workflow templates exist.
 
-If organization is:
-
-```text
-ADO
-```
-
-Defaults become:
-
-```text
-ADO-inventory
-ADO-project
-ADO-vault
-ADO-machine
-```
-
-If organization is:
-
-```text
-MYORG
-```
-
-Defaults become:
-
-```text
-MYORG-inventory
-MYORG-project
-MYORG-vault
-MYORG-machine
-```
-
-### Machine Credential
-
-RHEL, Satellite, and patching workflows can use a machine credential for SSH. The UI can collect:
-
-- Credential name
-- SSH username
-- SSH private key
-- Private key passphrase
-- Become method
-- Become username
-
-Secret values are written through vault files.
-
-### Additional AAP Credentials
-
-The **Add Additional Credentials** panel lets you add extra credentials that should be created in AAP.
-
-Click **Add Credential** to create a new credential tab. Each credential appears in its own tab rather than stacking multiple cards on the screen.
-
-Supported fields include:
-
-- Credential name
-- Credential type
-- Host / URL
-- Username
-- Password
-- Token
-- Become method
-- Become username
-- SSH private key
-
-The `X` button in the credential tab removes that credential.
-
-### AAP Hub Validated Collection
-
-The UI includes one checkbox:
-
-```text
-Add infra.automation_development_office collection to validated content in AAP Hub
-```
-
-When enabled, generated vars target the ADO collection at validated content. The current UI writes the needed intent and generated variables. Actual hub publish/import behavior still depends on having the hub endpoint and credentials available to the automation.
+Common failures and what to check are in [Troubleshooting](docs/preflight-user-guide/troubleshooting.md) (UI problems) and [docs/troubleshooting](docs/troubleshooting/) (documented ADO issues with symptoms, cause, and fix). The Events / Debug tabs are read-only and redact token-, password-, vault-, and key-like values; **Pod Terminal** opens a shell in the container at `/workspace` unless it is disabled.
 
 ---
 
-## 🧠 AAP Configuration
+## Component reference
 
-The AAP section controls whether the bootstrap should create or update AAP objects.
-
-Choose **Using AAP** to configure controller/Hub settings and apply generated
-AAP objects during bootstrap.
-
-Choose **Not using AAP** when you only want local scaffolding. The UI shows the
-`ansible-playbook` command the pod will run (with AAP apply/config generation
-disabled) and an **Additional ansible-playbook options** box for optional flags
-such as `-e some_var=value` or `--tags bootstrap`. Those values are stored as
-`ansible.extra_args` and appended to the container bootstrap command.
-
-When Using AAP, fields include:
-
-- AAP hostname URL
-- AAP version
-- Organization name
-- Inventory name
-- Project name
-- Execution environment
-- Vault credential name
-- TLS certificate verification
-- OAuth token
-- Admin username
-- Admin password
-- Vault password
-
-### TLS Certificate Verification
-
-If your AAP uses a self-signed certificate, select:
-
-```text
-Skip TLS certificate verification for self-signed certificates
-```
-
-This maps to the same behavior as running with:
-
-```bash
--e ANSIBLE_TLS_VERIFY=false
-```
-
-### Organization-Based Names
-
-The organization name drives the default names for generated AAP objects. Job templates and workflow templates are also prefixed with the organization.
-Generated AAP labels also use the organization name, so an organization named
-`ADO` creates the `ADO` label along with component labels such as
-`ADO | rhel`, `ADO | satellite`, and `ADO | bootstrap`.
-
-Examples:
-
-```text
-ADO | RHEL Patch Host
-ADO | Patching Workflow
-```
-
-or:
-
-```text
-MYORG | RHEL Patch Host
-MYORG | Patching Workflow
-```
-
-### Generated Inventories
-
-The UI and CLI generate separate inventories so job templates target the right
-systems:
-
-- `<organization>-inventory` contains only `localhost`.
-- `<organization>-RHEL-Inventory` contains static RHEL hosts and the Satellite
-  dynamic inventory source when dynamic inventory is enabled.
-- `<organization>-IDM-Inventory` contains IDM server and replica hosts.
-- `<organization>-Satellite-Server-Inventory` contains the Satellite server
-  host.
-
-### Generated Workflows
-
-When RHEL, Satellite, and IDM are selected together, the UI generates the
-focused patching workflow:
-
-```text
-Register Host to Satellite
-RHEL Patch Host
-IdM Manage Client
-```
-
-When RHEL, Satellite, IDM, Compliance, and STIG are selected together, the UI
-generates the RHEL workflow:
-
-```text
-Register Host to Satellite
-RHEL Patch Host
-IdM Manage Client
-RHEL Compliance
-RHEL STIG Hardening
-```
-
-When Satellite is selected, the UI generates the Satellite server workflow:
-
-```text
-Satellite Server Install
-Satellite Server Configure
-```
-
-When OpenShift is selected, the UI generates an OpenShift workflow. It starts
-with admin HTPasswd and console/cert-manager preparation, then includes the
-selected OpenShift application job templates, such as RHBK, Grafana, GitLab,
-Pega, Kafka, AAP, ECK, GitOps, 389ds, OADP, Quay, ACS, and ACM. Workflow nodes
-for unselected apps are pruned before AAP apply, so partial OpenShift selections
-remain valid.
+One guide per catalog component, all in [docs/components](docs/components/README.md). Each page states the implementation status, required and optional fields (with defaults taken from the form), prerequisites, what runs, verification, and common errors. Pages are generated from the form source and the bundled collection, with hand-written prose kept between the generated blocks.
 
 ---
 
-## 🌿 Git Configuration
+## Reference
 
-The Git section tells the bootstrap where generated content should live.
+### CLI and UI parity
 
-Supported Git providers:
-
-- GitLab
-- Bitbucket
-- GitHub
-- Other
-
-Fields include:
-
-- Git repository URL
-- Git branch
-- Git token
-- Automatically commit and push generated content to Git
-- Overwrite all generated content (all environments)
-- Skip TLS/SSL verification for Git (self-signed certificates)
-
-Field help uses the same clickable `?` popovers as the rest of the form.
-
-### Git Branch
-
-Use the real branch name for your generated bootstrap repo.
-
-Examples:
-
-```text
-main
-production
-release/prod
-```
-
-The bootstrap uses this branch for project configuration and Git push behavior.
-
-### Auto Push
-
-If auto push is enabled, the bootstrap will:
-
-1. Sync with origin before pushing.
-2. Generate files.
-3. Commit changes.
-4. Push to the selected branch.
-
-If auto push is disabled, the repo is generated locally in the container workflow and you can push manually.
-
-### Overwrite generated content
-
-Off (default): only refresh `group_vars/all/<environment>` for the selected
-Environment Type. Sibling environments (for example `prod` when generating
-`dev`) are kept.
-
-On: delete all `group_vars`, `playbooks`, and `configs` before scaffolding.
-
-### Git TLS verification
-
-Skip TLS/SSL verification defaults to enabled for self-signed Git endpoints.
-When checked, local git uses `http.sslVerify=false`.
-
----
-
-## ▶️ Running Bootstrap
-
-Use **Run Bootstrap** (or the action menu) after the form is complete.
-
-The UI sends the selected-only preflight JSON to the backend. The backend writes that JSON into the container workspace and runs Ansible.
-
-During the run, the UI shows:
-
-- Ansible logs
-- Event stream
-- Exit status
-- Generated output messages
-
-If the run fails, check:
-
-- AAP URL and credentials (when Using AAP)
-- TLS verification setting
-- Git URL, branch, and token
-- Vault password
-- Selected component values
-- Network access from the container
-- Additional ansible-playbook options entered under Not using AAP
-
----
-
-## 📤 Downloading JSON
-
-The action menu can download the generated preflight JSON.
-
-This is useful for:
-
-- Re-running from the CLI
-- Reviewing exactly what the UI sent
-- Sharing configuration between operators
-- Debugging selected component behavior
-
-The downloaded JSON should only include selected component config.
-
----
-
-## 🧪 CLI and UI Compatibility
-
-The UI and CLI use the same preflight JSON model. Anything important in the UI should map to generated role variables so command-line runs can use the same behavior.
-
-Typical CLI-style flow:
+The UI and the command line use the same preflight JSON. A run from the generated bootstrap repository looks like:
 
 ```bash
 ansible-playbook -i localhost, -c local run-ado-scaffolding.yml \
   -e env=prod \
   -e preflight_json=/path/to/ado-preflight-prod.json \
-  --vault-password-file .vault_pass
+  --vault-password-file /path/outside/repo/vault-pass
 ```
 
-The same JSON can be generated by the UI or created manually.
+With **Not using AAP**, Step 6 shows the exact `ansible-playbook` command the pod will run (AAP apply and config generation disabled) and **Additional ansible-playbook options** (`ansible.extra_args`) appends optional flags such as `-e some_var=value` or `--tags bootstrap`.
 
-When **Not using AAP** is selected, the UI shows the exact `ansible-playbook`
-command the pod will run (AAP apply/config generation disabled) and lets you
-append optional flags via **Additional ansible-playbook options**
-(`ansible.extra_args`), for example `-e some_var=value` or `--tags bootstrap`.
+### Vault password handling
 
----
+The Vault password never goes into Git and is never kept after a run.
 
-## 📁 Generated Repository Layout
+- **Where it lives:** `/run/ado-vault/run-<random>/vault-pass`. `/run/ado-vault` is a memory-backed mount: `--tmpfs` in `restart_pod.sh` and an `emptyDir` with `medium: Memory` in `deploy/preflight.yaml`. If that mount is missing the server uses `/dev/shm/ado-vault-<uid>`, then a container-local temp directory. It never uses `/workspace` or any Git checkout, and refuses to start a run if the directory is inside one. Set `ADO_VAULT_RUNTIME_DIR` to choose another absolute path.
+- **Permissions:** the run directory is `0700` and the file is `0600`.
+- **How Ansible gets it:** by path only (`--vault-password-file` and `ANSIBLE_VAULT_PASSWORD_FILE`). The password is not in command arguments, logs, Run History, Assistant context or exports.
+- **Lifecycle:** Bootstrap creates the file from the form's Vault password and removes it when Bootstrap ends. Run Selected Playbooks is a separate action. The UI sends the password again with that request and the server makes a new file for that run only. Each file is removed on success, failure or cancel. The server also removes leftovers when it starts, and a pod replacement discards the memory volume.
+- **Credential gate:** `src/credentialGate.mjs` checks tracked and staged files before every commit and push the server makes. Enable the same check for your own pushes with `git config core.hooksPath .githooks`. Run it by hand with `node src/credentialGateCli.mjs --repo . --profile source`. Reviewed fake fixtures go in `.credential-gate-allow`. In the `repo` profile the gate also refuses plaintext internal topology (hostnames, endpoints, IP addresses and ranges, LDAP base DNs) under `group_vars/` and `configs/` with rule `plaintext-topology`; Bootstrap moves those values into the encrypted vault files, and `src/topologyRules.mjs` mirrors the collection rules in `ado_topology_rules.py`.
+- **Still on disk:** the plaintext `ado-preflight-<env>.json` stays in the bootstrap repo directory on the workspace volume. It is git-ignored and the gate blocks it, but it is not encrypted at rest.
 
-A generated bootstrap repository normally contains:
+### Generated repository layout
+
+The exact directories depend on the selected components.
 
 ```text
 .
 ├── ansible.cfg
 ├── inventory
 ├── run-ado-scaffolding.yml
-├── 00-controller-bootstrap.yml
 ├── group_vars/
 │   └── all/
-│       └── prod/
+│       └── <env>/
 │           ├── aap_config_vars.yml
 │           ├── aap_vault.yml
-│           ├── vars_rhel.yml
-│           ├── vault_rhel.yml
-│           ├── vars_satellite.yml
-│           └── vault_satellite.yml
+│           └── vars_<component>.yml / vault_<component>.yml
 ├── playbooks/
-│   ├── idm/
-│   ├── rhel/
-│   └── satellite/
+│   └── <component>/
 └── configs/
     ├── controller/
     ├── job_templates/
     └── workflows/
 ```
 
-The exact directories depend on selected components.
+### Vault files
 
-For RHEL and Satellite selections, generated playbooks can include:
+Vault files hold secret values such as the AAP password or OAuth token, the Git token, the vault credential password, SSH keys, and component passwords. When vault encryption is enabled, the generated vault files are encrypted with `ansible-vault`. Never commit plaintext vault files.
 
-- `playbooks/rhel/ado-patch-host-bootstrap.yml`
-- `playbooks/rhel/ado-compliance-bootstrap.yml`
-- `playbooks/rhel/ado-stig-hardening-bootstrap.yml`
-- `playbooks/satellite/ado-register-to-satellite-bootstrap.yml`
-- `playbooks/satellite/ado-install-satellite-bootstrap.yml`
-- `playbooks/satellite/ado-configure-satellite-bootstrap.yml`
-- `playbooks/satellite/ado-manage-content-view-bootstrap.yml`
+### Generated Controller objects
 
----
+With Using AAP, the organization name drives the default names of the generated objects. Job templates, workflow templates, and labels are prefixed with the organization (for example `ADO | RHEL Patch Host`). Bootstrap reuses an organization, inventory, project, vault credential, or execution environment that already exists instead of rewriting it, because every component shares them. Job templates and workflows are generated only for selected components, and workflow nodes for unselected components are pruned before apply.
 
-## 🔒 Vault Files
+### Existing-file handling
 
-Vault files hold secret values such as:
+Step 2 → Advanced → **Existing File Handling** can delete and regenerate the current environment's `group_vars`, the job templates and workflows, or all generated content (`group_vars`, `playbooks`, `configs`) before scaffolding. Use it only when you want stale generated files gone. The options and exact behavior are in [Git configuration](docs/preflight-user-guide/git-configuration.md).
 
-- AAP password
-- AAP OAuth token
-- Git token
-- Vault credential password
-- SSH private key
-- SSH private key passphrase
-- Satellite service account password
-- Extra credential passwords and tokens
+### OpenShift automation service account token
 
-When vault encryption is enabled, generated vault files are encrypted with `ansible-vault`.
-
----
-
-## 🔎 Collections and Local Ansible Tools Modal
-
-Use the question mark menu in the top-right of the UI and choose **Show Collections**.
-
-The modal shows:
-
-- ADO Pre-Flight UI version
-- Container image name
-- Container image tag
-- Pod/container hostname
-- Node.js version
-- Collections included in the container
-- Collection versions
-- Local tools expected in the container
-- Runtime behavior
-
-This helps confirm which UI image and collection set you are actually running.
-
-### Baking and installing dependency collections
-
-Drop offline tarballs under `collections/` (for example
-`community-crypto-*.tar.gz`, `infra-aap_configuration-4.9.0.tar.gz`,
-`ansible-eda-*.tar.gz`). Bootstrap installs the **newest** matching tarball for
-each prefix into `/workspace/collections`, including every `infra.ado`
-`galaxy.yml` dependency (crypto, posix, amazon.aws, grafana, freeipa, …) plus
-`ansible.eda` (required by newer `infra.aap_configuration`).
-
-| Goal | Command |
-|------|---------|
-| Rebuild image with baked tarballs | `./restart_pod.sh` |
-| Live-mount host `collections/` into the pod (no bake wait) | `ADO_MOUNT_COLLECTIONS=1 ./restart_pod.sh` |
-| Install the same set on the host for local CLI | `./scripts/install-collections-local.sh` |
-| Same, and rebuild the pod | `ADO_INSTALL_COLLECTIONS_LOCAL=1 ./restart_pod.sh` |
-
-`restart_pod.sh` hashes **all** `collections/*.tar.gz` into `ADO_COLLECTIONS_SHA`
-so replacing crypto / aap_configuration / eda tarballs busts the image layer.
-
-## ❔ Field Help
-
-Most component form fields include a `?` marker. Click the marker to open an
-example-focused help popup for that field. Component selection checkboxes and
-component option checkboxes stay clean, while form entries such as hostnames,
-profiles, tokens, credentials, TLS settings, and inventory settings provide
-field-level examples.
-
-## 🔐 OpenShift Automation Service Account Token
-
-OpenShift workflows need an API token when they create or configure cluster
-resources. Create a dedicated `ansible-sa` service account, bind it to
-`cluster-admin`, and generate a long-lived token.
+OpenShift automation needs an API token. One way to create a dedicated service account and a long-lived token:
 
 ```bash
 oc create serviceaccount ansible-sa -n kube-system
 oc adm policy add-cluster-role-to-user cluster-admin system:serviceaccount:kube-system:ansible-sa
 export TOKEN=$(oc create token ansible-sa -n kube-system --duration=876000h)
-echo $TOKEN
 ```
 
-Paste the printed token into **OpenShift API Token**. The UI writes it into the
-generated vault data so OpenShift playbooks can authenticate to the cluster.
+Paste the token into the OpenShift tab (Step 3). Your cluster policy may cap token lifetimes; use the longest duration it allows. The token is written to the generated vault data, so treat it as a secret.
 
-The `--duration=876000h` example requests a long-lived token. Your cluster
-policy may cap or reject long token durations; if that happens, use the longest
-duration your OpenShift cluster allows.
+### Dependency collections
 
-## 🧰 Console Troubleshooting
+Offline collection tarballs placed under `collections/` are baked into the image by `./restart_pod.sh`. `./scripts/install-collections-local.sh` installs the same set on the host for local CLI use.
 
-The ADO Bootstrap Console includes **Logs** and **Events / Debug** tabs. The
-Events / Debug area contains nested tabs for:
+### Quick example
 
-- Events
-- Summary
-- Preflight JSON
-- Extra Vars
-- Repo Tree
-- Generated Configs
-- Runtime
-- Pod Terminal
+Start from a preflight JSON, replace the `CHANGE_ME` values, then **Import JSON**:
 
-The debug tabs are read-only and redact secret-looking values such as tokens,
-passwords, vault values, and private keys. **Pod Terminal** opens an interactive
-shell in the preflight pod/container (`/workspace`) via WebSocket + xterm.js —
-useful for inspecting the bootstrap clone, vault files, and collections during
-troubleshooting. Set `ADO_PREFLIGHT_TERMINAL_ENABLED=false` on shared OpenShift
-deployments if you do not want browser shell access. When disabled, the tab shows
-`podman exec` / `oc rsh` fallback commands.
-
-Use the console text controls to decrease, reset, or increase the text size for
-both Logs and Events / Debug output. Completed bootstrap runs show the returned
-`RESULT` JSON first, followed by the human-readable ADO Bootstrap Recap.
-
-## 📚 In-App Documentation
-
-Use the question mark menu in the top-right of the UI to open:
-
-- **ADO Collection Documentation**
-- **ADO Preflight UI Documentation**
-- **Show known bugs** (`known-bugs.md` — lab workarounds such as Hub large-collection publish timeouts)
-
-The ADO Collection Documentation page renders the collection `README.md`. Role
-README links in the role documentation table can be clicked in the UI. For
-example, clicking `roles/bootstrap_controller/README.md` opens the
-`bootstrap_controller` role README inside the same documentation modal.
-
-The role README loader only serves files matching `roles/<role>/README.md`
-from known ADO collection locations in the running container or local checkout.
-
----
-
-## ✅ Validation Checklist
-
-After a successful run, validate:
-
-- Git repo has generated files.
-- Git branch is correct.
-- Unselected components did not generate config directories.
-- Vault files are encrypted when encryption is enabled.
-- AAP organization exists.
-- `ADO-inventory` or `<organization>-inventory` exists and contains only
-  `localhost`.
-- Component inventories exist when selected, such as
-  `<organization>-RHEL-Inventory`, `<organization>-IDM-Inventory`, and
-  `<organization>-Satellite-Server-Inventory`.
-- AAP project points to the correct Git repo and branch.
-- AAP credentials exist.
-- AAP job templates are prefixed with the organization.
-- AAP workflow templates are prefixed with the organization.
-- Satellite inventory source exists if Satellite dynamic inventory was enabled.
-- Demo/smoke test job ran if AAP smoke testing is enabled.
-
----
-
-## 🧯 Troubleshooting
-
-### UI Runs But AAP Fails
-
-Check:
-
-- AAP hostname URL
-- Admin username/password or OAuth token
-- Skip TLS checkbox
-- AAP version
-- Network path from container to AAP
-
-### Git Push Fails
-
-Check:
-
-- Git URL
-- Git branch
-- Git token
-- Repository permissions
-- Whether the branch already exists
-
-### Wrong Components Were Generated
-
-Check:
-
-- Top-level component selection
-- Component app checkboxes
-- Downloaded JSON `selected_component_apps`
-- Downloaded JSON `component_config`
-
-Only selected component configs should be sent.
-
-### Vault Files Are Not Encrypted
-
-Check:
-
-- Vault encryption option
-- Vault password value
-- `generate_env_vars_encrypt_vault_files`
-- `bootstrap_generate_env_vars_encrypt_vault_files`
-
-### Self-Signed Certificate Errors
-
-Enable skip TLS for the relevant system:
-
-- AAP TLS skip checkbox for AAP
-- OpenShift TLS skip checkbox for OpenShift
-- Satellite validate certificate checkbox for Satellite
-
----
-
-## 🧹 Operational Notes
-
-- Re-running the UI against the same generated repo should clean stale generated component vars and vault files.
-- AAP object names default from the organization name but can be edited.
-- Job and workflow templates are generated only for selected components.
-- RHEL and Satellite do not need storage values.
-- OpenShift-style components can still use storage classes.
-- The UI prefers the unified `infra.automation_development_office` collection when present.
-
----
-
-## 🧾 Quick Example
-
-Start from a downloadable preflight JSON (replace `CHANGE_ME` values, then
-**Import** / paste into the UI or save as your working answers):
-
-| Scenario | Download |
-|----------|----------|
-| RHEL + Satellite (steps below) | [examples/preflight-rhel-satellite.example.json](examples/preflight-rhel-satellite.example.json) |
+| Scenario | File |
+|---|---|
+| RHEL + Satellite | [examples/preflight-rhel-satellite.example.json](examples/preflight-rhel-satellite.example.json) |
 | OpenShift + AAP / Grafana / ACS | [examples/preflight-openshift.example.json](examples/preflight-openshift.example.json) |
 
-When the UI container is running, the same files are also at:
+### Behavior notes for specific features
 
-- `http://127.0.0.1:8080/examples/preflight-rhel-satellite.example.json`
-- `http://127.0.0.1:8080/examples/preflight-openshift.example.json`
+**Disconnected Pega.** Select Pega, then configure its local chart and values paths in the Pega tab. These are absolute paths inside the Controller execution environment, not files uploaded from the browser. Stage the charts with all dependencies and preinstall Helm in the EE. Supply mirrored image references and pull secrets in values files and enter the exact allowed registry hosts. Optional local OpenSearch and Pega Backing Services releases deploy before Pega. New database mode is the default: provide a local database chart and matching values; Pega initialization runs only on the first Pega Helm installation. Existing database mode skips database provisioning and requires an initialized schema. Failed releases require inspection before retrying. See [Pega](docs/components/pega.md).
 
-For a RHEL + Satellite environment by hand:
+**GitOps and ACM policy generation.** In Dev Spaces, **Generate GitOps files for review** renders a Namespace and CheCluster plus a manual-sync Application. Under ACM, **Generate namespace-label policy** writes a policy and placement bundle with **Inform only** as the default; choosing Enforce changes the generated YAML, not the live cluster. Generated files live under `gitops/<environment>/`, `gitops-applications/`, and `policies/<environment>/`. Review them before registering the Application or applying the policy. Neither option installs anything by itself, and switching modes does not remove older artifacts. See [Dev Spaces](docs/components/devspaces.md) and [ACM](docs/components/acm.md).
 
-1. Set environment to `prod`.
-2. Set domain to `prod.rhlab`.
-3. Select `rhel`.
-4. Under RHEL components, select `rhel` and `satellite`.
-5. Fill in RHEL hostname if needed.
-6. Fill in Satellite URL, organization, activation key, and service account.
-7. Enable Satellite dynamic inventory if AAP should create a Satellite inventory source.
-8. Configure Git URL and branch.
-9. Configure AAP hostname, org, project, inventory, and vault password.
-10. Add machine credential SSH key if patching or host registration requires it.
-11. Run bootstrap.
-12. Validate generated repo and AAP objects.
+**Public Galaxy.** Public Galaxy access is controlled by `aap.galaxy_credentials`: set the public credential entry to `enabled: false` and `attach_to_org: false` for local Hub only operation, and mirror the complete dependency closure into Hub first. Imported JSON keeps its explicit settings, so an older export can re-enable the public source. New defaults leave public Galaxy disabled.
 
 ---
 
-## 📌 Summary
+## How this documentation is maintained
 
-ADO Pre-Flight UI is the guided front end for creating repeatable ADO bootstrap repositories. It collects answers, writes a preflight JSON, runs Ansible roles, generates selected component automation, and can configure AAP objects for the environment.
+There is one set of source files. Nothing is copied by hand into the Assistant.
 
-Use it when you want a consistent, repeatable way to move from preflight answers to generated automation without manually building the repo structure by hand.
+| Source | What it is | Used by |
+|---|---|---|
+| `README.md` (this file) | The six-step overview | Assistant, Documentation |
+| `docs/preflight-user-guide/*.md` | Step, platform, workspace, and troubleshooting guides | Assistant, Documentation, in-app help links |
+| `docs/components/*.md` | One guide per catalog component | Assistant, Documentation, component help links |
+| `docs/troubleshooting/*.md` | Documented ADO issues | Assistant, Documentation |
 
-### Bootstrap profiles
+In-app help links are listed in `src/uiHelpRegistry.mjs`; each entry names the guide section it opens. Every entry has a matching `<!-- help-id: ... -->` marker in its guide.
 
-The Profiles section follows Target Platform → Profile, with the selected components shown in the existing
-Component Configuration section below.
-Select multiple targets for hybrid environments. OpenShift presets include Core,
-Platform Essentials, DevSecOps, Virtualization, and Full Platform; RHEL presets
-include AAP, Satellite, Identity / IdM, Monitoring, and Full Platform. Custom keeps
-individual selection available. Full Platform is the curated union of the presets,
-not every optional application. Patching, AWS, and Provisioning remain available.
+The documentation is regenerated and verified on every build; there is nothing to remember to run:
 
-Profiles expand to the existing `components`, `component_apps`, and
-`component_options` contract. They select components, not credentials or complete
-application configuration. Use Component Configuration to review and edit the selected applications.
-Imported JSON keeps its selections and initially displays Custom. Legacy `all`
-selections remain intact until edited; applying a profile materializes other
-selected targets. Profile names are UI state and are not exported. Deployment Mode
-is also UI-only, defaults to Disconnected, and does not change registry, Hub,
-networking, or bootstrap behavior; it is not exported in preflight JSON.
+| Build path | What runs |
+|---|---|
+| `./restart_pod.sh` | `scripts/docs-sync.sh` before the image build: refresh component pages, rebuild the Assistant bundle, then `scripts/check-docs-fresh.mjs`. A failure stops the script and leaves the running container alone. |
+| Image build (`Containerfile`) | Rebuilds the bundle from the baked collection tarball, then `check-docs-fresh.mjs --image`. A failure fails the image build. |
+| `scripts/check-source-buildable.sh` | `check-docs-fresh.mjs --drift=warn` (read-only) before `npm run build`. |
 
-Run selection regression checks with `node --test tests/profileSelection.test.mjs`.
+`check-docs-fresh.mjs` compares SHA-256 hashes. The bundle records one per indexed document, so it fails when a README, guide, or component page changed after the bundle was built, when a new page was never indexed, when the collection tarball on disk is not the one the bundle was built from, when a relative link or anchor is broken, or when a component page names a role that has no README in the bundled collection. On the host it also compares every role README in the bundled collection with the sibling `ado` checkout. A difference means the tarball Preflight runs is behind the ADO source: rebuild and copy the tarball as usual, then rebuild. To proceed anyway, set `ADO_DOCS_ALLOW_COLLECTION_DRIFT=1`.
 
-### Disconnected Pega
+The same gate checks that each article holds only its own content: one title per page, no section title used twice, no long paragraph repeated in a second document (component pages may repeat their template sentences among themselves), and no document indexed twice. It also builds the article model the viewer renders for every page and fails if that page shows text from another document, drops text from its own, or shows a table or code block as raw markdown. `tests/docs-rendering.test.mjs` renders the real Documentation workspace for the same pages and checks what a reader sees. A server render cannot show what happens when you open one article after another, so `e2e/docs-navigation.spec.mjs` does that in a real browser: it opens every article twice in opposite orders and requires each page to be identical both times and on a fresh load (`PREFLIGHT_BASE_URL=http://127.0.0.1:<port> npx playwright test e2e/docs-navigation.spec.mjs`, with `PW_CHROME_PATH` set when Playwright's own browser is not installed).
 
-Select Pega under OpenShift, then configure its local chart and values paths in the
-Pega tab. These are absolute paths inside the Controller execution environment,
-not files uploaded from the browser. Stage the charts with all dependencies and
-preinstall Helm in the EE. Supply mirrored image references and pull secrets in
-values files and enter the exact allowed registry hosts. Optional local OpenSearch
-and Pega Backing Services releases deploy before Pega. New database mode is the
-default: provide a local database chart and matching values; Pega initialization
-runs only on the first Pega Helm installation. Existing database mode skips database
-provisioning and requires an initialized schema. Failed releases require inspection
-before retrying; normal reruns deploy without reinstalling the schema. See `infra.ado/roles/ocp_pega/README.md` for prerequisites.
+A running UI is not updated until it is rebuilt and restarted. The documentation, Assistant, and collection a deployed UI shows are the ones baked into its image.
 
-### ADO Assistant preview
-
-Use **ADO Assistant** in the top bar to open a side drawer. Guided walkthroughs
-cover **Install AAP on OpenShift** and **Not using AAP** (generate + run playbooks
-in the pod). Ask phrases such as “Show me how to use without AAP” or use the
-**Start Not using AAP walkthrough** button. **Show me** jumps to the matching form
-controls and highlights them. It does not change form values or start bootstrap.
-Progress indicates populated fields, not validated connectivity. On narrow screens,
-Show me closes the drawer to expose the field.
-
-This preview is deterministic guidance, **not an installed AI model**. Questions
-can also look up any bundled role README and its examples (for example,
-`How do I use infra.ado.install_rhbk?`). Unknown roles are not invented.
-Questions remain in browser memory; no inference service or external request is
-used. Further AI instructions and a model/runtime bundle for the same pod are
-pending. No new deployment mode or bootstrap payload fields are introduced.
-
-All README files shipped in the selected `infra.ado` archive and tracked Preflight
-READMEs are bundled as searchable plain text in `public/assistant-knowledge.json`.
-The bundle records the collection filename and SHA-256, and excludes other source
-files and preflight exports. Refresh it after documentation or collection updates:
+To run the steps by hand:
 
 ```bash
-python3 scripts/build-assistant-knowledge.py
+npm run docs:sync                                 # regenerate, then verify (same as restart_pod.sh does)
+npm run docs:check                                # verify only; never writes
+node scripts/generate-component-docs.mjs --check  # fail if generated blocks are stale
+npm run test:unit                                 # includes the documentation alignment and freshness checks
 npm run build
 ```
 
-The container refreshes collection README content from its baked archive during
-image build. Runtime startup needs no documentation downloads. Documentation is
-visible to anyone able to access the UI, so only distributable READMEs belong in
-this bundle.
-
-See [assistant design and model/license candidates](docs/ADO_ASSISTANT.md).
-
-### GitOps and ACM policy generation preview
-
-In Dev Spaces, choose **Generate GitOps files for review** and enter an internal
-Git repository URL/revision and Argo CD destination. Bootstrap renders a Namespace
-and CheCluster plus a manual-sync Application. The operator must already exist
-before syncing. Sample cards, exporter, and additional route management are not
-included in this first export; those controls apply to direct installation only.
-
-Under ACM, enable **Generate namespace-label policy** and specify the target
-namespace/label, cluster set, and cluster-selection label. Bootstrap writes the
-policy and placement bundle with **Inform only** as the default. Selecting Enforce
-changes the generated YAML, not the live cluster. Applying it later can create
-the target namespace or add/update the required label.
-
-Generated files live in the bootstrap repository under `gitops/<environment>/`,
-`gitops-applications/`, and `policies/<environment>/`. Use an environment-specific
-path if overriding the resource path. Publish through the configured normal Git
-workflow and review before registering/syncing the Application or applying policies
-on the ACM hub. Existing ACM installation options still install ACM normally;
-policy generation does not apply the policy or change that install workflow.
-No plaintext Git credentials should be embedded in repository URLs. Disconnected
-Git access, pull secrets, trusted CAs, operators, and mirrored images remain
-prerequisites. Switching modes or disabling generation does not remove older
-artifacts or automatically transfer resource ownership.
-
-Public Galaxy access is controlled by `aap.galaxy_credentials`: set the public
-credential entry to `enabled: false` and `attach_to_org: false` for local Hub
-only operation. Mirror the complete dependency closure into Hub first. Existing
-JSON exports retain their explicit settings; importing an older export can
-re-enable its public source. New Preflight defaults leave public Galaxy disabled.
-
-### Run generated components without AAP
-
-Choose **Not using AAP**, configure your components and their additional
-options, then use **Run Bootstrap** to generate the repository. Generation does
-not launch the new component runner. After successful generation, use the
-separate **Run Components** button in the console toolbar. Review the selected
-steps and any required inputs, then **Preview selected commands** and **Run
-Components**. Output appears in the existing console; execution stops on the
-first failed step. For example, selecting RHBK installation and its realm option
-generates separate installation and realm-management steps, ordered by ADO's
-existing workflow definitions.
-
-The runner uses the last successfully generated environment, inventory, and
-vault files. Regenerate bootstrap after changing component configuration. The
-shared **Additional ansible-playbook options** apply to each selected step,
-including tags, limits, check mode, and extra-variable overrides. Review those
-options because they can change the requested actions. AAP credentials are not
-required; target OpenShift/host credentials and the necessary collections are
-still required in the pod. Controller-templated extra variables that cannot be
-resolved locally are shown as unavailable rather than executed incorrectly.
-The execution plan is available only while this pod retains its successful
-bootstrap context; after a pod restart, regenerate bootstrap.
-
-The same generated `local_components.py` runner is available for CLI use. See
-`infra.ado.bootstrap_generate_playbook_repo` documentation for its request format.
+`scripts/build-assistant-knowledge.py` also refreshes `docs/troubleshooting/ansible-no-log-overrides.md` from a sibling `ado` checkout when one is present. The bundle records the collection filename and SHA-256 and excludes preflight exports and other source files. Documentation is visible to anyone who can open the UI, so keep secrets and live environment values out of it.
 
 ### Local tests
 
 ```bash
 npm install
-npx playwright install chromium   # once per machine
 npm run test:unit                 # node:test under tests/
-npm run test:e2e                  # build + Playwright smoke (e2e/)
-npm test                          # unit then e2e
+npm run test:e2e                  # build + Playwright smoke (e2e/); needs: npx playwright install chromium
 ```
 
-Playwright starts `node server.js` on port 8080. If a local preflight pod already
-binds that port, stop it first or set `PW_REUSE_SERVER=1` only when that server
-serves a current `dist/`. Point at an already-running UI with
-`PREFLIGHT_BASE_URL=http://127.0.0.1:8080 npm run test:e2e` (skips the webServer
-spawn; still builds unless you run `npx playwright test` alone after `npm run build`).
+Playwright starts `node server.js` on port 8080. If another process already uses that port, stop it first. Point the tests at an already-running UI with `PREFLIGHT_BASE_URL=http://127.0.0.1:8099 npm run test:e2e` (this skips the web server spawn).

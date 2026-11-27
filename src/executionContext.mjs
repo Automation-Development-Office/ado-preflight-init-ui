@@ -121,6 +121,9 @@ export function buildBootstrapConsoleSummary({
     selectionDetail = catalogCount
       ? `${catalogCount} catalog component${catalogCount === 1 ? '' : 's'}`
       : 'No catalog components selected';
+  } else if (ownership.agentInstall === true) {
+    selectionLabel = ownership.operationLabel;
+    selectionDetail = 'Agent installer: validate, generate and download. Starting the installer is not available yet.';
   } else if (ownership.executable) {
     selectionLabel = ownership.operationLabel;
     selectionDetail = ownership.reason || '';

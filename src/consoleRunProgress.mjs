@@ -25,6 +25,7 @@ export function freezeWorkflowSnapshot(rows = []) {
     label: row.label,
     detail: row.detail || '',
     kind: row.kind || 'bootstrap',
+    ...(row.group ? { group: row.group } : {}),
     expected: row.expected,
     state: row.state || 'pending',
     percent: Number.isFinite(Number(row.percent)) ? Number(row.percent) : 0,

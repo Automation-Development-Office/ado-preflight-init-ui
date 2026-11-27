@@ -48,6 +48,7 @@ COPY git-username.js git-tls.js git-providers.js collection-archive.js doc-paths
 # left history/vault APIs returning MODULE_NOT_FOUND while the frontend still shipped.
 COPY src ./src
 COPY scripts/check-server-modules.js ./scripts/check-server-modules.js
+COPY scripts/check-docs-fresh.mjs ./scripts/check-docs-fresh.mjs
 COPY deploy ./deploy
 COPY --from=build /opt/app-root/src/dist ./dist
 COPY examples ./examples
@@ -76,6 +77,7 @@ RUN set -eux; \
         || tar -xzf "$ado_archive" -C /opt/ado-collections/extracted; \
     fi; \
     ADO_ASSISTANT_COLLECTIONS=/opt/ado-collections python3 scripts/build-assistant-knowledge.py; \
+    ADO_ASSISTANT_COLLECTIONS=/opt/ado-collections node scripts/check-docs-fresh.mjs --image; \
     cp public/assistant-knowledge.json dist/assistant-knowledge.json; \
     test -s /opt/ado-ee/ado-ee.docker.tar; \
     test -s /opt/ado-ee/gateway_authenticators_main.yml; \

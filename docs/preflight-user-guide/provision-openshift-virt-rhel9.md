@@ -12,7 +12,7 @@ keywords: openshift virtualization, ocp virt, rhel9, provision vm, ado-built-vm,
 ## What is it?
 
 Provision a RHEL 9 guest as an OpenShift Virtualization `VirtualMachine` using the existing
-`infra.automation_development_office.ocp_virtualization` role and Contoller job template
+`infra.automation_development_office.ocp_virtualization` role and Controller job template
 **ADO | Provision OpenShift Virt VM**.
 
 ## Prerequisites
@@ -26,7 +26,7 @@ Provision a RHEL 9 guest as an OpenShift Virtualization `VirtualMachine` using t
 | StorageClass | `synology-nfs-csi` (default; reclaimPolicy Delete) |
 | Network | Bridge Multus `ado-built-vm/br-ex-network` onto lab LAN `192.168.0.0/24` |
 | Gateway / DNS | `192.168.0.1` / `192.168.0.60` (IdM) |
-| Contoller JT | `ADO \| Provision OpenShift Virt VM` (must be created by Preflight bootstrap — Chad Contoller had none as of 2026-11-10) |
+| Controller JT | `ADO \| Provision OpenShift Virt VM` (must be created by Preflight bootstrap — Chad Controller had none as of 2026-11-10) |
 | Auth | OpenShift token + vault; SSH **public** key for `cloud-user` |
 | Next lifecycle step | [AAP host onboarding](aap-host-onboarding.md) into `DEV-RHEL-Inventory` |
 
@@ -56,11 +56,11 @@ Provision the **client** only in `ado-built-vm`. Satellite uses the existing
 1. Step 1 — select **Provisioning** (and **Using AAP** for the primary path).
 2. Step 3 — OpenShift / AAP connection fields as usual.
 3. Step 4 — select `openshift_virt`; fill OpenShift API host/token and an SSH **public** key.
-4. Bootstrap so Contoller receives the Provision JT (shared org/inventory/project/EE unchanged if present).
+4. Bootstrap so Controller receives the Provision JT (shared org/inventory/project/EE unchanged if present).
 
-VM name, IP, sizing, and Multus are primarily Contoller **survey / extra vars** on launch — Preflight’s form currently stores API auth + SSH key for this component, not the full survey.
+VM name, IP, sizing, and Multus are primarily Controller **survey / extra vars** on launch — Preflight’s form currently stores API auth + SSH key for this component, not the full survey.
 
-## Contoller launch variables (survey / `-e`)
+## Controller launch variables (survey / `-e`)
 
 ```yaml
 state: present
@@ -94,7 +94,7 @@ provision_openshift_virt_start: true
 
 | Mode | Entrypoint | Intended use for Phase A |
 |------|------------|--------------------------|
-| **AAP (primary)** | Contoller JT **ADO \| Provision OpenShift Virt VM** → `playbooks/provision/ado-provision-openshift-virt-vm-bootstrap.yml` on `DEV-inventory` | Create the real guest |
+| **AAP (primary)** | Controller JT **ADO \| Provision OpenShift Virt VM** → `playbooks/provision/ado-provision-openshift-virt-vm-bootstrap.yml` on `DEV-inventory` | Create the real guest |
 | **Standalone** | Same playbook from the **generated bootstrap directory** (not `run-ado-scaffolding.yml` as a substitute for the provision playbook) | Generation + `--syntax-check` / Validated only until a disposable guest or approved cleanup — **do not** create a duplicate VM |
 
 | Mode | Generation | Execution |
@@ -116,7 +116,7 @@ provision_openshift_virt_start: true
 ## Rollback / cleanup (this VM only)
 
 ```bash
-# Contoller: re-launch JT with state=absent and the same namespace/vm_name
+# Controller: re-launch JT with state=absent and the same namespace/vm_name
 # or:
 oc delete vm ado-rhel9-client -n ado-built-vm
 oc delete pvc -n ado-built-vm -l app=ado-rhel9-client   # if labeled; else delete rootdisk PVC by name

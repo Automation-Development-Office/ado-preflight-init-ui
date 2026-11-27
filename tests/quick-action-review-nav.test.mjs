@@ -11,6 +11,9 @@ import {
   buildOperationRecap,
   openshiftApiTargetHints
 } from '../src/quickOperationRecap.mjs';
+import { installReadyHelpers, withInstallMode } from './helpers/installAapDiscovery.mjs';
+
+const GATE_MESSAGES = /Discover existing AAP resources|Select Install mode/;
 
 const FOUR_ACTIONS = [
   'install-aap',
@@ -28,8 +31,7 @@ test('all four Quick Actions are Install/Configure operations', () => {
 });
 
 test('Install AAP: invalid config blocks Continue; valid OpenShift config allows it', () => {
-  const helpers = { installAapTarget: () => 'openshift' };
-  const invalid = {
+  const invalidBase = {
     environment: 'dev',
     aap: { admin_password: '', vault_password: '' },
     openshift: { api_host: '', token: '' },
@@ -44,11 +46,18 @@ test('Install AAP: invalid config blocks Continue; valid OpenShift config allows
       }
     }
   };
-  assert.equal(operationReviewCanContinue('install-aap', invalid, helpers), false);
-  const recapBad = buildOperationRecap('install-aap', invalid, helpers);
+  // Discover ran and a mode is chosen, so the block below comes from the configuration itself.
+  const invalid = withInstallMode(invalidBase, 'fresh');
+  const invalidHelpers = installReadyHelpers(invalid);
+  assert.equal(operationReviewCanContinue('install-aap', invalid, invalidHelpers), false);
+  const recapBad = buildOperationRecap('install-aap', invalid, invalidHelpers);
   assert.ok(recapBad.missing.length > 0);
+  assert.ok(
+    !recapBad.missing.some((m) => GATE_MESSAGES.test(m)),
+    'invalid config must be blocked by its own fields, not by the Discover / mode gate'
+  );
 
-  const valid = {
+  const validBase = {
     environment: 'dev',
     aap: { admin_password: 'admin', vault_password: 'vault', version: '27' },
     openshift: { api_host: 'https://api.example:6443', token: 'tok' },
@@ -71,7 +80,8 @@ test('Install AAP: invalid config blocks Continue; valid OpenShift config allows
       }
     }
   };
-  assert.equal(operationReviewCanContinue('install-aap', valid, helpers), true);
+  const valid = withInstallMode(validBase, 'fresh');
+  assert.equal(operationReviewCanContinue('install-aap', valid, installReadyHelpers(valid)), true);
 });
 
 test('Install OpenShift: missing pull secret blocks; complete agent config allows Continue', () => {
@@ -170,14 +180,6 @@ test('Configure OpenShift: missing platform selection blocks; selected OpenShift
 });
 
 test('git check alone does not block Continue for any of the four actions', () => {
-  const helpers = {
-    installAapTarget: () => 'openshift',
-    openshiftConfigureReview: () => ({
-      lines: ['ok'],
-      missing: [],
-      hasPlatform: true
-    })
-  };
   const sources = {
     'install-aap': {
       environment: 'dev',
@@ -187,6 +189,7 @@ test('git check alone does not block Continue for any of the four actions', () =
       component_config: {
         aap: {
           namespace: 'aap',
+          install_mode: 'fresh',
           install_hub: false,
           install_controller: true,
           database_type: 'managed',
@@ -229,6 +232,16 @@ test('git check alone does not block Continue for any of the four actions', () =
       openshift: { api_host: 'https://api.example:6443', token: 't' }
     }
   };
+
+  // Install AAP is only "ready" once Discover ran and a mode is chosen, so the helpers carry a
+  // real inventory for that source. The other three actions ignore it.
+  const helpers = installReadyHelpers(sources['install-aap'], {
+    openshiftConfigureReview: () => ({
+      lines: ['ok'],
+      missing: [],
+      hasPlatform: true
+    })
+  });
 
   for (const action of FOUR_ACTIONS) {
     const recap = buildOperationRecap(action, sources[action], helpers);
@@ -300,7 +313,6 @@ test('inline DEV/PROD target hints appear in Review lines (not as blockers)', ()
     /DEV/
   );
 
-  const helpers = { installAapTarget: () => 'openshift' };
   const source = {
     environment: 'dev',
     aap: { admin_password: 'a', vault_password: 'v' },
@@ -309,6 +321,7 @@ test('inline DEV/PROD target hints appear in Review lines (not as blockers)', ()
     component_config: {
       aap: {
         namespace: 'aap',
+        install_mode: 'fresh',
         install_hub: true,
         hub_storage_type: 'S3',
         hub_s3_secret: 'minio-creds',
@@ -321,6 +334,7 @@ test('inline DEV/PROD target hints appear in Review lines (not as blockers)', ()
       }
     }
   };
+  const helpers = installReadyHelpers(source);
   const recap = buildOperationRecap('install-aap', source, helpers);
   assert.match(recap.lines.join('\n'), /OpenShift API host: https:\/\/api\.ocp\.prod/);
   assert.match(recap.lines.join('\n'), /Target note:.*PROD/);

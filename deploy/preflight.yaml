@@ -64,6 +64,10 @@ spec:
           volumeMounts:
             - name: workspace
               mountPath: /workspace
+            # Temporary Vault password files only. Memory-backed: never written to disk,
+            # never on the workspace PVC, gone when the pod is replaced.
+            - name: vault-runtime
+              mountPath: /run/ado-vault
           readinessProbe:
             httpGet:
               path: /api/ui-version
@@ -87,6 +91,10 @@ spec:
         - name: workspace
           persistentVolumeClaim:
             claimName: ado-preflight-ui-workspace
+        - name: vault-runtime
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
 ---
 apiVersion: v1
 kind: Service

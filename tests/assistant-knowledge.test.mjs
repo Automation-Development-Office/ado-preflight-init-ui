@@ -368,15 +368,19 @@ test('a missing bundle is not reported as a search miss', () => {
   assert.equal(result.kind, 'unavailable');
   assert.match(result.answer, /not a search miss/);
 });
-test('NFS CSI questions return ocp_nfs_storage README', () => {
-  for (const q of [
-    'how do I install NFS CSI',
-    'nfs storage class',
-    'synology-nfs StorageClass',
-    'infra.automation_development_office.ocp_nfs_storage'
-  ]) {
+test('NFS CSI questions are answered from the Storage class component page and cite the role README', () => {
+  for (const q of ['how do I install NFS CSI', 'nfs storage class', 'synology-nfs StorageClass']) {
     const result = answerQuestion(q, documents);
     assert.ok(result.documents.length, `expected docs for: ${q}`);
-    assert.equal(result.documents[0].path, 'infra.automation_development_office/roles/ocp_nfs_storage/README.md');
+    assert.equal(result.documents[0].path, 'ado-preflight-ui/docs/components/storage_class.md');
+    assert.ok(result.documents[0].section, `citation should name a section for: ${q}`);
+    assert.ok(
+      result.documents.some(doc => doc.path === 'infra.automation_development_office/roles/ocp_nfs_storage/README.md'),
+      `role README should be cited for: ${q}`
+    );
+    // No stale old-UI navigation text.
+    assert.doesNotMatch(result.answer, /OpenShift Options|NFS CSI tab|Core Environment/);
   }
+  const role = answerQuestion('infra.automation_development_office.ocp_nfs_storage', documents);
+  assert.equal(role.documents[0].path, 'infra.automation_development_office/roles/ocp_nfs_storage/README.md');
 });
