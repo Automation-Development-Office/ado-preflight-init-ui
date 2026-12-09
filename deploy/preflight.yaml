@@ -20,9 +20,13 @@ metadata:
 spec:
   accessModes:
     - ReadWriteOnce
+  # Default 30Gi for Install OpenShift ISO + managed tools + Bootstrap scratch + history.
+  # Override at apply time: ADO_PREFLIGHT_WORKSPACE_STORAGE=50Gi ./deploy/deploy.sh
+  # Do not edit a live PVC size here after the claim is bound — OpenShift will not
+  # automatically expand unless the StorageClass allows it and an admin patches the claim.
   resources:
     requests:
-      storage: 5Gi
+      storage: ${ADO_PREFLIGHT_WORKSPACE_STORAGE}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -70,6 +74,15 @@ spec:
               value: "true"
             - name: ADO_PREFLIGHT_HISTORY_GROUP_ACCESS
               value: "true"
+            # Installation workspaces (ISO, installer state, auth) and managed tools on the
+            # same PVC — separate from Run History. PREFLIGHT_ISO_PERSISTENT must be explicit;
+            # an absolute path alone does not imply durability.
+            - name: PREFLIGHT_ISO_DIR
+              value: /workspace/installations
+            - name: PREFLIGHT_ISO_PERSISTENT
+              value: "true"
+            - name: PREFLIGHT_TOOLS_DIR
+              value: /workspace/install-tools
           volumeMounts:
             - name: workspace
               mountPath: /workspace

@@ -30891,18 +30891,35 @@ ${vaultYaml}
                       disabled: true,
                       title: 'Preparing installation readiness…'
                     };
+                    const isoReady = installConsoleSnapshot?.job?.iso?.ready
+                      && installConsoleSnapshot?.job?.state === 'complete';
+                    const showSecondaryDownload = isoReady
+                      && primary.phase === INSTALL_PRIMARY.start_monitoring;
                     return (
-                      <Button
-                        id="assistant-run-bootstrap"
-                        variant="primary"
-                        data-testid="install-openshift-primary"
-                        onClick={() => installConsoleActionsRef.current?.runPrimary?.(primary.phase)}
-                        isDisabled={Boolean(primary.disabled)}
-                        title={primary.title || ''}
-                        style={{ borderRadius: '18px', fontWeight: 600 }}
-                      >
-                        {primary.label}
-                      </Button>
+                      <>
+                        <Button
+                          id="assistant-run-bootstrap"
+                          variant="primary"
+                          data-testid="install-openshift-primary"
+                          onClick={() => installConsoleActionsRef.current?.runPrimary?.(primary.phase)}
+                          isDisabled={Boolean(primary.disabled)}
+                          title={primary.title || ''}
+                          style={{ borderRadius: '18px', fontWeight: 600 }}
+                        >
+                          {primary.label}
+                        </Button>
+                        {showSecondaryDownload && (
+                          <Button
+                            variant="secondary"
+                            data-testid="install-openshift-download-secondary"
+                            onClick={() => installConsoleActionsRef.current?.downloadIso?.()}
+                            title="Download the generated Agent ISO again if needed."
+                            style={{ borderRadius: '18px', fontWeight: 600 }}
+                          >
+                            Download ISO
+                          </Button>
+                        )}
+                      </>
                     );
                   })() : (() => {
                     const generateOnlyResult = lastBootstrapResult?.mode === 'generate_only'
@@ -31002,8 +31019,19 @@ ${vaultYaml}
                     )}
                   >
                     <DropdownList>
+                      {installOpenShiftOwned && installConsoleSnapshot?.job?.iso?.ready
+                        && installConsoleSnapshot?.job?.state === 'complete' && (
+                        <DropdownItem
+                          data-testid="install-openshift-action-regenerate"
+                          onClick={() => installConsoleActionsRef.current?.regenerate?.()}
+                          description="Replace the ISO in the current installation workspace. Confirms first. Does not bypass the generation lock."
+                        >
+                          Regenerate ISO
+                        </DropdownItem>
+                      )}
                       {installOpenShiftOwned && installConsoleSnapshot?.job?.iso?.ready && (
                         <DropdownItem
+                          data-testid="install-openshift-action-download"
                           onClick={() => installConsoleActionsRef.current?.downloadIso?.()}
                           description="Download the generated Agent ISO from the installation workspace."
                         >

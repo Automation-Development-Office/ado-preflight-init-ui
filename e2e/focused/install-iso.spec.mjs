@@ -107,8 +107,17 @@ test('Step 5 compact review → Step 6 Generate ISO (fixture) → download; /run
   await page.screenshot(shot('step6-ready'));
 
   await page.getByTestId('install-iso-generate').click();
+  await expect(page.getByTestId('install-iso-complete')).toBeVisible({ timeout: 30_000 });
   await expect(page.getByTestId('install-iso-download')).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByTestId('install-iso-next-steps')).toBeVisible();
+  await expect(page.getByTestId('install-iso-disk-warning')).toContainText(/overwrite target disks/i);
+  await expect(page.getByTestId('install-iso-phase-boot_machines')).toHaveAttribute('data-state', 'waiting');
+  await expect(page.getByTestId('install-iso-phase-boot_machines-status')).toHaveText('Waiting');
+  await expect(page.getByTestId('install-progress-panel').locator('.ado-workflow-pct')).toHaveCount(0);
+  await expect(page.getByTestId('install-iso-generate')).toHaveCount(0);
+  await expect(page.getByTestId('install-persistence-warning')).toHaveCount(1);
   await expect(page.getByTestId('logs-console')).toContainText(/ISO ready|fixture iso created|complete/i, { timeout: 30_000 });
+  await expect(page.getByTestId('install-openshift-primary')).toHaveText(/Download ISO/i);
   await page.screenshot(shot('step6-complete'));
 
   const [download] = await Promise.all([
@@ -118,6 +127,10 @@ test('Step 5 compact review → Step 6 Generate ISO (fixture) → download; /run
   const dest = path.join(tmp, await download.suggestedFilename());
   await download.saveAs(dest);
   expect(fs.readFileSync(dest, 'utf8')).toBe('E2E_AGENT_ISO');
+
+  await expect(page.getByTestId('install-openshift-primary')).toHaveText(/Start monitoring|Resume monitoring/i, { timeout: 10_000 });
+  await expect(page.getByTestId('install-iso-monitor-start')).toBeVisible();
+  await expect(page.getByTestId('install-iso-download')).toBeVisible();
 
   expect(seen.bootstrap).toEqual([]);
   expect(seen.run).toEqual([]);

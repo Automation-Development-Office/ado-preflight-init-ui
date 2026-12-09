@@ -65,7 +65,8 @@ test('App uses select helper and does not hard-code Other in the dropdown list',
   assert.match(appSrc, /from '\.\.\/git-providers\.js'/);
   assert.match(appSrc, /gitProviderSelectOptions\(data\.scm_tool\)/);
   assert.equal(appSrc.includes("['gitlab', 'bitbucket', 'github', 'other']"), false);
-  assert.match(containerfile, /COPY git-providers\.js/);
+  // Build stage may use COPY --chown=1001:0 so UID 1001 owns the file.
+  assert.match(containerfile, /COPY(?: --chown=\S+)? git-providers\.js/);
 });
 
 test('all five providers persist with blank-form Git defaults and round-trip JSON', () => {

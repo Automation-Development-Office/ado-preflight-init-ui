@@ -300,7 +300,7 @@ test('Method A artifacts are unchanged: the golden files still match', () => {
 });
 
 test('a value that is not a release is described in messages and never repeated', () => {
-  const pasted = 'ghp_AbCdEfGhIjKlMnOpQrStUvWxYz0123456789';
+  const pasted = 'ghp_FAKECANARYNotAReleaseValue0123456789abcdef';
   for (const result of [resolve(pasted, ''), resolve('4.20', pasted), resolve(pasted, '4.20.8')]) {
     assert.ok(!JSON.stringify({ message: result.message, sharedLabel: result.sharedLabel, legacyLabel: result.legacyLabel }).includes(pasted));
   }

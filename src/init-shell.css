@@ -1709,6 +1709,54 @@ form.ado-init-column-form.pf-v6-c-form {
   row-gap: 2px;
 }
 
+/*
+ * Install OpenShift — six lifecycle stages, no nested scroll / percent bars.
+ * Status labels (Complete, Ready, Waiting, Running, Failed, Pending) only.
+ */
+.ado-install-progress .ado-install-progress-list,
+.ado-workflow-panel.ado-install-progress .ado-workflow-list.ado-install-progress-list {
+  max-height: none;
+  overflow: visible;
+  grid-template-columns: 1fr 1fr;
+  padding-bottom: 10px;
+}
+
+.ado-install-progress-list li {
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 8px;
+}
+
+.ado-install-progress-list .ado-workflow-status-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #6a6e73;
+  white-space: nowrap;
+  justify-self: end;
+}
+
+.ado-install-progress-list li.is-done .ado-workflow-status-label {
+  color: #3e8635;
+}
+
+.ado-install-progress-list li.is-running .ado-workflow-status-label,
+.ado-install-progress-list li.is-waiting .ado-workflow-status-label {
+  color: #2b9af3;
+}
+
+.ado-install-progress-list li.is-failed .ado-workflow-status-label {
+  color: #c9190b;
+}
+
+.ado-install-progress-list li.is-waiting .ado-workflow-mark {
+  border-color: #2b9af3;
+  background: transparent;
+  color: #2b9af3;
+}
+
+.ado-init-app.is-dark .ado-install-progress-list .ado-workflow-status-label {
+  color: #c7c7c7;
+}
+
 .ado-workflow-list li {
   display: grid;
   grid-template-columns: 16px minmax(0, 1.15fr) minmax(64px, 1fr) 34px;

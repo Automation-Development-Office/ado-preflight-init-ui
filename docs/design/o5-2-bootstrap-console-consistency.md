@@ -48,6 +48,15 @@ Inspected in `src/App.jsx` Step 6 (`ado-console-card` / `ado-console-toolbar` / 
 
 Prepare tools → Generate configuration → Generate ISO → Download ISO / boot machines → Monitor → Verify.
 
+### O5.2.2 — after ISO generation
+
+- Success card: filename, size, architecture, next steps, disk-overwrite warning.
+- Node counts in next steps come from the reviewed Agent Installer node list.
+- Primary toolbar action: **Download ISO**, then **Start monitoring** after download is initiated (machines are not assumed booted).
+- **Regenerate ISO** lives under Actions with confirmation; concurrency lock unchanged.
+- Progress rows use lifecycle labels only — no percent bars. Boot machines is **Waiting** until monitoring evidence exists.
+- Ephemeral workspace warning appears once (completion card or pre-ISO notice), not also as Execution Summary `message`.
+
 ## Security
 
 - Installation workspaces stay under the ISO root.

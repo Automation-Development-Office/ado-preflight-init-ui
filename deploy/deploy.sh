@@ -12,6 +12,8 @@ OPENSHIFT_TOKEN="${OPENSHIFT_TOKEN:-}"
 OPENSHIFT_APPS_DOMAIN="${OPENSHIFT_APPS_DOMAIN:-}"
 ROUTE_HOST="${ROUTE_HOST:-}"
 ADO_PREFLIGHT_TERMINAL_ENABLED="${ADO_PREFLIGHT_TERMINAL_ENABLED:-true}"
+# Workspace PVC request for new installs only. Does not resize an already-bound claim.
+ADO_PREFLIGHT_WORKSPACE_STORAGE="${ADO_PREFLIGHT_WORKSPACE_STORAGE:-30Gi}"
 
 log() { printf '==> %s\n' "$*"; }
 
@@ -105,17 +107,24 @@ resolve_route_host() {
 
 apply_manifests() {
   export ADO_PREFLIGHT_TERMINAL_ENABLED
+  export ADO_PREFLIGHT_WORKSPACE_STORAGE
   resolve_route_host
-  log "Applying manifests (image=${ADO_PREFLIGHT_IMAGE}, route=${ADO_PREFLIGHT_ROUTE_HOST})"
+  log "Applying manifests (image=${ADO_PREFLIGHT_IMAGE}, route=${ADO_PREFLIGHT_ROUTE_HOST}, pvc=${ADO_PREFLIGHT_WORKSPACE_STORAGE})"
+  log "Note: PVC size applies to new claims only — this script does not resize an existing PVC."
   if command -v envsubst >/dev/null 2>&1; then
-    envsubst '${ADO_PREFLIGHT_IMAGE} ${ADO_PREFLIGHT_ROUTE_HOST} ${ADO_PREFLIGHT_TERMINAL_ENABLED}' \
+    envsubst '${ADO_PREFLIGHT_IMAGE} ${ADO_PREFLIGHT_ROUTE_HOST} ${ADO_PREFLIGHT_TERMINAL_ENABLED} ${ADO_PREFLIGHT_WORKSPACE_STORAGE}' \
       < "${ROOT_DIR}/deploy/preflight.yaml" | oc apply -f -
   else
     python3 - <<'PY'
-import os, pathlib, sys
+import os, pathlib
 root = pathlib.Path(os.environ["ROOT_DIR"])
 text = (root / "deploy" / "preflight.yaml").read_text()
-for key in ("ADO_PREFLIGHT_IMAGE", "ADO_PREFLIGHT_ROUTE_HOST", "ADO_PREFLIGHT_TERMINAL_ENABLED"):
+for key in (
+    "ADO_PREFLIGHT_IMAGE",
+    "ADO_PREFLIGHT_ROUTE_HOST",
+    "ADO_PREFLIGHT_TERMINAL_ENABLED",
+    "ADO_PREFLIGHT_WORKSPACE_STORAGE",
+):
     text = text.replace("${" + key + "}", os.environ.get(key, ""))
     text = text.replace("${" + key + ":-true}", os.environ.get(key, "true"))
 pathlib.Path("/tmp/preflight-rendered.yaml").write_text(text)

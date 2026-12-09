@@ -18,8 +18,71 @@ export const INSTALL_PRIMARY = Object.freeze({
   idle: 'idle'
 });
 
+/** Count control-plane and worker nodes from the reviewed Agent Installer config. */
+export function countInstallNodes(nodes = []) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const controlPlane = list.filter((node) => {
+    const role = String(node?.role || '').toLowerCase();
+    return role === 'master' || role === 'control-plane' || role === 'controlplane';
+  }).length;
+  const workers = list.filter((node) => String(node?.role || '').toLowerCase() === 'worker').length;
+  return {
+    controlPlane,
+    workers,
+    total: list.length,
+    knownRoles: controlPlane + workers
+  };
+}
+
+/** Human size for the generated ISO (binary units). */
+export function formatIsoBytes(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n < 0) return '';
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(n < 10 * 1024 ? 1 : 0)} KB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(n < 10 * 1024 * 1024 ? 2 : 1)} MB`;
+  return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+/**
+ * Copy for the post-generation success card (pure).
+ */
+export function buildIsoCompletionGuide({
+  nodes = [],
+  iso = null,
+  architecture = ''
+} = {}) {
+  const counts = countInstallNodes(nodes);
+  const arch = text(architecture || iso?.architecture || '');
+  const size = formatIsoBytes(iso?.bytes);
+  const fileName = text(iso?.fileName) || 'agent.iso';
+  const nodePhrase = counts.total > 0
+    ? (counts.knownRoles === counts.total
+      ? `${counts.total} configured node${counts.total === 1 ? '' : 's'} (${counts.controlPlane} control plane, ${counts.workers} worker${counts.workers === 1 ? '' : 's'})`
+      : `${counts.total} configured node${counts.total === 1 ? '' : 's'}`)
+    : 'all configured target nodes';
+  return {
+    title: 'Bootable ISO successfully generated',
+    fileName,
+    sizeLabel: size,
+    archLabel: arch,
+    metaLine: [size, arch].filter(Boolean).join(' · '),
+    counts,
+    nodePhrase,
+    steps: [
+      'Download the generated ISO.',
+      'Mount the ISO using your server\'s virtual media, USB drive or hypervisor.',
+      `Boot ${nodePhrase} from the ISO.`,
+      'Return here and select Start monitoring.'
+    ],
+    diskWarning: 'Booting the installation ISO can overwrite target disks. Confirm you are booting the intended machines.',
+    persistenceNote: 'Keep Preflight running during installation. Your current installation workspace is not persistent across pod replacement.'
+  };
+}
+
 /**
  * Map job + monitor + verify into compact stage rows for the shared workflow panel pattern.
+ * Status labels only — no fabricated percentages.
  */
 export function buildInstallStageRows({
   job = null,
@@ -49,7 +112,8 @@ export function buildInstallStageRows({
       if (isoReady && ['complete', 'installing', 'bootstrap', 'waiting_for_hosts'].includes(monitorStatus)) {
         return 'done';
       }
-      if (isoReady) return 'ready';
+      // ISO exists; machines have not been confirmed booted — Waiting, not a fake %.
+      if (isoReady) return 'waiting';
       return 'pending';
     }
     if (id === 'monitor') {
@@ -73,11 +137,12 @@ export function buildInstallStageRows({
     return 'pending';
   };
 
-  const labelFor = (id, state) => {
+  const labelFor = (state) => {
     if (state === 'done') return 'Complete';
     if (state === 'active') return 'Running';
     if (state === 'failed') return 'Failed';
     if (state === 'ready') return 'Ready';
+    if (state === 'waiting') return 'Waiting';
     return 'Pending';
   };
 
@@ -87,8 +152,9 @@ export function buildInstallStageRows({
       id,
       label: ISO_PHASE_LABELS[id],
       state,
-      statusLabel: labelFor(id, state),
-      percent: state === 'done' ? 100 : state === 'active' ? 55 : state === 'ready' ? 10 : 0,
+      statusLabel: labelFor(state),
+      // Kept for older callers; UI must not render fabricated progress percentages.
+      percent: null,
       detail: id === 'monitor' && monitorStatus !== 'idle'
         ? (MONITOR_STATUSES[monitorStatus] || monitorStatus)
         : (id === 'verify' && verifyStatus !== 'idle'
@@ -116,7 +182,8 @@ export function resolveInstallOpenShiftPrimaryAction({
   assessment = null,
   monitor = null,
   verification = null,
-  busy = ''
+  busy = '',
+  downloadInitiated = false
 } = {}) {
   if (monitor?.active && busy !== 'cancel') {
     return {
@@ -144,12 +211,22 @@ export function resolveInstallOpenShiftPrimaryAction({
       title: 'Read-only verification using the generated kubeconfig and a compatible oc.'
     };
   }
+  // After successful generation: Download is primary until the operator starts a download.
+  // After download is initiated, emphasize Start monitoring — do not assume machines have booted.
+  if (isoReady && !monitor?.active && monitorStatus !== 'complete' && !downloadInitiated) {
+    return {
+      phase: INSTALL_PRIMARY.download_iso,
+      label: 'Download ISO',
+      disabled: false,
+      title: 'Download the generated Agent ISO. Mount it and boot the target machines before Start monitoring.'
+    };
+  }
   if (isoReady && !monitor?.active && monitorStatus !== 'complete') {
     return {
       phase: INSTALL_PRIMARY.start_monitoring,
       label: monitorStatus === 'stopped' ? 'Resume monitoring' : 'Start monitoring',
       disabled: false,
-      title: 'Run openshift-install agent wait-for against this installation workspace. Stopping later does not stop the cluster install.'
+      title: 'Run openshift-install agent wait-for after you have booted the target machines from the ISO. Stopping later does not stop the cluster install.'
     };
   }
   if (isoReady) {
@@ -268,9 +345,8 @@ export function buildInstallOpenShiftExecutionSummary({
       }
       : null,
     detail: '',
-    message: persistence?.persistent === false
-      ? 'This Preflight instance stores installation workspaces ephemerally. Finish download and monitoring before a restart, or configure persistent ISO storage.'
-      : '',
+    // Persistence is shown once on the ISO completion card / console notice — not again here.
+    message: '',
     planVisible: false,
     editOperation: 'install-openshift'
   };

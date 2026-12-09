@@ -1,13 +1,16 @@
 /**
- * O5.2 — Install OpenShift execution body for the shared Bootstrap Console.
- * Renders installation stages + stage actions only. Does not recreate console chrome.
+ * O5.2 / O5.2.2 — Install OpenShift execution body for the shared Bootstrap Console.
+ * Renders installation stages + completion guidance. Primary actions live in the
+ * shared console toolbar; this body must not duplicate Generate / Download / Start monitoring.
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Spinner } from '@patternfly/react-core';
 import { agentRequestBody, agentApiErrors } from './installOpenShiftOps.mjs';
 import InstallOpenShiftOperations from './InstallOpenShiftOperations.jsx';
+import { useConfirmDialog } from './useConfirmDialog.jsx';
 import {
   buildInstallStageRows,
+  buildIsoCompletionGuide,
   currentInstallStage,
   resolveInstallOpenShiftPrimaryAction,
   INSTALL_PRIMARY
@@ -27,10 +30,12 @@ export default function InstallIsoConsole({
   const [job, setJob] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
+  const [downloadInitiated, setDownloadInitiated] = useState(false);
   const [expanded, setExpanded] = useState(true);
   const pollRef = useRef(null);
   const onSnapshotRef = useRef(onSnapshot);
   onSnapshotRef.current = onSnapshot;
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog();
   const body = useCallback(() => agentRequestBody(getBody(), disconnected), [getBody, disconnected]);
 
   const stopPoll = () => {
@@ -42,7 +47,7 @@ export default function InstallIsoConsole({
 
   const actionsRef = useRef({});
 
-  const publish = useCallback((nextJob, nextAssessment, nextBusy, nextError) => {
+  const publish = useCallback((nextJob, nextAssessment, nextBusy, nextError, nextDownloadInitiated) => {
     if (!onSnapshotRef.current) return;
     const rows = buildInstallStageRows({
       job: nextJob,
@@ -60,11 +65,13 @@ export default function InstallIsoConsole({
         assessment: nextAssessment,
         monitor: nextJob?.monitor,
         verification: nextJob?.verification,
-        busy: nextBusy
+        busy: nextBusy,
+        downloadInitiated: nextDownloadInitiated
       }),
       logText: nextJob?.monitor?.logTail || nextJob?.logTail || '',
       error: nextError || '',
       persistence: nextJob?.persistence || null,
+      downloadInitiated: nextDownloadInitiated,
       actions: actionsRef.current
     });
   }, []);
@@ -80,13 +87,13 @@ export default function InstallIsoConsole({
       setAssessment(json);
       const nextError = json.ok ? '' : (json.message || agentApiErrors(JSON.stringify(json), res.status)[0]);
       setError(nextError);
-      publish(job, json, busy, nextError);
+      publish(job, json, busy, nextError, downloadInitiated);
     } catch {
       const nextError = 'ISO readiness could not be assessed.';
       setError(nextError);
-      publish(job, assessment, busy, nextError);
+      publish(job, assessment, busy, nextError, downloadInitiated);
     }
-  }, [body, media, fingerprint, job, busy, assessment, publish]);
+  }, [body, media, fingerprint, job, busy, assessment, publish, downloadInitiated]);
 
   useEffect(() => { refreshAssessment(); }, [refreshAssessment]);
   useEffect(() => () => stopPoll(), []);
@@ -103,19 +110,20 @@ export default function InstallIsoConsole({
             && json.verification?.status !== 'running') {
             setBusy((prev) => (prev === 'generate' ? '' : prev));
           }
-          publish(json, assessment, busy, error);
+          publish(json, assessment, busy, error, downloadInitiated);
         }
       } catch { /* keep polling */ }
     }, 1500);
   };
 
   useEffect(() => {
-    publish(job, assessment, busy, error);
-  }, [job, assessment, busy, error, publish]);
+    publish(job, assessment, busy, error, downloadInitiated);
+  }, [job, assessment, busy, error, downloadInitiated, publish]);
 
   const generate = async () => {
     setBusy('generate');
     setError('');
+    setDownloadInitiated(false);
     try {
       const res = await fetch('/api/openshift-agent/iso/generate', {
         method: 'POST',
@@ -138,9 +146,20 @@ export default function InstallIsoConsole({
     }
   };
 
+  const regenerate = async () => {
+    const ok = await askConfirm({
+      title: 'Regenerate bootable ISO?',
+      message: 'This replaces the ISO in the current installation workspace. Download the existing ISO first if you still need it. Concurrency protections stay in place — a generation already running cannot be started again.',
+      confirmLabel: 'Regenerate ISO',
+      danger: true
+    });
+    if (ok) await generate();
+  };
+
   const downloadIso = async () => {
     if (!job?.installationId) return;
     setBusy('download');
+    setDownloadInitiated(true);
     try {
       const res = await fetch(`/api/openshift-agent/iso/download/${encodeURIComponent(job.installationId)}`);
       if (!res.ok) {
@@ -235,6 +254,7 @@ export default function InstallIsoConsole({
 
   actionsRef.current = {
     generate,
+    regenerate,
     downloadIso,
     startMonitoring: () => startMonitoring({ resume: job?.monitor?.status === 'stopped' }),
     stopMonitoring,
@@ -258,16 +278,106 @@ export default function InstallIsoConsole({
   });
   const current = currentInstallStage(rows);
   const summary = job?.verification?.summary || job?.summary;
+  const isoReady = job?.state === 'complete' && job?.iso?.ready;
+  const cfg = (() => {
+    try { return getBody?.() || {}; } catch { return {}; }
+  })();
+  const guide = isoReady
+    ? buildIsoCompletionGuide({
+      nodes: cfg.nodes,
+      iso: job.iso,
+      architecture: job.architecture || job.iso?.architecture || assessment?.architecture
+    })
+    : null;
+  const showPersistence = job?.persistence?.persistent === false;
+  const badgeState = rows.some((r) => r.state === 'failed')
+    ? 'failed'
+    : rows.some((r) => r.state === 'active')
+      ? 'running'
+      : isoReady
+        ? 'complete'
+        : 'ready';
 
   return (
     <div data-testid="install-iso-console">
-      {job?.persistence?.persistent === false && (
+      {confirmDialog}
+
+      {isoReady && guide && (
+        <section
+          data-testid="install-iso-complete"
+          style={{
+            marginBottom: 12,
+            padding: '14px 16px',
+            border: `1px solid ${borderColor}`,
+            borderRadius: 8,
+            background: '#fff'
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15 }}>
+            <span aria-hidden="true" style={{ color: '#3e8635', fontSize: 18 }}>✓</span>
+            <span>{guide.title}</span>
+          </div>
+          <div style={{ display: 'flex', gap: 10, marginTop: 10, alignItems: 'flex-start' }}>
+            <span aria-hidden="true" style={{ fontSize: 22, lineHeight: 1 }}>💿</span>
+            <div>
+              <div data-testid="install-iso-filename" style={{ fontWeight: 700 }}>{guide.fileName}</div>
+              {guide.metaLine ? (
+                <div data-testid="install-iso-meta" style={{ fontSize: 13, color: mutedTextColor }}>{guide.metaLine}</div>
+              ) : null}
+            </div>
+          </div>
+          <div style={{ marginTop: 12 }}>
+            <div style={{ fontWeight: 700, marginBottom: 4 }}>Next steps</div>
+            <ol data-testid="install-iso-next-steps" style={{ margin: '0 0 0 18px', padding: 0, fontSize: 13 }}>
+              {guide.steps.map((step) => (
+                <li key={step} style={{ marginBottom: 4 }}>{step}</li>
+              ))}
+            </ol>
+          </div>
+          <div role="status" data-testid="install-iso-disk-warning" style={{ marginTop: 8, fontSize: 13, color: '#8a6d3b' }}>
+            ⚠ {guide.diskWarning}
+          </div>
+          <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Button
+              variant={downloadInitiated ? 'secondary' : 'primary'}
+              data-testid="install-iso-download"
+              onClick={downloadIso}
+              isDisabled={Boolean(busy)}
+            >
+              {busy === 'download' ? <Spinner size="md" /> : null} Download ISO
+            </Button>
+            <Button
+              variant={downloadInitiated ? 'primary' : 'secondary'}
+              data-testid="install-iso-monitor-start"
+              onClick={() => startMonitoring({ resume: job?.monitor?.status === 'stopped' })}
+              isDisabled={Boolean(busy) || Boolean(job?.monitor?.active)}
+            >
+              {job?.monitor?.status === 'stopped' ? 'Resume monitoring' : 'Start monitoring'}
+            </Button>
+          </div>
+          {showPersistence ? (
+            <div role="status" data-testid="install-persistence-warning" style={{ marginTop: 10, fontSize: 12, color: mutedTextColor }}>
+              {guide.persistenceNote}
+            </div>
+          ) : (
+            <div style={{ marginTop: 10, fontSize: 12, color: mutedTextColor }}>
+              Keep Preflight running while you boot machines and monitor the installation.
+            </div>
+          )}
+        </section>
+      )}
+
+      {!isoReady && showPersistence && (
         <div role="status" data-testid="install-persistence-warning" style={{ marginBottom: 10, fontSize: 13, color: '#8a6d3b' }}>
           {job.persistence.warning}
         </div>
       )}
 
-      <section className={`ado-workflow-panel${expanded ? ' is-open' : ''}`} data-testid="install-progress-panel">
+      <section
+        className={`ado-workflow-panel ado-install-progress${expanded ? ' is-open' : ''}`}
+        data-testid="install-progress-panel"
+        data-install-progress="true"
+      >
         <button
           type="button"
           className="ado-workflow-toggle"
@@ -276,16 +386,16 @@ export default function InstallIsoConsole({
         >
           <span className="ado-workflow-chevron" aria-hidden="true">{expanded ? '▾' : '▸'}</span>
           <span className="ado-workflow-title">Installation progress</span>
-          <span className={`ado-workflow-badge is-${rows.some((r) => r.state === 'failed') ? 'failed' : rows.some((r) => r.state === 'active') ? 'running' : 'ready'}`}>
+          <span className={`ado-workflow-badge is-${badgeState}`}>
             {rows.find((r) => r.id === current)?.statusLabel || 'Ready'}
           </span>
         </button>
         {expanded && (
-          <ol className="ado-workflow-list" data-testid="install-iso-phases">
+          <ol className="ado-workflow-list ado-install-progress-list" data-testid="install-iso-phases">
             {rows.map((row) => (
               <li
                 key={row.id}
-                className={`is-${row.state === 'done' ? 'done' : row.state === 'failed' ? 'failed' : row.state === 'active' ? 'running' : ''}`}
+                className={`is-${row.state === 'done' ? 'done' : row.state === 'failed' ? 'failed' : row.state === 'active' ? 'running' : row.state === 'waiting' ? 'waiting' : ''}`}
                 data-testid={`install-iso-phase-${row.id}`}
                 data-state={row.state}
                 style={row.state === 'done' && row.id !== current ? { opacity: 0.85 } : undefined}
@@ -294,41 +404,29 @@ export default function InstallIsoConsole({
                   {row.state === 'done' ? '✓' : row.state === 'failed' ? '!' : ''}
                 </span>
                 <span className="ado-workflow-name">{row.label}</span>
-                <span className="ado-workflow-status-label" style={{ fontSize: 12, opacity: 0.85, minWidth: 72 }}>
+                <span className="ado-workflow-status-label" data-testid={`install-iso-phase-${row.id}-status`}>
                   {row.statusLabel}
                 </span>
-                <span className="ado-workflow-track" role="progressbar" aria-valuenow={row.percent} aria-valuemin={0} aria-valuemax={100}>
-                  <span className="ado-workflow-fill" style={{ width: `${row.percent}%` }} />
-                </span>
-                <span className="ado-workflow-pct">{row.percent}%</span>
               </li>
             ))}
           </ol>
         )}
       </section>
 
+      {/*
+        Pre-ISO: keep Generate here for discoverability (toolbar primary mirrors it).
+        After ISO ready: Download / Start monitoring live on the completion card + shared toolbar only.
+        Regenerate ISO is under Actions (with confirmation). No second Start monitoring row.
+      */}
       <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        <Button
-          variant="primary"
-          data-testid="install-iso-generate"
-          isDisabled={busy === 'generate' || !assessment?.ok || Boolean(job?.state === 'generating')}
-          onClick={generate}
-        >
-          {busy === 'generate' ? <Spinner size="md" /> : null} Generate ISO
-        </Button>
-        {job?.iso?.ready && (
-          <Button variant="secondary" data-testid="install-iso-download" onClick={downloadIso} isDisabled={Boolean(busy)}>
-            Download ISO
-          </Button>
-        )}
-        {job?.iso?.ready && !job?.monitor?.active && (
+        {!isoReady && (
           <Button
-            variant="secondary"
-            data-testid="install-iso-monitor-start"
-            onClick={() => startMonitoring({ resume: job?.monitor?.status === 'stopped' })}
-            isDisabled={Boolean(busy)}
+            variant="primary"
+            data-testid="install-iso-generate"
+            isDisabled={busy === 'generate' || !assessment?.ok || Boolean(job?.state === 'generating')}
+            onClick={generate}
           >
-            {job?.monitor?.status === 'stopped' ? 'Resume monitoring' : 'Start monitoring'}
+            {busy === 'generate' ? <Spinner size="md" /> : null} Generate ISO
           </Button>
         )}
         {job?.monitor?.active && (
@@ -352,9 +450,11 @@ export default function InstallIsoConsole({
           </>
         )}
       </div>
-      <div style={{ marginTop: 6, fontSize: 12, color: mutedTextColor }}>
-        Stop monitoring detaches Preflight from wait-for only. It does not stop the cluster installation on the machines.
-      </div>
+      {(job?.monitor?.active || job?.monitor?.status === 'stopped' || job?.monitor?.status === 'complete') && (
+        <div style={{ marginTop: 6, fontSize: 12, color: mutedTextColor }}>
+          Stop monitoring detaches Preflight from wait-for only. It does not stop the cluster installation on the machines.
+        </div>
+      )}
 
       {summary && (
         <div data-testid="install-completion-summary" style={{ marginTop: 12, fontSize: 13 }}>

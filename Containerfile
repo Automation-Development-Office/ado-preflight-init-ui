@@ -1,15 +1,18 @@
 FROM registry.access.redhat.com/ubi9/nodejs-20 AS build
 WORKDIR /opt/app-root/src
-COPY package.json index.html README.md known-bugs.md ./
-COPY ado-logo-redhat.png ./
-COPY public ./public
+# This stage runs as UID 1001. COPY --chown so that user owns the tree (mode 0600
+# host files would be unreadable if left root-owned). Do not chmod here: 1001 cannot
+# change permissions on root-owned COPY layers.
+COPY --chown=1001:0 package.json index.html README.md known-bugs.md ./
+COPY --chown=1001:0 ado-logo-redhat.png ./
+COPY --chown=1001:0 public ./public
 # App.jsx imports ../git-tls.js, ../git-providers.js, and ../component-selection.js.
 # In this stage the project root is /opt/app-root/src, and src/ is copied
 # underneath it, so those files must sit next to package.json for relative imports.
-COPY git-tls.js ./git-tls.js
-COPY git-providers.js ./git-providers.js
-COPY component-selection.js ./component-selection.js
-COPY src ./src
+COPY --chown=1001:0 git-tls.js ./git-tls.js
+COPY --chown=1001:0 git-providers.js ./git-providers.js
+COPY --chown=1001:0 component-selection.js ./component-selection.js
+COPY --chown=1001:0 src ./src
 # npm 10.8.2 in this image crashes on peer resolution (edgesOut). npm 11 does not.
 # hash -r drops the shell's cached /usr/bin/npm from the line above.
 RUN npm install -g npm@11 && hash -r && npm install && npm run build

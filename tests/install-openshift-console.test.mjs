@@ -5,6 +5,9 @@ import {
   buildInstallStageRows,
   resolveInstallOpenShiftPrimaryAction,
   buildInstallOpenShiftExecutionSummary,
+  buildIsoCompletionGuide,
+  countInstallNodes,
+  formatIsoBytes,
   BOOTSTRAP_ONLY_CONTROLS,
   SHARED_CONSOLE_CONTROLS,
   INSTALL_PRIMARY
@@ -23,6 +26,61 @@ test('stage rows mark ISO generation ready when assessment passes', () => {
   assert.equal(rows.find((r) => r.id === 'monitor')?.state, 'pending');
 });
 
+test('O5.2.2 stage rows use lifecycle labels and never fabricate percentages', () => {
+  const rows = buildInstallStageRows({
+    assessment: { ok: true },
+    job: {
+      state: 'complete',
+      iso: { ready: true, fileName: 'agent.x86_64.iso', bytes: 1610612736 },
+      phases: { prepare_tools: 'complete', generate_config: 'complete', generate_iso: 'complete' }
+    },
+    monitor: { status: 'idle', active: false }
+  });
+  assert.equal(rows.length, 6);
+  assert.equal(rows.find((r) => r.id === 'boot_machines')?.state, 'waiting');
+  assert.equal(rows.find((r) => r.id === 'boot_machines')?.statusLabel, 'Waiting');
+  assert.equal(rows.find((r) => r.id === 'monitor')?.statusLabel, 'Ready');
+  for (const row of rows) {
+    assert.equal(row.percent, null, `${row.id} must not expose a fabricated percent`);
+  }
+});
+
+test('O5.2.2 completion guide counts nodes and warns about disk overwrite', () => {
+  const nodes = [
+    { role: 'master' }, { role: 'master' }, { role: 'master' },
+    { role: 'worker' }, { role: 'worker' }, { role: 'worker' },
+    { role: 'worker' }, { role: 'worker' }
+  ];
+  assert.deepEqual(countInstallNodes(nodes), {
+    controlPlane: 3, workers: 5, total: 8, knownRoles: 8
+  });
+  assert.equal(formatIsoBytes(1610612736), '1.50 GB');
+  const guide = buildIsoCompletionGuide({
+    nodes,
+    iso: { fileName: 'agent.x86_64.iso', bytes: 1610612736, architecture: 'x86_64' }
+  });
+  assert.equal(guide.title, 'Bootable ISO successfully generated');
+  assert.equal(guide.fileName, 'agent.x86_64.iso');
+  assert.equal(guide.metaLine, '1.50 GB · x86_64');
+  assert.match(guide.steps[2], /8 configured nodes \(3 control plane, 5 workers\)/);
+  assert.match(guide.diskWarning, /overwrite target disks/i);
+  assert.match(guide.persistenceNote, /not persistent across pod replacement/i);
+});
+
+test('O5.2.2 primary action prefers Download until download is initiated', () => {
+  const base = {
+    job: { state: 'complete', iso: { ready: true } },
+    assessment: { ok: true },
+    monitor: { active: false, status: 'idle' }
+  };
+  const before = resolveInstallOpenShiftPrimaryAction({ ...base, downloadInitiated: false });
+  assert.equal(before.phase, INSTALL_PRIMARY.download_iso);
+  assert.equal(before.label, 'Download ISO');
+  const after = resolveInstallOpenShiftPrimaryAction({ ...base, downloadInitiated: true });
+  assert.equal(after.phase, INSTALL_PRIMARY.start_monitoring);
+  assert.equal(after.label, 'Start monitoring');
+});
+
 test('primary action is Stop monitoring while monitor is active', () => {
   const primary = resolveInstallOpenShiftPrimaryAction({
     job: { state: 'complete', iso: { ready: true } },
@@ -38,12 +96,15 @@ test('execution summary uses Install OpenShift mode for shared ExecutionSummary'
     clusterName: 'ocp-dev',
     release: '4.22.24',
     installationId: 'iso-1',
-    job: { state: 'complete', iso: { ready: true } }
+    job: { state: 'complete', iso: { ready: true } },
+    persistence: { persistent: false, warning: 'ephemeral' }
   });
   assert.equal(summary.mode, 'install-openshift');
   assert.equal(summary.operation, 'Install OpenShift');
   assert.equal(summary.environment, 'ocp-dev');
   assert.equal(summary.simulation, false);
+  assert.equal(summary.message, '', 'persistence notice must not repeat in Execution Summary');
+  assert.ok(summary.statusRows.some((r) => r.id === 'persistence'));
 });
 
 test('shared vs bootstrap-only control inventory is explicit', () => {
@@ -95,10 +156,24 @@ test('App.jsx reuses Bootstrap Console for Install OpenShift Step 6', () => {
   assert.match(app, /ado-simulation-toggle/);
   assert.match(app, /assistant-workflow-preview/);
   assert.match(app, /install-openshift-primary/);
+  assert.match(app, /install-openshift-action-regenerate/);
+  assert.match(app, /Regenerate ISO/);
   // App must not declare a second Advanced test id; InstallIsoConsole owns the one section
   assert.doesNotMatch(
     app,
     /data-testid="install-openshift-step6-advanced"/,
     'App must not add a second Advanced block; InstallIsoConsole owns one'
   );
+});
+
+test('InstallIsoConsole ships O5.2.2 completion card without fabricated percent UI', () => {
+  const src = readFileSync(new URL('../src/InstallIsoConsole.jsx', import.meta.url), 'utf8');
+  assert.match(src, /install-iso-complete/);
+  assert.match(src, /buildIsoCompletionGuide/);
+  assert.match(src, /install-iso-next-steps/);
+  assert.match(src, /install-iso-disk-warning/);
+  assert.match(src, /downloadInitiated/);
+  assert.match(src, /regenerate/);
+  assert.doesNotMatch(src, /ado-workflow-pct|aria-valuenow=\{.*percent/);
+  assert.doesNotMatch(src, /%\s*<\/span>/);
 });

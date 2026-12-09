@@ -61,10 +61,16 @@ Step 5 Review (compact) ──► Step 6 Installation Console
 | Variable | Purpose |
 |---|---|
 | `PREFLIGHT_ISO_DIR` | Installation workspace root |
+| `PREFLIGHT_ISO_PERSISTENT` | Must be `true` for the UI/API to report durable storage (set by `restart_pod.sh` / OpenShift when a host mount or PVC backs the tree). An absolute `PREFLIGHT_ISO_DIR` alone does **not** imply persistence. |
 | `PREFLIGHT_ISO_RESERVE_BYTES` / `PREFLIGHT_ISO_PEAK_BYTES` | Storage precheck overrides |
 | `PREFLIGHT_ISO_MAX_BYTES` | Max ISO size served |
 | `PREFLIGHT_ISO_TIMEOUT_MS` | Wall-clock kill for the installer |
 | `PREFLIGHT_ISO_INSTALLER_PATH` | Test-only fixture installer |
+| `PREFLIGHT_TOOLS_DIR` | Managed installation tools root (installer / oc / oc-mirror) |
+
+### Persistence (O5.2.3)
+
+Local Podman: `restart_pod.sh` bind-mounts host state dirs to `/var/lib/ado-preflight/installations` and `/var/lib/ado-preflight/install-tools` (defaults under `~/.local/state/ado-preflight-init/`), separate from Run History. OpenShift: same paths under the workspace PVC (`/workspace/installations`, `/workspace/install-tools`) with `PREFLIGHT_ISO_PERSISTENT=true`. Migrate a live ephemeral workspace with `scripts/migrate-install-workspace.sh` before the first persistent rebuild.
 
 ## UI
 

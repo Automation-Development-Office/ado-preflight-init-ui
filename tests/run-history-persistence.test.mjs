@@ -432,9 +432,11 @@ const bash = (body, env = {}) => spawnSync('bash', ['-lc', `set -euo pipefail; s
   env: { ...process.env, ...env }
 });
 
-test('restart_pod.sh mounts only the history directory, outside the repo, group-writable, no relabel', () => {
+test('restart_pod.sh mounts history outside the repo, group-writable, no relabel (install mounts are separate)', () => {
   const text = fs.readFileSync(script, 'utf8');
   assert.match(text, /"\$\{HISTORY_MOUNT\[@\]\}"/);
+  assert.match(text, /"\$\{INSTALLATIONS_MOUNT\[@\]\}"/);
+  assert.match(text, /"\$\{INSTALL_TOOLS_MOUNT\[@\]\}"/);
   assert.doesNotMatch(text, /-v\s+"?\$\{?(?:PWD|HOME|WORKSPACE)[^"]*:\/workspace/);
   const code = text.split('\n').filter((l) => !/^\s*#/.test(l)).join('\n');
   assert.doesNotMatch(code, /:Z\b|:z\b/, 'must not relabel a directory the operator owns');

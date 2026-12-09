@@ -20,6 +20,17 @@ BIND_ADDR="${BIND_ADDR:-}"
 # logs, redacted config, result and metadata. Never the working directory, vault files or kubeconfig.
 HISTORY_CONTAINER_DIR="/var/lib/ado-preflight/history"
 
+# Installation workspaces (ISO, installer state, auth) and managed tools survive replacement the
+# same way. Defaults under ~/.local/state/ado-preflight-init/. Overrides:
+#   ADO_PREFLIGHT_INSTALLATIONS_DIR  absolute path, or "none" to keep installations container-local
+#   ADO_PREFLIGHT_INSTALL_TOOLS_DIR  absolute path, or "none" to keep tools container-local
+INSTALLATIONS_CONTAINER_DIR="/var/lib/ado-preflight/installations"
+INSTALL_TOOLS_CONTAINER_DIR="/var/lib/ado-preflight/install-tools"
+
+# Emergency only: allow replacing a container that still has unpersisted installation data.
+# Prefer scripts/migrate-install-workspace.sh first.
+ADO_PREFLIGHT_ALLOW_DESTROY_INSTALL_WORKSPACE="${ADO_PREFLIGHT_ALLOW_DESTROY_INSTALL_WORKSPACE:-}"
+
 listeners_on_port() {
   local port="$1"
   if ! command -v ss >/dev/null 2>&1; then
@@ -65,6 +76,23 @@ probe_url() {
   printf 'http://%s:%s/\n' "${host}" "${PORT}"
 }
 
+print_build_identity() {
+  local branch sha dirty
+  if ! command -v git >/dev/null 2>&1 || ! git rev-parse --git-dir >/dev/null 2>&1; then
+    echo "Build identity: (not a git checkout)"
+    return 0
+  fi
+  branch="$(git rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)"
+  sha="$(git rev-parse --short=12 HEAD 2>/dev/null || echo unknown)"
+  if [[ -n "$(git status --porcelain 2>/dev/null || true)" ]]; then
+    dirty="dirty"
+  else
+    dirty="clean"
+  fi
+  echo "Build identity: branch=${branch} commit=${sha} tree=${dirty}"
+  echo "  (Git staging and commits stay under operator control — this script does not mutate Git.)"
+}
+
 # Prints the host history directory, or nothing when persistence is disabled.
 history_host_dir() {
   local requested="${ADO_PREFLIGHT_HISTORY_DIR:-}"
@@ -79,17 +107,42 @@ history_host_dir() {
   esac
 }
 
+installations_host_dir() {
+  local requested="${ADO_PREFLIGHT_INSTALLATIONS_DIR:-}"
+  case "${requested}" in
+    none|NONE|off|OFF) return 0 ;;
+    "") printf '%s\n' "${XDG_STATE_HOME:-${HOME}/.local/state}/ado-preflight-init/installations" ;;
+    /*) printf '%s\n' "${requested}" ;;
+    *)
+      echo "ADO_PREFLIGHT_INSTALLATIONS_DIR must be an absolute path or \"none\" (got: ${requested})" >&2
+      return 2
+      ;;
+  esac
+}
+
+install_tools_host_dir() {
+  local requested="${ADO_PREFLIGHT_INSTALL_TOOLS_DIR:-}"
+  case "${requested}" in
+    none|NONE|off|OFF) return 0 ;;
+    "") printf '%s\n' "${XDG_STATE_HOME:-${HOME}/.local/state}/ado-preflight-init/install-tools" ;;
+    /*) printf '%s\n' "${requested}" ;;
+    *)
+      echo "ADO_PREFLIGHT_INSTALL_TOOLS_DIR must be an absolute path or \"none\" (got: ${requested})" >&2
+      return 2
+      ;;
+  esac
+}
+
 # Rootless podman maps container root to this user and container group 0 to this user's primary
 # group. The image user is 1001 in group 0, so a directory owned by this user with group rwx
-# (0770) is writable from the container without relabeling or changing ownership. Files the
-# container creates are group read/write, so this user can still read and delete them.
+# (0770) is writable from the container without relabeling or changing ownership. Owner-only
+# 0700 is not compatible with that mapping: the container process runs as a different host UID.
 # SELinux: this script already runs the container with label=disable on Fedora, so no :Z relabel
 # is used (it would relabel a directory the operator owns).
 prepare_history_dir() {
   local dir="$1"
   mkdir -p "${dir}"
   chmod 0770 "${dir}"
-  # Group access is what lets the container user write here, so say so when the group is shared.
   local group members
   group="$(id -gn 2>/dev/null || true)"
   members="$(getent group "${group}" 2>/dev/null | cut -d: -f4 || true)"
@@ -99,7 +152,23 @@ prepare_history_dir() {
   fi
 }
 
-# Prints "-v host:container -e ..." arguments, one per line, or nothing when disabled.
+# Same rootless mapping as history. Installation trees hold ISO, installer state and credentials —
+# keep the shared-group warning louder. Do not chmod -R (would broaden modes on existing files).
+prepare_install_state_dir() {
+  local dir="$1"
+  local label="$2"
+  mkdir -p "${dir}"
+  chmod 0770 "${dir}"
+  local group members
+  group="$(id -gn 2>/dev/null || true)"
+  members="$(getent group "${group}" 2>/dev/null | cut -d: -f4 || true)"
+  if [[ -n "${members}" && "${members}" != "$(id -un)" ]]; then
+    echo "Warning: ${label} in ${dir} is group-writable (0770) for rootless Podman UID mapping." >&2
+    echo "         Primary group \"${group}\" has other members (${members}). Prefer a private primary group." >&2
+    echo "         Owner-only 0700 is not writable by container UID 1001 under rootless mapping." >&2
+  fi
+}
+
 history_mount_args() {
   local dir
   dir="$(history_host_dir)" || return $?
@@ -111,8 +180,143 @@ history_mount_args() {
     "-e" "ADO_PREFLIGHT_HISTORY_GROUP_ACCESS=true"
 }
 
+installations_mount_args() {
+  local dir
+  dir="$(installations_host_dir)" || return $?
+  [[ -n "${dir}" ]] || return 0
+  printf '%s\n' \
+    "-v" "${dir}:${INSTALLATIONS_CONTAINER_DIR}" \
+    "-e" "PREFLIGHT_ISO_DIR=${INSTALLATIONS_CONTAINER_DIR}" \
+    "-e" "PREFLIGHT_ISO_PERSISTENT=true"
+}
+
+install_tools_mount_args() {
+  local dir
+  dir="$(install_tools_host_dir)" || return $?
+  [[ -n "${dir}" ]] || return 0
+  printf '%s\n' \
+    "-v" "${dir}:${INSTALL_TOOLS_CONTAINER_DIR}" \
+    "-e" "PREFLIGHT_TOOLS_DIR=${INSTALL_TOOLS_CONTAINER_DIR}"
+}
+
+# True when the named container already bind-mounts destination path from the host.
+container_mount_covers() {
+  local dest="$1"
+  podman inspect --format '{{range .Mounts}}{{.Destination}}{{"\n"}}{{end}}' "${NAME}" 2>/dev/null \
+    | grep -qx "${dest}"
+}
+
+# Installation ids (iso-*) present under a host or container path. Names only — no secrets.
+list_installation_ids_in() {
+  local root="$1"
+  [[ -d "${root}" ]] || return 0
+  find "${root}" -mindepth 1 -maxdepth 1 -type d -name 'iso-*' -printf '%f\n' 2>/dev/null | sort
+}
+
+container_list_installation_ids() {
+  podman exec "${NAME}" sh -c '
+    for d in /var/lib/ado-preflight/installations /workspace/installations; do
+      if [ -d "$d" ]; then find "$d" -mindepth 1 -maxdepth 1 -type d -name "iso-*" -printf "%f\n" 2>/dev/null; fi
+    done
+  ' 2>/dev/null | sort -u
+}
+
+container_has_managed_tools() {
+  podman exec "${NAME}" sh -c '
+    for d in /var/lib/ado-preflight/install-tools/managed /workspace/install-tools/managed; do
+      if [ -d "$d" ] && [ -n "$(find "$d" -type f 2>/dev/null | head -1)" ]; then exit 0; fi
+    done
+    exit 1
+  ' >/dev/null 2>&1
+}
+
+host_has_managed_tools() {
+  local dir="$1"
+  [[ -d "${dir}/managed" ]] || return 1
+  [[ -n "$(find "${dir}/managed" -type f 2>/dev/null | head -1)" ]]
+}
+
+# Refuse to destroy a container that still holds installation workspaces or managed tools
+# that are not already covered by the host persistence directories we are about to mount.
+guard_unpersisted_install_workspace() {
+  if ! podman container exists "${NAME}" >/dev/null 2>&1; then
+    return 0
+  fi
+  if [[ "${ADO_PREFLIGHT_ALLOW_DESTROY_INSTALL_WORKSPACE}" == "true" ]]; then
+    echo "Warning: ADO_PREFLIGHT_ALLOW_DESTROY_INSTALL_WORKSPACE=true — skipping unpersisted install guard." >&2
+    return 0
+  fi
+
+  local host_iso host_tools
+  host_iso="$(installations_host_dir)" || return $?
+  host_tools="$(install_tools_host_dir)" || return $?
+
+  local iso_mounted=0 tools_mounted=0
+  if container_mount_covers "${INSTALLATIONS_CONTAINER_DIR}"; then iso_mounted=1; fi
+  if container_mount_covers "${INSTALL_TOOLS_CONTAINER_DIR}"; then tools_mounted=1; fi
+  # Legacy /workspace bind for whole tree would also persist both; rare for this script.
+  if container_mount_covers "/workspace"; then iso_mounted=1; tools_mounted=1; fi
+
+  local -a container_ids=()
+  local id
+  while IFS= read -r id; do
+    [[ -n "${id}" ]] || continue
+    container_ids+=("${id}")
+  done < <(container_list_installation_ids)
+
+  local missing_ids=()
+  if [[ "${#container_ids[@]}" -gt 0 && "${iso_mounted}" -eq 0 ]]; then
+    if [[ -z "${host_iso}" ]]; then
+      missing_ids=("${container_ids[@]}")
+    else
+      for id in "${container_ids[@]}"; do
+        if [[ ! -f "${host_iso}/${id}/meta.json" ]]; then
+          missing_ids+=("${id}")
+        fi
+      done
+    fi
+  fi
+
+  local tools_at_risk=0
+  if container_has_managed_tools && [[ "${tools_mounted}" -eq 0 ]]; then
+    if [[ -z "${host_tools}" ]] || ! host_has_managed_tools "${host_tools}"; then
+      tools_at_risk=1
+    fi
+  fi
+
+  if [[ "${#missing_ids[@]}" -eq 0 && "${tools_at_risk}" -eq 0 ]]; then
+    if [[ "${#container_ids[@]}" -gt 0 && "${iso_mounted}" -eq 0 ]]; then
+      echo "Install workspaces: host persistence already holds ${container_ids[*]} (container-local copy will be replaced)."
+    fi
+    return 0
+  fi
+
+  echo "Refusing to replace ${NAME}: unpersisted installation data would be lost." >&2
+  echo >&2
+  if [[ "${#missing_ids[@]}" -gt 0 ]]; then
+    echo "Installation IDs still only inside the container (credentials not listed):" >&2
+    for id in "${missing_ids[@]}"; do
+      echo "  - ${id}" >&2
+    done
+  fi
+  if [[ "${tools_at_risk}" -eq 1 ]]; then
+    echo "Managed installation tools under the container are not on the host persistence directory." >&2
+  fi
+  echo >&2
+  echo "Migrate first (leaves the container running):" >&2
+  echo "  ./scripts/migrate-install-workspace.sh" >&2
+  echo "Then re-run ./restart_pod.sh." >&2
+  echo "Emergency override only: ADO_PREFLIGHT_ALLOW_DESTROY_INSTALL_WORKSPACE=true ./restart_pod.sh" >&2
+  return 1
+}
+
 main() {
   cd "$(dirname "${BASH_SOURCE[0]}")"
+
+  print_build_identity
+
+  # Fail fast: never rebuild then discover we cannot replace the container safely.
+  guard_unpersisted_install_workspace || exit $?
 
   bash ./scripts/prepare-ado-ee-archive.sh
 
@@ -151,6 +355,9 @@ main() {
     exit 1
   fi
 
+  # Re-check after a long build in case a new ISO appeared while we built.
+  guard_unpersisted_install_workspace || exit $?
+
   local state="missing"
   if podman container exists "${NAME}" >/dev/null 2>&1; then
     state="$(podman inspect --format '{{.State.Status}}' "${NAME}" 2>/dev/null || echo missing)"
@@ -177,10 +384,8 @@ main() {
     KUBE_MOUNT=(-v "${HOME}/.kube/config:/tmp/kube/config:ro" -e "KUBECONFIG=/tmp/kube/config")
   fi
 
-  # Run History is bind-mounted from the host (see history_host_dir) so it survives container
-  # replacement. /workspace stays on the container filesystem: it holds working directories,
-  # generated repos and per-run scratch files that must not be persisted. `podman rm` / this
-  # script's recreate resets /workspace by design.
+  # Run History — sanitized only. Installations and tools are separate mounts (sensitive).
+  # /workspace stays container-local for Bootstrap scratch; ISO/tools use dedicated dirs.
   HISTORY_MOUNT=()
   history_dir="$(history_host_dir)" || exit $?
   if [[ -n "${history_dir}" ]]; then
@@ -189,6 +394,26 @@ main() {
     echo "Run History: ${history_dir} (persists across container replacement)"
   else
     echo "Run History: container-local (ADO_PREFLIGHT_HISTORY_DIR=none). Lost when the container is replaced."
+  fi
+
+  INSTALLATIONS_MOUNT=()
+  installations_dir="$(installations_host_dir)" || exit $?
+  if [[ -n "${installations_dir}" ]]; then
+    prepare_install_state_dir "${installations_dir}" "installation workspaces"
+    mapfile -t INSTALLATIONS_MOUNT < <(installations_mount_args)
+    echo "Installations: ${installations_dir} → ${INSTALLATIONS_CONTAINER_DIR} (PREFLIGHT_ISO_PERSISTENT=true)"
+  else
+    echo "Installations: container-local (ADO_PREFLIGHT_INSTALLATIONS_DIR=none). Lost when the container is replaced."
+  fi
+
+  INSTALL_TOOLS_MOUNT=()
+  install_tools_dir="$(install_tools_host_dir)" || exit $?
+  if [[ -n "${install_tools_dir}" ]]; then
+    prepare_install_state_dir "${install_tools_dir}" "installation tools"
+    mapfile -t INSTALL_TOOLS_MOUNT < <(install_tools_mount_args)
+    echo "Install tools: ${install_tools_dir} → ${INSTALL_TOOLS_CONTAINER_DIR}"
+  else
+    echo "Install tools: container-local (ADO_PREFLIGHT_INSTALL_TOOLS_DIR=none). Lost when the container is replaced."
   fi
 
   # No --rm: a crash must leave logs we can print. The next run removes this name.
@@ -218,6 +443,8 @@ main() {
     -e ADO_PREFLIGHT_DEPLOY_OPENSHIFT_ENABLED="${ADO_PREFLIGHT_DEPLOY_OPENSHIFT_ENABLED:-true}" \
     "${apply_env[@]}" \
     "${HISTORY_MOUNT[@]}" \
+    "${INSTALLATIONS_MOUNT[@]}" \
+    "${INSTALL_TOOLS_MOUNT[@]}" \
     "${PODMAN_MOUNT[@]}" \
     "${KUBE_MOUNT[@]}" \
     -p "$(publish_spec)" \

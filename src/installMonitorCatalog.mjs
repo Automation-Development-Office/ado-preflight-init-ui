@@ -121,13 +121,15 @@ export function classifyMonitorOutput(text = '', { stage = 'bootstrap' } = {}) {
   return { status: 'unknown', evidence: 'insufficient' };
 }
 
-export function isPersistentIsoRoot(isoRoot = '', env = {}) {
-  const root = String(isoRoot || '');
-  if (String(env.PREFLIGHT_ISO_PERSISTENT || '').toLowerCase() === 'true') return true;
-  if (String(env.PREFLIGHT_ISO_PERSISTENT || '').toLowerCase() === 'false') return false;
-  // Explicit ISO dir outside /tmp is treated as intended persistent storage.
-  if (String(env.PREFLIGHT_ISO_DIR || '').trim()) {
-    return !root.startsWith('/tmp');
-  }
+/**
+ * Whether the deployment has configured durable installation storage.
+ * An absolute PREFLIGHT_ISO_DIR alone is not enough — only an explicit
+ * PREFLIGHT_ISO_PERSISTENT=true (set by restart_pod.sh / OpenShift manifests
+ * when a host mount or PVC backs the tree) reports persistent.
+ */
+export function isPersistentIsoRoot(_isoRoot = '', env = {}) {
+  const flag = String(env.PREFLIGHT_ISO_PERSISTENT || '').toLowerCase();
+  if (flag === 'true' || flag === '1' || flag === 'yes') return true;
+  if (flag === 'false' || flag === '0' || flag === 'no') return false;
   return false;
 }
