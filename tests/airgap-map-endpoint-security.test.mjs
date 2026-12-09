@@ -40,11 +40,11 @@ const CANARY = {
   sshBody: 'AAAAC3NzaC1lZDI1NTE5AAAAICANARYSSHPUBLICKEYDATA0123456789ab',
   trustLine: 'MIIDCANARYTRUSTBUNDLELINE0123456789abcdefghijklmnopqrstuvwxyzABCD',
   trust: '-----BEGIN CERTIFICATE-----\nMIIDCANARYTRUSTBUNDLELINE0123456789abcdefghijklmnopqrstuvwxyzABCD\n-----END CERTIFICATE-----',
-  privateKeyLine: 'b3BlbnNzaC1rZXktdjEAAAAACANARYPRIVATEKEYBODY0123456789abcdef',
-  privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAACANARYPRIVATEKEYBODY0123456789abcdef\n-----END OPENSSH PRIVATE KEY-----',
+  privateKeyLine: 'b3BlbnNzaC1rZXktdjEAAAAAFAKECANARYPRIVATEKEYBODY0123456789abcdef',
+  privateKey: '-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAAFAKECANARYPRIVATEKEYBODY0123456789abcdef\n-----END OPENSSH PRIVATE KEY-----',
   bmcPassword: 'CanaryBmcPassw0rd!x',
-  token: 'sha256~CANARYOPENSHIFTTOKEN0123456789abcdefghij',
-  gitToken: 'ghp_CANARYGITTOKEN0123456789abcdefghijklmn',
+  token: 'sha256~FAKECANARYOPENSHIFTTOKEN0123456789abcdefghij',
+  gitToken: 'ghp_FAKECANARYGITTOKEN0123456789abcdefghijklmn',
   urlCredential: 'canaryuser:CanaryUrlPassw0rd'
 };
 const CANARY_NEEDLES = [
@@ -68,7 +68,7 @@ function agentBody({ method = 'agent', extra = {} } = {}) {
         install_method: method,
         cluster_name: 'edge-1',
         base_domain: 'example.com',
-        openshift_version: '4.20',
+        openshift_version: '4.20.8',
         pull_secret: CANARY.pullSecret,
         ssh_public_key: CANARY.ssh,
         additional_trust_bundle: CANARY.trust,
@@ -194,7 +194,7 @@ test('fallback: the response holds only the allowlisted fields', async () => {
   const allowed = [
     'valid', 'errors', 'warnings', 'mode', 'role', 'companion', 'architectUrl', 'architect',
     'imagesetHint', 'imagesetConfigYaml', 'fieldManual', 'autoshiftAirgap', 'installerPieces',
-    'remote', 'remoteDiffSummary', 'withheld'
+    'remote', 'remoteDiffSummary', 'withheld', 'releasePlan', 'companionReview'
   ];
   assert.deepEqual(Object.keys(json).filter((key) => !allowed.includes(key)), []);
   for (const gone of ['architectState', 'installConfig', 'agentConfig', 'additionalManifests']) {
@@ -213,7 +213,7 @@ test('fallback: the mapping itself still works (imageset, field manual, AutoShif
   assert.match(json.fieldManual, /ADO Airgap installer pieces — edge-1\.example\.com/);
   assert.equal(json.autoshiftAirgap.autoshift, true);
   assert.equal(json.architect.clusterName, 'edge-1');
-  assert.equal(json.architect.version, '4.20.0');
+  assert.equal(json.architect.version, '4.20.8');
   assert.equal(json.architect.nodeCount, 1);
 });
 
@@ -225,9 +225,10 @@ test('fallback: the Agent-Based imageset has no metadata and keeps its supported
   assert.match(json.imagesetConfigYaml, /type: ocp/);
   assert.match(json.imagesetConfigYaml, /graph: true/);
   assert.match(json.imagesetConfigYaml, /additionalImages: \[\]/);
-  // A minor stays a range. It is not turned into one release.
-  assert.match(json.imagesetConfigYaml, /minVersion: '?4\.20\.0'?/);
-  assert.match(json.imagesetConfigYaml, /maxVersion: '?4\.20\.999'?/);
+  // The release the form named, exactly. Never a 4.20.0 to 4.20.999 range.
+  assert.match(json.imagesetConfigYaml, /minVersion: '?4\.20\.8'?/);
+  assert.match(json.imagesetConfigYaml, /maxVersion: '?4\.20\.8'?/);
+  assert.doesNotMatch(json.imagesetConfigYaml, /4\.20\.999/);
   assert.doesNotMatch(json.imagesetConfigYaml, /storageConfig|skipTLS/);
 });
 
@@ -289,17 +290,23 @@ test('companion: no credential is sent to the companion', async () => {
     assert.equal(state.trust.additionalTrustBundle, '');
     // Everything the companion needs to write an imageset is still there.
     assert.equal(state.blueprint.clusterName, 'edge-1');
-    assert.equal(state.version.selectedVersion, '4.20.0');
+    assert.equal(state.version.selectedVersion, '4.20.8');
   }
 });
 
-test('companion: its imageset and manual are used, its install-config and other files are listed by name only', async () => {
+test('companion: its manual is used, its imageset is only a proposal, other files are listed by name only', async () => {
   const { json } = await post(withCompanion.port, agentBody({ method: 'agent_autoshift' }));
   assert.equal(json.mode, 'remote');
   assert.equal(json.companion.configured, true);
   assert.equal(json.companion.origin, `http://127.0.0.1:${companion.port}`);
   assert.match(json.fieldManual, /Field manual for edge-1/);
+  // The final imageset is Preflight's. The companion proposed 4.20.0 to 4.20.0; the form says 4.20.8.
   assert.match(json.imagesetConfigYaml, /stable-4\.20/);
+  assert.match(json.imagesetConfigYaml, /minVersion: '?4\.20\.8'?/);
+  assert.doesNotMatch(json.imagesetConfigYaml, /4\.20\.0\b/);
+  assert.equal(json.companionReview.authoritative, 'preflight');
+  assert.equal(json.companionReview.status, 'conflicts');
+  assert.ok(json.companionReview.conflicts.some((item) => item.kind === 'release'));
   assert.deepEqual(json.remote.files.sort(), ['FIELD_MANUAL.md', 'imageset-config.yaml', 'install-config.yaml', 'notes.txt']);
   assert.deepEqual(Object.keys(json.installerPieces).sort(), [...AIRGAP_RETURNED_PIECES].sort());
   assert.ok(!('body' in json.remote), 'the raw companion body is not returned');
@@ -307,14 +314,14 @@ test('companion: its imageset and manual are used, its install-config and other 
   assert.ok(!JSON.stringify(json).includes('pullSecret'));
 });
 
-test('companion: metadata is removed from its v2alpha1 imageset and storageConfig is reported, not removed', async () => {
+test('companion: its metadata and storageConfig never reach the final imageset, and are reported', async () => {
   const { json } = await post(withCompanion.port, agentBody({ method: 'agent' }));
   assert.doesNotMatch(json.imagesetConfigYaml, /^metadata:/m);
   assert.doesNotMatch(json.imagesetConfigYaml, /ado-airgap-edge-1/);
+  assert.doesNotMatch(json.imagesetConfigYaml, /storageConfig|imageURL/);
   assert.match(json.imagesetConfigYaml, /^archiveSize: 4$/m);
-  assert.match(json.imagesetConfigYaml, /^storageConfig:$/m, 'not removed: the person reviews it');
-  assert.ok(json.warnings.some((message) => /storageConfig/.test(message)));
-  assert.ok(json.warnings.some((message) => /Removed `metadata`/.test(message)));
+  assert.ok(json.warnings.some((message) => /storageConfig/.test(message) && /metadata/.test(message)), 'the companion fields are reported');
+  assert.deepEqual(json.companionReview.unsupportedTopLevel.sort(), ['metadata', 'storageConfig']);
 });
 
 test('companion: an address with credentials, a path and a query is reduced to its origin', async () => {

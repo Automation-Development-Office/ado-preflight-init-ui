@@ -75,6 +75,7 @@ const {
 } = require('./src/aapInstallReadiness.mjs');
 const { createOpenshiftTransport, safeApiHost } = require('./src/ocpApiTransport.mjs');
 const { runVirtDiscovery, runVirtualizationCheck } = require('./src/ocpVirtApi.mjs');
+const { detectIngressDomain } = require('./src/ocpIngressDomain.mjs');
 const { runPermissionVerification, MAX_PERMISSION_NAMESPACES } = require('./src/ocpVirtPermissions.mjs');
 const { cleanNamespaceList } = require('./src/ocpVirtResourceStates.mjs');
 const { syncSelfServiceDefaults } = require('./src/openshiftVirtSelfService.mjs');
@@ -88,10 +89,10 @@ const {
   buildInstallReadiness,
   buildInstallerPrerequisites
 } = require('./src/agentInstallChecks.mjs');
+const { errorsForNode } = require('./src/openshiftInstallerFlow.mjs');
 const {
   buildAutoshiftAirgapMap,
   renderAutoshiftImageSet,
-  mergeAdditionalImages,
   companionOperatorSelection
 } = require('./src/airgapAutoshift.mjs');
 const {
@@ -103,12 +104,26 @@ const {
   safeErrorText
 } = require('./src/airgapMapResponse.mjs');
 const { stripUnsupportedImageSetMetadata } = require('./src/imagesetSchema.mjs');
-const { validateReleaseSelection, selectReleaseProfile } = require('./src/openshiftReleaseMatrix.mjs');
+const { validateReleaseSelection, selectReleaseProfile, VALIDATED_MINORS } = require('./src/openshiftReleaseMatrix.mjs');
+const { getBundledCatalog, defaultMinor: defaultReleaseMinor, releaseChoices } = require('./src/openshiftReleaseCatalog.mjs');
+const { assessMethodCompatibility, COMPATIBILITY_CONTRACT } = require('./src/methodCompatibility.mjs');
+const { refreshReleaseCatalog } = require('./src/openshiftReleaseRefresh.mjs');
 const { buildImageSet } = require('./src/imagesetBuilder.mjs');
+const { reviewCompanionImageSet, mergeAdditions, describeAdditions } = require('./src/companionImageset.mjs');
+const { checkBondSettings, bondModeWarnings, verifyBondNetworkConfig, normalizeBondMode } = require('./src/nodeBond.mjs');
 const { buildMirrorConfig } = require('./src/registryMirrorConfig.mjs');
 const { analyzeTrustBundle, resolveTrustPolicy } = require('./src/registryTrust.mjs');
 const { buildInstallConfigDocument, maskInstallConfigDocument } = require('./src/installConfigDocument.mjs');
 const { assembleInstallArtifacts } = require('./src/installArtifacts.mjs');
+const { buildInstallHandoff, buildHandoffBundle } = require('./src/installHandoff.mjs');
+const { createHubEvidenceStore, HUB_EVIDENCE_CONTRACT } = require('./src/hubEvidence.mjs');
+const { buildAcmReadiness, ACM_READINESS_CONTRACT, ACM_ISSUE_CODES } = require('./src/acmReadiness.mjs');
+const { pickAcmReadinessRequest, acmGitopsNamespace } = require('./src/acmReadinessRequest.mjs');
+const { resolveHubConnection } = require('./src/hubDiscovery.mjs');
+const { createInstallToolsService } = require('./src/installToolsService.mjs');
+const { createInstallIsoService, configurationFingerprint } = require('./src/installIsoService.mjs');
+const { readToolsMultipart } = require('./src/installToolsMultipart.mjs');
+const { TOOLS, isToolId, releaseKind } = require('./src/installToolsCatalog.mjs');
 const {
   hubDiscoveryPaths,
   hubFollowUpPaths,
@@ -116,6 +131,9 @@ const {
   failedProbe,
   buildHubDiscovery
 } = require('./src/hubDiscovery.mjs');
+const { normalizeKeycloakTarget, discoverKeycloak, withholdCredentials } = require('./src/keycloakDiscovery.mjs');
+const { createKeycloakTransport, destinationPolicyFromEnv } = require('./src/keycloakTransport.mjs');
+const { gatewayAuthenticatorPath, compareAuthenticator } = require('./src/keycloakAuthStatus.mjs');
 const { previewRunScope, verifyRunScopeReview, guardExecutionRunScope } = require('./src/runScopeContract.mjs');
 const { acceptAtBoundary, prepareExecution, serializePersistedPayload } = require('./src/executionAcceptance.mjs');
 
@@ -1092,26 +1110,30 @@ function ensureHistoryRoot() {
 function persistLatestResultToDisk() {
   const runId = latestDebug.runSnapshot?.runId || latestDebug.result?.runId;
   if (!runId || !latestDebug.result) return;
-  getRunStore().then((m) => {
+  Promise.all([getRunStore(), getHistoryStore()]).then(([m, h]) => {
     m.persistRunBuffers(workRoot, runId, { logs: latestLog, events: latestEvents });
-    m.persistRunResult(workRoot, runId, latestDebug.result);
+    m.persistRunResult(workRoot, runId, h.redactResultStrings(latestDebug.result, redactLogText));
   }).catch(() => { /* best-effort */ });
   ensureHistoryRoot().then((root) => getHistoryStore().then((h) => {
-    const status = latestDebug.result.status || 'complete';
+    // No default: a result without a status is not evidence of success. The store maps it to
+    // "interrupted" unless the exit code proves otherwise.
+    const status = latestDebug.result.status || null;
+    // Durable copy: string fields (error text, recaps) get the same redaction as the run log.
+    const persistedResult = h.redactResultStrings(latestDebug.result, redactLogText);
     const snap = latestDebug.runSnapshot || {};
     const isPlaybook = snap.mode === 'playbooks' || snap.mode === 'components'
       || latestDebug.result.phase === 'components';
     if (isPlaybook && lastBootstrapHistoryRunId && lastBootstrapHistoryRunId !== runId) {
       h.historyFinishExecution(root, lastBootstrapHistoryRunId, runId, {
         status,
-        result: latestDebug.result,
+        result: persistedResult,
         logs: latestLog,
         events: latestEvents
       });
     } else {
       h.historyFinishRun(root, runId, {
         status,
-        result: latestDebug.result,
+        result: persistedResult,
         logs: latestLog,
         events: latestEvents,
         config: latestDebug.normalizedPayload || null,
@@ -2549,38 +2571,6 @@ function buildDefaultGalaxyCredentials(org = 'ADO', hubHostname = '') {
   ];
 }
 
-/** Derive https://host/realms/rhlab from OIDC auth/token URLs. */
-function keycloakRealmUrlFromOidcUrl(url) {
-  const raw = String(url || '').trim();
-  if (!raw) return '';
-  try {
-    const withScheme = /^https?:\/\//i.test(raw) ? raw : `https://${raw}`;
-    const parsed = new URL(withScheme);
-    const match = parsed.pathname.match(/(\/realms\/[^/]+)/i);
-    if (!match) return '';
-    return `${parsed.origin}${match[1]}`.replace(/\/+$/, '');
-  } catch {
-    return '';
-  }
-}
-
-async function fetchKeycloakRealmPublicKey({ authorizationUrl, accessTokenUrl, skipTlsVerify }) {
-  const realmUrl = keycloakRealmUrlFromOidcUrl(authorizationUrl)
-    || keycloakRealmUrlFromOidcUrl(accessTokenUrl);
-  if (!realmUrl) {
-    throw new Error(
-      'Set Authorization URL or Access token URL first (expected '
-      + 'https://<host>/realms/<realm>/protocol/openid-connect/...).'
-    );
-  }
-  const result = await aapGetJson(`${realmUrl}`, { skipTls: skipTlsVerify === true });
-  const publicKey = String(result.json?.public_key || '').trim();
-  if (!publicKey) {
-    throw new Error(`Keycloak responded from ${realmUrl} but public_key was empty`);
-  }
-  return { realmUrl, publicKey };
-}
-
 function aapControllerBase(hostname) {
   const raw = String(hostname || '').trim();
   if (!raw) return '';
@@ -3842,11 +3832,16 @@ function normalizeAgentInstaller(input) {
   data.topology = data.topology || 'ha';
   data.cluster_name = data.cluster_name || 'ocp-dev';
   data.base_domain = data.base_domain || 'dev.rhlab';
-  data.openshift_version = data.openshift_version || '4.18';
+  // A blank value is never a choice. It becomes the shared catalog default here only so the rest of
+  // the validator can run, and the readiness model fails the blank on its own row
+  // (defaulted-openshift_version). A value that is set is never rewritten.
+  data.openshift_version = data.openshift_version || defaultReleaseMinor();
   // O2: CPU architecture (installer values), the installer version the person declares, and
   // two optional overrides. Empty means "automatic": the release profile decides.
   data.architecture = String(data.architecture || '').trim() || 'amd64';
   data.installer_version = String(data.installer_version || '').trim();
+  // O2.1: the highest release of a bounded mirror range. Empty means one exact release.
+  data.openshift_version_max = String(data.openshift_version_max || '').trim();
   data.additional_trust_bundle_policy = String(data.additional_trust_bundle_policy || '').trim();
   data.mirror_config_key = String(data.mirror_config_key || '').trim();
   data.platform = data.platform || 'baremetal';
@@ -3863,7 +3858,7 @@ function normalizeAgentInstaller(input) {
     next.secondaryMacAddress = normalizeMac(next.secondaryMacAddress);
     next.bondEnabled = next.bondEnabled === true;
     next.bondName = String(next.bondName || 'bond0').trim() || 'bond0';
-    next.bondMode = String(next.bondMode || 'active-backup').trim() || 'active-backup';
+    next.bondMode = normalizeBondMode(next.bondMode);
     next.secondaryInterfaceName = String(next.secondaryInterfaceName || 'eno2').trim() || 'eno2';
     return next;
   });
@@ -3876,6 +3871,50 @@ function normalizeAgentInstaller(input) {
  * options.sanitized     the input is already placeholders (sanitized download), so the
  *                       content checks do not apply.
  */
+/**
+ * The only fields the automatic node status reads. The Nodes inventory re-checks as you type, so
+ * this keeps credentials out of that request: the pull secret, SSH key, proxy URLs (which can
+ * carry a password), trust bundle, registry mappings and every other cluster setting are dropped
+ * here even if a client sends them. The lists are inside the function on purpose.
+ */
+function pickAgentNodeValidationInput(body) {
+  const source = body && typeof body === 'object' ? body : {};
+  const clusterFields = ['topology', 'machine_network_cidr', 'api_vip', 'ingress_vip', 'rendezvous_ip'];
+  const nodeFields = [
+    'id', 'hostname', 'role', 'macAddress', 'interfaceName', 'bondEnabled', 'bondName', 'bondMode',
+    'secondaryInterfaceName', 'secondaryMacAddress', 'networkMode', 'ipAddress', 'prefixLength',
+    'gateway', 'dnsServers', 'diskDevice', 'labels', 'taints'
+  ];
+  const picked = {};
+  clusterFields.forEach((key) => {
+    if (typeof source[key] === 'string' || typeof source[key] === 'number') picked[key] = source[key];
+  });
+  picked.nodes = (Array.isArray(source.nodes) ? source.nodes.slice(0, 50) : []).map((node) => {
+    const out = {};
+    nodeFields.forEach((key) => {
+      const value = node && typeof node === 'object' ? node[key] : undefined;
+      if (['string', 'number', 'boolean'].includes(typeof value)) out[key] = value;
+    });
+    return out;
+  });
+  return picked;
+}
+
+/**
+ * Keep only the validator messages that belong to one of the nodes sent. Uses the same matcher
+ * the page uses (errorsForNode) so a row's status cannot differ. Messages about anything else
+ * (pull secret, cluster name, mirror, release, ...) are dropped here so the reply carries no
+ * finding the node rows cannot use. Order and wording of what is kept are unchanged.
+ */
+function nodeAttributableErrors(errors, nodes) {
+  const list = Array.isArray(errors) ? errors : [];
+  const kept = new Set();
+  (Array.isArray(nodes) ? nodes : []).forEach((node, index) => {
+    errorsForNode(list, node, index).forEach((error) => kept.add(error));
+  });
+  return list.filter((error) => kept.has(error));
+}
+
 function validateAgentInstaller(input, options = {}) {
   const data = normalizeAgentInstaller(input);
   const errors = [];
@@ -3893,7 +3932,7 @@ function validateAgentInstaller(input, options = {}) {
     ['pull_secret', 'Pull secret is required.'],
     ['ssh_public_key', 'SSH public key is required.']
   ];
-  // A single-node cluster uses platform none, which takes no VIPs (O2, verified for 4.18 to 4.20).
+  // A single-node cluster uses platform none, which takes no VIPs (O2, verified for every validated release).
   const singleNode = data.topology === 'sno';
   const vipKeys = ['api_vip', 'ingress_vip'];
 
@@ -3955,7 +3994,13 @@ function validateAgentInstaller(input, options = {}) {
 
   const hostnames = new Set();
   const macs = new Set();
-  const ips = new Set((singleNode ? [data.rendezvous_ip] : [data.api_vip, data.ingress_vip, data.rendezvous_ip]).filter(Boolean));
+  // O3: the rendezvous IP is not seeded here. Red Hat documents it as the address of a control
+  // plane host, so a node's own static IP equal to it is the normal arrangement, not a duplicate.
+  // Only the VIPs are addresses no node may use.
+  const ips = new Set((singleNode ? [] : [data.api_vip, data.ingress_vip]).filter(Boolean));
+  if (!singleNode && data.rendezvous_ip && [data.api_vip, data.ingress_vip].includes(data.rendezvous_ip)) {
+    errors.push('Rendezvous IP must not be the API or ingress VIP. It is the address of a control plane node.');
+  }
 
   data.nodes.forEach((node, index) => {
     const label = node.hostname || `node ${index + 1}`;
@@ -4002,6 +4047,11 @@ function validateAgentInstaller(input, options = {}) {
       if (secondaryMac) macs.add(secondaryMac);
       if (!node.bondName) errors.push(`${label} bond name is required when bonding is enabled.`);
       if (!node.bondMode) errors.push(`${label} bond mode is required when bonding is enabled.`);
+      // Mode, bond-name and interface-name rules. Warnings (LACP, unverified modes) are
+      // collected once below so the same switch note is not repeated for every node.
+      const bondCheck = checkBondSettings(node, label);
+      errors.push(...bondCheck.errors);
+      warnings.push(...bondCheck.warnings);
     }
 
     if (node.networkMode === 'static') {
@@ -4011,12 +4061,24 @@ function validateAgentInstaller(input, options = {}) {
       }
       if (node.ipAddress && ips.has(node.ipAddress)) errors.push(`Duplicate IP address: ${node.ipAddress}.`);
       if (node.ipAddress) ips.add(node.ipAddress);
+      if (!Number.isInteger(Number(node.prefixLength || 24)) || Number(node.prefixLength || 24) < 1 || Number(node.prefixLength || 24) > 32) {
+        errors.push(`${label} prefix length must be a whole number from 1 to 32.`);
+      }
       if (!node.gateway || ipToInt(node.gateway) === null) errors.push(`${label} gateway must be a valid IP address.`);
       for (const dns of splitList(node.dnsServers)) {
         if (ipToInt(dns) === null) errors.push(`${label} DNS server is invalid: ${dns}.`);
       }
     }
+
+    // The generated NMState must agree with what the form shows: two distinct ports, no
+    // address on a port, the route through the bond. Checked only once the fields are valid,
+    // so one typo is not reported twice.
+    if (node.bondEnabled && node.macAddress && node.secondaryMacAddress && node.interfaceName
+        && node.secondaryInterfaceName && node.bondName && !errors.some((message) => message.startsWith(label))) {
+      errors.push(...verifyBondNetworkConfig(buildHostNetworkConfig(node), label));
+    }
   });
+  warnings.push(...bondModeWarnings(data.nodes));
 
   const kernelArgs = parseKernelArguments(data.kernel_arguments);
   for (const item of kernelArgs) {
@@ -4071,7 +4133,7 @@ function buildAgentInstallContext(data, { disconnected = false, now } = {}) {
   if (disconnected) warnings.push(...mirror.warnings);
 
   const hasBundle = Boolean(String(data.additional_trust_bundle || '').trim());
-  const profile = selection.profile || selectReleaseProfile('4.20').profile;
+  const profile = selection.profile || selectReleaseProfile(defaultReleaseMinor()).profile;
   const trustPolicy = resolveTrustPolicy({
     profile,
     disconnected,
@@ -4363,7 +4425,8 @@ function generateAgentInstallerFiles(input, options = {}) {
     // Same default the bundle used before O2: the first mirror the person typed.
     registryUrl: registryUrlFromAgentConfig(config, options.registryUrl),
     registryMode: options.registryMode,
-    media: options.media
+    media: options.media,
+    withholdInstallConfigChecksum: options.withholdInstallConfigChecksum === true
   });
   if (!artifacts.ok) {
     return { valid: false, errors: artifacts.errors, warnings: [...validation.warnings, ...artifacts.warnings], checks: validation.checks };
@@ -4384,6 +4447,9 @@ function generateAgentInstallerFiles(input, options = {}) {
       ok: artifacts.ok,
       errors: artifacts.errors,
       imageset: artifacts.files['imageset-config.yaml'] || '',
+      // O2.1: set when only a minor version was entered. A planning file, never an imageset.
+      planning: artifacts.planning || '',
+      executable: Boolean(artifacts.files['imageset-config.yaml']),
       postInstall: {
         idms: artifacts.files['post-install/idms-preflight-preview.yaml'] || '',
         itms: artifacts.files['post-install/itms-preflight-preview.yaml'] || ''
@@ -4460,7 +4526,7 @@ function buildArchitectHostNode(node, index, machineCidr) {
  */
 function mapPreflightAgentToArchitectState(agentInput) {
   const config = normalizeAgentInstaller(agentInput);
-  const versionRaw = String(config.openshift_version || '4.18').trim() || '4.18';
+  const versionRaw = String(config.openshift_version || defaultReleaseMinor()).trim() || defaultReleaseMinor();
   const channel = versionRaw.includes('.')
     ? versionRaw.split('.').slice(0, 2).join('.')
     : versionRaw;
@@ -4692,6 +4758,7 @@ async function mapAirgapArchitectHandoff(body) {
   const agentForImageset = normalizeAgentInstaller(agentInput);
   const agentImageset = buildImageSet({
     version: agentForImageset.openshift_version,
+    versionMax: agentForImageset.openshift_version_max,
     architecture: agentForImageset.architecture,
     clusterName: agentForImageset.cluster_name,
     variant: 'agent'
@@ -4722,8 +4789,33 @@ async function mapAirgapArchitectHandoff(body) {
 
   // Preflight owns the form → install/agent YAML (/api/openshift-agent/generate).
   // This endpoint returns only the disconnected pieces: imageset + field manual.
-  let imagesetConfigYaml = autoshiftAirgap.autoshift && !autoshiftAirgap.errors.length
-    ? renderAutoshiftImageSet(autoshiftAirgap, { name: `ado-preflight-${architectState?.blueprint?.clusterName || 'cluster'}` })
+  // Preflight's own selection, built by the authoritative builder, is the imageset. The companion
+  // only proposes (see src/companionImageset.mjs); its text is never returned as the file.
+  const autoshiftActive = autoshiftAirgap.autoshift && !autoshiftAirgap.errors.length;
+  const imagesetName = `ado-preflight-${architectState?.blueprint?.clusterName || 'cluster'}`;
+  const authority = autoshiftActive
+    ? { release: autoshiftAirgap.openshift, operators: autoshiftAirgap.operators, additionalImages: autoshiftAirgap.additionalImages }
+    : { release: agentImageset.release, operators: [], additionalImages: [] };
+  /** The final imageset text for a selection. Always written by Preflight's builders. */
+  const buildFinalImageset = ({ operators, additionalImages }) => {
+    if (autoshiftActive) {
+      return autoshiftAirgap.openshift.executable
+        ? { ok: true, yaml: renderAutoshiftImageSet({ ...autoshiftAirgap, operators, additionalImages }, { name: imagesetName }), errors: [] }
+        : { ok: false, yaml: '', errors: [] };
+    }
+    const built = buildImageSet({
+      version: agentForImageset.openshift_version,
+      versionMax: agentForImageset.openshift_version_max,
+      architecture: agentForImageset.architecture,
+      clusterName: agentForImageset.cluster_name,
+      operators,
+      additionalImages,
+      variant: 'agent'
+    });
+    return { ok: built.ok, yaml: built.yaml, errors: built.errors };
+  };
+  let imagesetConfigYaml = autoshiftActive
+    ? buildFinalImageset(authority).yaml
     : agentImageset.yaml;
   let fieldManual = buildLocalAirgapFieldManual(architectState, generated);
 
@@ -4734,8 +4826,17 @@ async function mapAirgapArchitectHandoff(body) {
       : ['Agent validation failed; airgap installer pieces still returned for editing.'])
   ];
   autoshiftAirgap.errors.forEach((message) => warnings.push(`Airgap mapping: ${message}`));
-  if (!agentImageset.ok) agentImageset.errors.forEach((message) => warnings.push(`Imageset: ${message}`));
-  else agentImageset.warnings.forEach((message) => warnings.push(message));
+  agentImageset.errors.forEach((message) => warnings.push(`Imageset: ${message}`));
+  agentImageset.warnings.forEach((message) => { if (!warnings.includes(message)) warnings.push(message); });
+  const releasePlan = {
+    executable: autoshiftActive ? autoshiftAirgap.openshift.executable === true : agentImageset.ok === true,
+    rangeKind: authority.release?.rangeKind || 'unknown',
+    channel: authority.release?.channel || '',
+    minVersion: authority.release?.minVersion || '',
+    maxVersion: authority.release?.maxVersion || '',
+    notExecutable: authority.release?.notExecutable || null,
+    planningYaml: agentImageset.planningYaml || ''
+  };
 
   const baseUrl = String(process.env.AIRGAP_ARCHITECT_URL || '').trim().replace(/\/+$/, '');
   const parts = {
@@ -4748,7 +4849,9 @@ async function mapAirgapArchitectHandoff(body) {
     autoshiftAirgap,
     companion: { configured: Boolean(baseUrl), origin: companionOrigin(baseUrl) },
     remote: null,
-    remoteDiffSummary: null
+    remoteDiffSummary: null,
+    releasePlan,
+    companionReview: null
   };
   const finish = () => {
     const stripped = stripUnsupportedImageSetMetadata(imagesetConfigYaml);
@@ -4786,35 +4889,62 @@ async function mapAirgapArchitectHandoff(body) {
         `Airgap companion generate returned HTTP ${remote.status}. Local installer pieces still available.`
       );
     } else {
-      // Keep preflight form YAML as source of truth for install/agent (not returned here).
-      // Take disconnected pieces from the companion when present.
-      if (typeof files['imageset-config.yaml'] === 'string' && files['imageset-config.yaml']) {
-        imagesetConfigYaml = files['imageset-config.yaml'];
-        if (autoshiftAirgap.autoshift && autoshiftAirgap.additionalImages.length) {
-          // The companion cannot write additionalImages, so Preflight adds them.
-          const merged = mergeAdditionalImages(imagesetConfigYaml, autoshiftAirgap.additionalImages);
-          if (merged) {
-            imagesetConfigYaml = merged;
+      // The companion's imageset is a proposal. Preflight compares it with its own validated
+      // selection, merges only what ADDS to it, and writes the final file itself.
+      const companionText = typeof files['imageset-config.yaml'] === 'string' ? files['imageset-config.yaml'] : '';
+      const review = reviewCompanionImageSet({
+        release: authority.release,
+        operators: authority.operators,
+        additionalImages: authority.additionalImages,
+        text: companionText
+      });
+      const addedLines = describeAdditions(review.additions);
+      const review_ = {
+        status: review.status,
+        reason: review.reason,
+        conflicts: review.conflicts,
+        ignored: review.ignored,
+        suggested: addedLines,
+        merged: [],
+        notMerged: [],
+        unsupportedTopLevel: review.unsupportedTopLevel,
+        authoritative: 'preflight'
+      };
+      if (addedLines.length) {
+        if (!releasePlan.executable) {
+          review_.notMerged = addedLines;
+          warnings.push(`The companion suggested ${addedLines.length} addition(s), but Preflight has no executable release to add them to. None were merged.`);
+        } else {
+          const merged = buildFinalImageset(mergeAdditions(authority, review.additions));
+          if (merged.ok && merged.yaml) {
+            imagesetConfigYaml = merged.yaml;
+            review_.merged = addedLines;
+            warnings.push(`${addedLines.length} suggestion(s) from the companion were added to the imageset by Preflight: ${addedLines.join('; ')}. Remove one by clearing it from the form and mapping again.`);
           } else {
-            warnings.push(
-              'The companion imageset has no empty additionalImages list to extend, so the AutoShift charts and images were not merged into it. '
-              + 'Use the Preflight imageset instead.'
-            );
+            review_.notMerged = addedLines;
+            warnings.push('The companion suggested additions, but the imageset Preflight built with them did not pass validation. None were merged.');
           }
         }
       }
-      if (agentImageset.release?.rangeKind === 'minor' && typeof files['imageset-config.yaml'] === 'string' && files['imageset-config.yaml']) {
-        warnings.push(
-          `The companion needs a full release, so it was given ${architectState?.version?.selectedVersion || 'the first patch release'} for ${agentForImageset.openshift_version}. `
-          + `Its imageset mirrors that one release. The Preflight imageset covers ${agentImageset.release.minVersion} to ${agentImageset.release.maxVersion}. Enter a full release to make them agree.`
-        );
+      if (review.status === 'unreadable') {
+        warnings.push(`The companion imageset was not used: ${review.reason}`);
+      } else if (review.status === 'none') {
+        warnings.push(review.reason);
       }
+      review.conflicts.forEach((conflict) => warnings.push(`Companion conflict (${conflict.kind}): ${conflict.detail}`));
+      if (review.unsupportedTopLevel.length) {
+        warnings.push(`The companion text has top-level field(s) oc-mirror v2alpha1 does not define (${review.unsupportedTopLevel.join(', ')}). They were not used.`);
+      }
+      if (!releasePlan.executable && architectState?.version?.selectedVersion) {
+        warnings.push(`The companion needs a full release, so it was given ${architectState.version.selectedVersion} as a placeholder. That is not a release you chose, and nothing it wrote about the release was used.`);
+      }
+      parts.companionReview = review_;
       if (typeof files['FIELD_MANUAL.md'] === 'string' && files['FIELD_MANUAL.md']) {
         fieldManual = files['FIELD_MANUAL.md'];
       }
       warnings.push(
-        `Airgap companion at ${parts.companion.origin || 'the configured address'} filled the imageset and field manual. `
-        + 'Its other files are listed by name only.'
+        `Airgap companion at ${parts.companion.origin || 'the configured address'} proposed an imageset and wrote the field manual. `
+        + 'Preflight wrote the final imageset itself. The companion\'s other files are listed by name only.'
       );
     }
   } catch (err) {
@@ -6629,7 +6759,8 @@ app.get('/api/history/settings', async (req, res) => {
       ...settings,
       retentionChoices: h.RETENTION_CHOICES,
       historyRoot: root,
-      defaultRetention: h.DEFAULT_RETENTION
+      defaultRetention: h.DEFAULT_RETENTION,
+      storage: h.describeHistoryStorage(root)
     });
   } catch (err) {
     res.status(500).json({ error: err.message });
@@ -7232,6 +7363,26 @@ app.post('/api/openshift/virtualization-check', async (req, res) => {
 });
 
 /**
+ * Read-only "Detect from cluster" for the OpenShift Apps Domain field.
+ * GET requests only, through the same transport as the Virtualization check: it reads
+ * ingresses.config.openshift.io/cluster and, only when that is not readable, the console
+ * route. Nothing is created or changed. Unreadable, denied, rejected and unreachable are
+ * reported as states, never as errors. The token is not logged or returned.
+ */
+app.post('/api/openshift/ingress-domain', async (req, res) => {
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  if (!apiHost || !token) {
+    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+  }
+  const { get } = createOpenshiftTransport({ apiHost, token, skipTls });
+  const result = await detectIngressDomain({ get });
+  event(`OpenShift apps domain detection @ ${safeApiHost(apiHost)}: ${result.status}`);
+  return res.json({ ...result, apiHost: safeApiHost(apiHost), checkedAt: new Date().toISOString() });
+});
+
+/**
  * Read-only discovery for the OpenShift Virt VM form (Discover OpenShift resources).
  * The runner is handed only the transport's GET, so it cannot send anything else.
  * Each resource ends in its own state (found, none found, API not installed,
@@ -7340,6 +7491,13 @@ function probeTargetApi(target) {
  * is "unreachable", and the three are reported separately (src/hubDiscovery.mjs). A fact
  * that could not be read is never reported as ready.
  */
+/**
+ * What the server read from a hub, kept in memory only (src/hubEvidence.mjs). The hub-discovery
+ * handler below is the only writer. The ACM readiness endpoint only reads, and never contacts the
+ * hub. Nothing a browser sends can become evidence.
+ */
+const hubEvidenceStore = createHubEvidenceStore();
+
 app.post('/api/openshift/hub-discovery', async (req, res) => {
   const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
   const token = String(req.body?.token || req.body?.api_key || '').trim();
@@ -7402,11 +7560,19 @@ app.post('/api/openshift/hub-discovery', async (req, res) => {
 
   const discovery = buildHubDiscovery({ probes, targetCluster, labels });
   event(`Hub discovery @ ${apiHost}: ${discovery.overall.status}`);
+  // O4.4: remember what THIS server read, bound to this connection, for the ACM readiness
+  // endpoint. The credential is kept only as a keyed hash and nothing here is returned.
+  const recorded = hubEvidenceStore.record(
+    { apiHost, token, skipTlsVerify: skipTls },
+    gitopsNamespace,
+    { ...discovery, ...(enrollmentFacts ? { enrollmentFacts } : {}) }
+  );
   return res.json({
     ...discovery,
     ...(enrollmentFacts ? { enrollmentFacts } : {}),
     apiHost,
-    checkedAt: new Date().toISOString()
+    checkedAt: recorded?.checkedAt || new Date().toISOString(),
+    evidence: { recorded: Boolean(recorded), maxAgeSeconds: hubEvidenceStore.maxAgeSeconds }
   });
 });
 
@@ -8724,6 +8890,95 @@ function writeBundleFile(filePath, contents, mode) {
   if (mode) fs.chmodSync(filePath, mode);
 }
 
+/**
+ * O3: the readiness and handoff model for one installer form. It assembles what the O1/O2
+ * validator and the O2.1 builders already produced; it builds no installer YAML of its own.
+ *
+ * options.disconnected   connected or disconnected (the caller decides, as for validate)
+ * options.generated      a generate result the caller already has, so nothing is built twice
+ * options.prerequisites  what the pod has (read by the route; this function touches no disk)
+ * options.now            a Date, so tests are stable
+ *
+ * The result holds names, hosts, addresses, counts and checksums. It never holds the pull
+ * secret, the SSH key or certificate text.
+ */
+function buildAgentInstallHandoff(input, options = {}) {
+  const disconnected = options.disconnected === true;
+  const validation = validateAgentInstaller(input, { disconnected, now: options.now });
+  let generated = null;
+  if (validation.valid) {
+    const result = options.generated
+      || generateAgentInstallerFiles(input, { disconnected, now: options.now, maskSecrets: true });
+    if (result && result.valid) generated = result;
+  }
+  const prerequisites = options.prerequisites || null;
+  const readiness = buildInstallReadiness({
+    disconnected,
+    errors: validation.errors,
+    warnings: validation.warnings,
+    releaseChecks: validation.releaseChecks,
+    disconnectedChecks: validation.checks,
+    localArtifacts: generated ? true : null,
+    prerequisites
+  });
+  return buildInstallHandoff({
+    config: validation.config,
+    rawInput: input || {},
+    validation,
+    generated,
+    disconnected,
+    readiness,
+    prerequisites,
+    toolsInventory: options.toolsInventory || null,
+    executionGate: AGENT_INSTALL_EXECUTION
+  });
+}
+
+async function agentToolsInventoryFor(input, disconnected = false) {
+  try {
+    const release = String(input?.openshift_version || '').trim();
+    const architecture = String(input?.architecture || 'amd64').trim() || 'amd64';
+    return await installTools.inventory({ release, disconnected: Boolean(disconnected), targetArchitecture: architecture });
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * O3: the handoff bundle as files in memory (path -> text). Nothing is written to disk and
+ * nothing runs. Credentials are withheld unless body.include_secrets is exactly true.
+ */
+function buildAgentHandoffBundle(body, options = {}) {
+  const input = extractAgentInstallerInput(body);
+  const disconnected = body?.disconnected === true;
+  const includeSecrets = body?.include_secrets === true;
+  const validation = validateAgentInstaller(input, { disconnected, now: options.now });
+  if (!validation.valid) {
+    return { valid: false, errors: validation.errors, warnings: validation.warnings };
+  }
+  const real = generateAgentInstallerFiles(input, { disconnected, now: options.now, withholdInstallConfigChecksum: true });
+  if (!real.valid) return real;
+  const masked = includeSecrets
+    ? null
+    : generateAgentInstallerFiles(input, { disconnected, now: options.now, maskSecrets: true, withholdInstallConfigChecksum: true });
+  const handoff = buildAgentInstallHandoff(input, {
+    disconnected,
+    now: options.now,
+    generated: real,
+    prerequisites: options.prerequisites,
+    toolsInventory: options.toolsInventory || null
+  });
+  const bundle = buildHandoffBundle({
+    handoff,
+    generated: real,
+    redactedInstallConfig: masked ? masked.installConfig : '',
+    config: validation.config,
+    includeSecrets,
+    now: options.now instanceof Date ? options.now : new Date()
+  });
+  return { ...bundle, warnings: real.warnings || [] };
+}
+
 function exportInstallationBundle(body) {
   const input = extractAgentInstallerInput(body);
   const disconnected = body?.disconnected === true;
@@ -8738,6 +8993,15 @@ function exportInstallationBundle(body) {
   });
   if (!generated.valid) return generated;
   const artifacts = generated.artifacts;
+  // infra.ado's validate_bundle requires imageset-config.yaml. A minor-only release has no
+  // executable imageset, so there is nothing honest to put in the bundle (O2.1).
+  if (!artifacts.imageset) {
+    return {
+      valid: false,
+      errors: [artifacts.release?.not_executable_reason || 'There is no executable mirror plan, so the bundle was not written. Enter a full release or a highest release to mirror.'],
+      warnings: generated.warnings || []
+    };
+  }
   const manual = buildBundleFieldManual(config, registryUrl, mode);
   const bundleDir = resolveInstallationBundleDir(body.bundle_dir, config.cluster_name);
   // install-config.yaml embeds the pull secret and SSH key, so it is owner-only like credentials/.
@@ -8781,6 +9045,41 @@ function exportInstallationBundle(body) {
     command: `ansible-playbook -i localhost, -c local validate-bundle.yml -e ocp_disconnected_install_bundle_dir=${bundleDir}`
   };
 }
+
+// O3: one downloadable handoff bundle. Built in memory from the same generate result the
+// preview shows. Credentials are withheld unless the request says include_secrets: true.
+// Nothing is written to disk and nothing is started.
+app.post('/api/openshift-agent/handoff-bundle', async (req, res) => {
+  // Each request decides for itself. Only the boolean true includes credentials: a string, a
+  // number or a saved preference does not. Nothing is kept: no file, no cache, no log line.
+  try {
+    const input = extractAgentInstallerInput(req.body || {});
+    const disconnected = (req.body || {}).disconnected === true;
+    const toolsInventory = await agentToolsInventoryFor(input, disconnected);
+    const result = buildAgentHandoffBundle(req.body || {}, {
+      prerequisites: agentInstallerPrerequisites(input.openshift_version),
+      toolsInventory
+    });
+    if (!result.valid) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(400).json({ valid: false, errors: result.errors, warnings: result.warnings || [] });
+      return;
+    }
+    const cluster = String(result.manifest?.cluster?.name || 'openshift').replace(/[^A-Za-z0-9._-]/g, '-') || 'openshift';
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${cluster}-installation-handoff${result.includeSecrets ? '-with-credentials' : '-no-credentials'}.zip"`);
+    res.setHeader('Cache-Control', 'no-store');
+    res.setHeader('Pragma', 'no-cache');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('X-Preflight-Credentials', result.includeSecrets ? 'included' : 'withheld');
+    res.send(createZip(result.files));
+  } catch (err) {
+    // The message of an unexpected exception can quote its input (a JSON parse error quotes the
+    // text it could not read, and that text may be the pull secret). Say something fixed.
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(400).json({ valid: false, errors: ['The handoff bundle could not be built from this form. Run Validate and fix what it reports.'], warnings: [] });
+  }
+});
 
 app.post('/api/openshift-agent/export-bundle', (req, res) => {
   try {
@@ -8860,9 +9159,25 @@ function agentInstallerPrerequisites(releaseVersion = '') {
   });
 }
 
-app.post('/api/openshift-agent/validate', (req, res) => {
+app.post('/api/openshift-agent/validate-nodes', (req, res) => {
+  // Status for the node rows only. Never needs, reads or returns a credential. The validator runs
+  // on the node and network fields only, and the reply keeps just the messages that belong to a
+  // node (nodeAttributableErrors): never "Pull secret is required." or other cluster-wide text.
+  // Full validation stays on /api/openshift-agent/validate.
+  try {
+    const picked = pickAgentNodeValidationInput(req.body);
+    const validation = validateAgentInstaller(picked, { disconnected: false });
+    res.json({ errors: nodeAttributableErrors(validation.errors, picked.nodes) });
+  } catch {
+    res.status(400).json({ error: 'The node fields could not be checked.' });
+  }
+});
+
+app.post('/api/openshift-agent/validate', async (req, res) => {
   const options = agentRequestOptions(req.body);
   const validation = validateAgentInstaller(req.body, options);
+  const prerequisites = agentInstallerPrerequisites(validation.config?.openshift_version);
+  const toolsInventory = await agentToolsInventoryFor(validation.config || req.body, options.disconnected);
   const readiness = buildInstallReadiness({
     disconnected: options.disconnected,
     errors: validation.errors,
@@ -8870,18 +9185,560 @@ app.post('/api/openshift-agent/validate', (req, res) => {
     releaseChecks: validation.releaseChecks,
     disconnectedChecks: validation.checks,
     localArtifacts: null,
-    prerequisites: agentInstallerPrerequisites(validation.config?.openshift_version)
+    prerequisites
+  });
+  const handoff = buildAgentInstallHandoff(req.body, {
+    ...options,
+    prerequisites,
+    toolsInventory
   });
   res.json({
     valid: validation.valid,
     errors: validation.errors,
     warnings: validation.warnings,
     releaseChecks: validation.releaseChecks || [],
-    readiness
+    readiness,
+    handoff
   });
 });
 
+/**
+ * ACM readiness for Install methods B and C (O4.4). Server-authoritative.
+ *
+ * It takes the form state, copies only the allowlisted fields (src/acmReadinessRequest.mjs), runs
+ * every shared validator itself and reads the hub evidence THIS server holds. It makes no outbound
+ * request: no hub, no target, no BMC, no registry, no Git. A hub fact is Verified only from a
+ * current server-held check (Check hub); otherwise it is Not verified. Nothing in the request can
+ * supply a result, an assessment, a finding or an evidence record.
+ *
+ * Method A answers 200 with `applicable: false`. The Agent `/validate` endpoint is unchanged.
+ */
+app.post('/api/openshift-agent/acm-readiness', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const picked = pickAcmReadinessRequest(req.body);
+  if (!picked.ok) {
+    return res.status(400).json({ error: 'Send the form state as a JSON object.' });
+  }
+  try {
+    const connection = resolveHubConnection(picked.source);
+    const gitopsNamespace = acmGitopsNamespace(picked.source);
+    const hubEvidence = hubEvidenceStore.lookup(
+      { apiHost: connection.apiHost, token: connection.token, skipTlsVerify: connection.skipTlsVerify },
+      gitopsNamespace
+    );
+    const readiness = buildAcmReadiness({ source: picked.source, hubEvidence });
+    return res.json({ readiness, request: { ignoredFieldCount: picked.ignoredFieldCount } });
+  } catch {
+    // Fixed text. An exception message can quote a field the person typed.
+    return res.status(500).json({ error: 'The ACM readiness could not be calculated.' });
+  }
+});
+
+/** The identifiers and rules a program may rely on. Static. No form state, no evidence. */
+app.get('/api/openshift-agent/acm-readiness/contract', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({
+    contract: {
+      ...ACM_READINESS_CONTRACT,
+      issueCodes: ACM_ISSUE_CODES.map((entry) => ({ code: entry.code, blocking: entry.blocking === true }))
+    },
+    evidence: HUB_EVIDENCE_CONTRACT
+  });
+});
+
+// ---------------------------------------------------------------------------
+// O5.1a — OpenShift installation tools (prepare / upload / status / remove)
+// Prepares verified binaries only. Does not generate an ISO, install a cluster,
+// run oc-mirror, or open the /run execution gate.
+// ---------------------------------------------------------------------------
+const installTools = createInstallToolsService({ workRoot });
+installTools.ready().catch(() => {});
+
+function toolsError(res, result) {
+  const status = result.status || 500;
+  return res.status(status).json({
+    ok: false,
+    code: result.code || 'internal-error',
+    state: result.state || null,
+    message: result.message || 'The operation failed.',
+    operationId: result.operationId || null
+  });
+}
+
+app.get('/api/openshift-agent/tools/contract', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, contract: installTools.contract() });
+});
+
+app.get('/api/openshift-agent/tools/storage', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await installTools.storageInfo();
+    if (!result.ok) return toolsError(res, result);
+    return res.json(result);
+  } catch {
+    return toolsError(res, { code: 'internal-error', status: 500, message: 'Storage information is unavailable.' });
+  }
+});
+
+app.post('/api/openshift-agent/tools/inventory', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await installTools.inventory({
+      release: String(body.release || '').trim(),
+      disconnected: body.disconnected === true,
+      targetArchitecture: String(body.targetArchitecture || body.architecture || 'amd64').trim() || 'amd64'
+    });
+    return res.json(result);
+  } catch {
+    return toolsError(res, { code: 'internal-error', status: 500, message: 'The tool inventory could not be calculated.' });
+  }
+});
+
+app.post('/api/openshift-agent/tools/downloads', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  if (body.disconnected === true) {
+    return toolsError(res, {
+      code: 'disconnected-mode',
+      status: 409,
+      message: 'This installation is Disconnected, so Preflight makes no outside request. Upload the archive instead.'
+    });
+  }
+  const result = installTools.downloadsFor({
+    release: String(body.release || '').trim(),
+    platform: String(body.platform || 'linux-amd64').trim() || 'linux-amd64'
+  });
+  if (!result.ok) return toolsError(res, result);
+  return res.json(result);
+});
+
+app.get('/api/openshift-agent/tools/operations/:id', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const op = installTools.getOperation(String(req.params.id || ''));
+  if (!op) return toolsError(res, { code: 'not-found', status: 404, message: 'Preflight holds no such prepared tool.' });
+  return res.json({
+    ok: true,
+    operation: {
+      id: op.id,
+      tool: op.tool,
+      phase: op.phase,
+      progress: op.progress,
+      startedAt: op.startedAt,
+      finishedAt: op.finishedAtIso || null,
+      result: op.result,
+      error: op.error
+    }
+  });
+});
+
+app.post('/api/openshift-agent/tools/prepare', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const tool = String(body.tool || '').trim();
+  const release = String(body.release || '').trim();
+  if (!isToolId(tool)) return toolsError(res, { code: 'unknown-tool', status: 400, message: 'That is not a tool Preflight manages.' });
+  if (releaseKind(release) !== 'exact') {
+    return toolsError(res, {
+      code: 'release-not-exact',
+      status: 400,
+      message: 'Choose a full release such as 4.22.24. Preflight does not choose a patch release for you.'
+    });
+  }
+  try {
+    const result = await installTools.prepareConnected({
+      tool,
+      release,
+      disconnected: body.disconnected === true
+    });
+    if (!result.ok) return toolsError(res, result);
+    return res.json(result);
+  } catch {
+    return toolsError(res, { code: 'internal-error', status: 500, message: 'The operation failed unexpectedly. Nothing was kept.' });
+  }
+});
+
+app.post('/api/openshift-agent/tools/upload', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const contentType = String(req.headers['content-type'] || '');
+  if (!contentType.includes('multipart/form-data')) {
+    return toolsError(res, { code: 'invalid-request', status: 400, message: 'Send the archive as multipart form data.' });
+  }
+  // Peek tool from a query hint only to size the limit; the multipart fields are authoritative.
+  const hintTool = String(req.query.tool || 'openshift-install');
+  const maxArchiveBytes = (isToolId(hintTool) ? TOOLS[hintTool].archive.maxArchiveBytes : TOOLS['openshift-install'].archive.maxArchiveBytes);
+  const tmpName = `upload-${Date.now()}-${Math.random().toString(16).slice(2)}`;
+  const tmpDir = require('path').join(installTools.roots.managedRoot, 'tmp', tmpName);
+  const fsSync = require('fs');
+  fsSync.mkdirSync(tmpDir, { recursive: true, mode: 0o750 });
+  const archivePath = require('path').join(tmpDir, 'archive.tar.gz');
+  try {
+    const parsed = await readToolsMultipart(req, { archivePath, maxArchiveBytes });
+    if (!parsed.ok) {
+      try { fsSync.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+      const errInfo = require('./src/installToolsCatalog.mjs').describeError(parsed.code);
+      return toolsError(res, { code: parsed.code, status: errInfo.status, state: errInfo.state, message: errInfo.message });
+    }
+    const result = await installTools.uploadArchive({
+      tool: String(parsed.tool || '').trim(),
+      release: String(parsed.release || '').trim(),
+      disconnected: parsed.disconnected !== false,
+      archiveStream: fsSync.createReadStream(archivePath),
+      archiveBytes: parsed.archiveBytes,
+      fileName: parsed.fileName,
+      manifestText: parsed.manifestText || '',
+      signatureBytes: parsed.signatureBytes
+    });
+    try { fsSync.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+    if (!result.ok) return toolsError(res, result);
+    return res.json(result);
+  } catch {
+    try { fsSync.rmSync(tmpDir, { recursive: true, force: true }); } catch (_) {}
+    return toolsError(res, { code: 'internal-error', status: 500, message: 'The operation failed unexpectedly. Nothing was kept.' });
+  }
+});
+
+app.post('/api/openshift-agent/tools/remove', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  try {
+    const result = await installTools.remove({
+      tool: String(body.tool || '').trim(),
+      release: String(body.release || '').trim()
+    });
+    if (!result.ok) return toolsError(res, result);
+    return res.json(result);
+  } catch {
+    return toolsError(res, { code: 'internal-error', status: 500, message: 'The managed tool could not be removed.' });
+  }
+});
+
+app.post('/api/openshift-agent/tools/clear-temporary', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await installTools.clearTemporary();
+    if (!result.ok) return toolsError(res, result);
+    return res.json(result);
+  } catch {
+    return toolsError(res, { code: 'internal-error', status: 500, message: 'Temporary tools could not be cleared.' });
+  }
+});
+
+// ---------------------------------------------------------------------------
+// O5.1b — Agent ISO generation (narrow). Uses a verified managed installer.
+// Does NOT open the full /api/openshift-agent/run execution gate.
+// ---------------------------------------------------------------------------
+const { execFile } = require('child_process');
+const { buildInstallHistoryStart, buildInstallHistoryFinish } = require('./src/installOpenShiftHistory.mjs');
+const installIso = createInstallIsoService({
+  workRoot,
+  toolsRoots: installTools.roots,
+  validateFn: (input, options) => validateAgentInstaller(input, options),
+  generateFn: (input, options) => generateAgentInstallerFiles(input, options),
+  reserveBytes: Number(process.env.PREFLIGHT_ISO_RESERVE_BYTES) || undefined,
+  peakWorkingBytes: Number(process.env.PREFLIGHT_ISO_PEAK_BYTES) || undefined,
+  maxIsoBytes: Number(process.env.PREFLIGHT_ISO_MAX_BYTES) || undefined,
+  timeoutMs: Number(process.env.PREFLIGHT_ISO_TIMEOUT_MS) || undefined,
+  installerPath: process.env.PREFLIGHT_ISO_INSTALLER_PATH || undefined,
+  installerVersion: process.env.PREFLIGHT_ISO_INSTALLER_VERSION || undefined,
+  monitorTimeoutMs: Number(process.env.PREFLIGHT_ISO_MONITOR_TIMEOUT_MS) || undefined,
+  onHistoryEvent: (event) => {
+    // Shared Run History gets sanitized install metadata/logs only — never kubeconfig/secrets.
+    ensureHistoryRoot().then((root) => getHistoryStore().then((h) => {
+      if (event?.type === 'start') {
+        const snap = buildInstallHistoryStart(event);
+        h.historyStartRun(root, snap);
+        return;
+      }
+      if (event?.type === 'finish' || event?.type === 'monitor-complete') {
+        const finish = buildInstallHistoryFinish(event);
+        h.historyFinishRun(root, event.installationId || finish.result?.installationId, finish);
+      }
+    })).catch(() => { /* best-effort */ });
+  },
+  ocExecFn: (args, { kubeconfig }) => new Promise((resolve) => {
+    const ocBin = resolveOcBin() || '/usr/bin/oc';
+    execFile(ocBin, args, {
+      env: { ...process.env, KUBECONFIG: kubeconfig, LANG: 'C.UTF-8' },
+      timeout: 60000,
+      maxBuffer: 2 * 1024 * 1024
+    }, (err, stdout, stderr) => {
+      resolve({
+        ok: !err,
+        code: err && err.code != null ? err.code : 0,
+        stdout: String(stdout || ''),
+        stderr: String(stderr || '')
+      });
+    });
+  })
+});
+installIso.ready().catch(() => {});
+
+function isoHttpStatus(code) {
+  if (code === 'configuration-invalid' || code === 'release-not-exact' || code === 'media-unsupported') return 400;
+  if (code === 'configuration-stale') return 409;
+  if (code === 'operation-in-progress') return 409;
+  if (code === 'installation-not-found') return 404;
+  if (code === 'iso-not-ready') return 409;
+  if (code === 'insufficient-storage' || code === 'installer-unavailable' || code === 'installer-incompatible'
+    || code === 'disconnected-missing-tools' || code === 'oc-unavailable') return 409;
+  return 400;
+}
+
+function isoError(res, result) {
+  const code = result?.code || 'internal-error';
+  return res.status(isoHttpStatus(code)).json(result);
+}
+
+function agentIsoInput(body) {
+  const raw = extractAgentInstallerInput(body && typeof body === 'object' ? body : {});
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {};
+  // API-only fields must not participate in the configuration fingerprint.
+  const copy = { ...raw };
+  delete copy.fingerprint;
+  delete copy.media;
+  delete copy.include_secrets;
+  delete copy.action;
+  return copy;
+}
+
+app.get('/api/openshift-agent/iso/contract', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.json({ ok: true, contract: installIso.contract() });
+});
+
+app.post('/api/openshift-agent/iso/fingerprint', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const input = agentIsoInput(req.body || {});
+    const fingerprint = configurationFingerprint(input);
+    return res.json({ ok: true, fingerprint });
+  } catch {
+    return res.status(400).json({ ok: false, code: 'configuration-invalid', message: 'The configuration fingerprint could not be calculated.' });
+  }
+});
+
+app.post('/api/openshift-agent/iso/assess', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await installIso.assess({
+      input: agentIsoInput(body),
+      disconnected: body.disconnected === true,
+      media: String(body.media || 'iso').trim() || 'iso',
+      fingerprint: String(body.fingerprint || '').trim()
+    });
+    if (!result.ok) return isoError(res, result);
+    return res.json(result);
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'ISO readiness could not be assessed.' });
+  }
+});
+
+app.post('/api/openshift-agent/iso/generate', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await installIso.startGenerate({
+      input: agentIsoInput(body),
+      disconnected: body.disconnected === true,
+      media: String(body.media || 'iso').trim() || 'iso',
+      fingerprint: String(body.fingerprint || '').trim()
+    });
+    if (!result.ok) return isoError(res, result);
+    return res.status(202).json(result);
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'ISO generation could not be started.' });
+  }
+});
+
+app.get('/api/openshift-agent/iso/status/:id', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await installIso.getStatus(String(req.params.id || ''));
+    if (!result.ok) return isoError(res, result);
+    return res.json(result);
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'Installation status is unavailable.' });
+  }
+});
+
+app.post('/api/openshift-agent/iso/cancel/:id', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await installIso.cancel(String(req.params.id || ''));
+    if (!result.ok) return isoError(res, result);
+    return res.json(result);
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'Cancellation failed.' });
+  }
+});
+
+app.get('/api/openshift-agent/iso/download/:id', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    const result = await installIso.openIsoStream(String(req.params.id || ''));
+    if (!result.ok) return isoError(res, result);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${String(result.fileName).replace(/"/g, '')}"`);
+    res.setHeader('Content-Length', String(result.bytes));
+    if (result.sha256) res.setHeader('X-Preflight-Iso-Sha256', result.sha256);
+    const stream = require('fs').createReadStream(result.filePath);
+    stream.on('error', () => {
+      if (!res.headersSent) res.status(500).json({ ok: false, code: 'iso-missing', message: 'The ISO could not be read.' });
+      else res.destroy();
+    });
+    stream.pipe(res);
+  } catch {
+    if (!res.headersSent) {
+      return res.status(500).json({ ok: false, code: 'internal-error', message: 'The ISO could not be downloaded.' });
+    }
+  }
+});
+
+app.post('/api/openshift-agent/iso/cleanup/:id', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await installIso.cleanup(String(req.params.id || ''));
+    if (!result.ok) return isoError(res, result);
+    return res.json(result);
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'The installation workspace could not be removed.' });
+  }
+});
+
+app.post('/api/openshift-agent/iso/:id/monitor/start', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const result = await installIso.startMonitor(String(req.params.id || ''), {
+      resume: body.resume === true
+    });
+    if (!result.ok) return isoError(res, result);
+    return res.status(202).json(result);
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'Monitoring could not be started.' });
+  }
+});
+
+app.post('/api/openshift-agent/iso/:id/monitor/stop', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await installIso.stopMonitor(String(req.params.id || ''));
+    if (!result.ok) return isoError(res, result);
+    return res.json(result);
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'Monitoring could not be stopped.' });
+  }
+});
+
+app.post('/api/openshift-agent/iso/:id/verify', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await installIso.verifyCluster(String(req.params.id || ''));
+    if (!result.ok) return isoError(res, result);
+    return res.json(result);
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'Cluster verification failed.' });
+  }
+});
+
+app.get('/api/openshift-agent/iso/:id/artifact/:kind', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    const kind = String(req.params.kind || '');
+    if (!['kubeconfig', 'kubeadmin-password'].includes(kind)) {
+      return res.status(404).json({ ok: false, code: 'unauthorized', message: 'That installation artifact is not available for this request.' });
+    }
+    const result = await installIso.openSecureArtifact(String(req.params.id || ''), kind);
+    if (!result.ok) return isoError(res, result);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
+    res.setHeader('Content-Length', String(result.bytes));
+    require('fs').createReadStream(result.filePath).pipe(res);
+  } catch {
+    if (!res.headersSent) {
+      return res.status(500).json({ ok: false, code: 'internal-error', message: 'The artifact could not be downloaded.' });
+    }
+  }
+});
+
+app.get('/api/openshift-agent/iso/installations', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    return res.json(await installIso.listInstallations());
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'Installations could not be listed.' });
+  }
+});
+
+
+
 // Read-only: reports what this pod has for the installer. Nothing is started or written.
+// The OpenShift release catalog. GET returns the one bundled with this build: it needs no network,
+// carries its own updatedAt date and is what a disconnected install uses. The form also bundles
+// the same data, so this route is for scripts and tests.
+app.get('/api/openshift-releases/catalog', (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const catalog = getBundledCatalog();
+  res.json({
+    catalog,
+    choices: releaseChoices({ catalog, now: new Date() }),
+    validatedMinors: VALIDATED_MINORS
+  });
+});
+
+// Optional refresh, for connected environments. Reads the two fixed Red Hat sources (GET only,
+// no credential, no body used, no URL taken from the request) and returns the catalog. It does not
+// store it and does not change which releases Preflight has validated. Any failure is a normal
+// reply with ok:false so the form keeps the bundled catalog and says so.
+let releaseRefreshInFlight = null;
+app.post('/api/openshift-releases/refresh', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  if (!releaseRefreshInFlight) {
+    releaseRefreshInFlight = refreshReleaseCatalog({ base: getBundledCatalog() })
+      .catch(() => ({ ok: false, catalog: null, warnings: [], error: 'The release refresh failed unexpectedly.' }))
+      .finally(() => { releaseRefreshInFlight = null; });
+  }
+  const result = await releaseRefreshInFlight;
+  if (!result.ok) {
+    res.json({ ok: false, error: result.error, warnings: result.warnings, bundledUpdatedAt: getBundledCatalog().updatedAt });
+    return;
+  }
+  res.json({
+    ok: true,
+    catalog: result.catalog,
+    choices: releaseChoices({ catalog: result.catalog, now: new Date() }),
+    warnings: result.warnings,
+    validatedMinors: VALIDATED_MINORS
+  });
+});
+
+// Method-specific release compatibility (O4.2). Pure and offline: it reads data bundled in this
+// build and the query string, nothing else. The hub fields are optional and independent of the
+// selected release. A refreshed release catalog does not change any answer here.
+app.get('/api/openshift-releases/compatibility', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const field = (value) => String(Array.isArray(value) ? value[0] : (value ?? '')).trim().slice(0, 64);
+  const assessment = assessMethodCompatibility({
+    method: field(req.query.method),
+    release: field(req.query.release),
+    hub: {
+      openshift: field(req.query.hub_openshift),
+      acm: field(req.query.hub_acm),
+      mce: field(req.query.hub_mce),
+      gitops: field(req.query.hub_gitops)
+    },
+    disconnected: field(req.query.disconnected) === 'true'
+  });
+  res.json({ assessment, contract: COMPATIBILITY_CONTRACT });
+});
+
 app.get('/api/openshift-agent/prerequisites', (_req, res) => {
   res.json({
     ...agentInstallerPrerequisites(),
@@ -8891,21 +9748,29 @@ app.get('/api/openshift-agent/prerequisites', (_req, res) => {
 });
 
 // ?mask=1 returns a preview with the pull secret, SSH key and trust bundle withheld.
-app.post('/api/openshift-agent/generate', (req, res) => {
+app.post('/api/openshift-agent/generate', async (req, res) => {
+  const options = agentRequestOptions(req.body);
   const result = generateAgentInstallerFiles(req.body, {
-    ...agentRequestOptions(req.body),
+    ...options,
     maskSecrets: req.query.mask === '1'
   });
   if (result.valid) {
     const prerequisites = agentInstallerPrerequisites(req.body?.openshift_version);
+    const toolsInventory = await agentToolsInventoryFor(result.config || req.body, options.disconnected);
     result.readiness = buildInstallReadiness({
-      disconnected: agentRequestOptions(req.body).disconnected,
+      disconnected: options.disconnected,
       errors: [],
       warnings: result.warnings,
       releaseChecks: result.releaseChecks,
       disconnectedChecks: result.checks,
       localArtifacts: true,
       prerequisites
+    });
+    result.handoff = buildAgentInstallHandoff(req.body, {
+      ...options,
+      generated: result,
+      prerequisites,
+      toolsInventory
     });
   }
   res.status(result.valid ? 200 : 400).json(result);
@@ -9005,20 +9870,144 @@ app.post('/api/aap-ping', async (req, res) => {
   }
 });
 
-app.post('/api/keycloak/realm-public-key', async (req, res) => {
+/**
+ * Keycloak discovery for the AAP Keycloak OIDC authenticator. Read only.
+ *
+ * Basic discovery sends no credentials. Extended discovery signs in with an administrator
+ * account or token the browser sends in this one request. The server uses it for the Keycloak
+ * reads and never stores, logs or returns it (src/keycloakDiscovery.mjs withholds it from the
+ * answer as a final check).
+ *
+ * The browser names the Keycloak server and realm; it does not choose what is requested. The
+ * transport (src/keycloakTransport.mjs) sends GET to a short list of paths, one POST to the
+ * token endpoint, never follows a redirect, and refuses ports and addresses the operator has not
+ * allowed (PREFLIGHT_KEYCLOAK_PORTS, PREFLIGHT_KEYCLOAK_ALLOWED_HOSTS).
+ */
+app.post('/api/keycloak/discover', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const policy = destinationPolicyFromEnv();
+  const target = normalizeKeycloakTarget({ url: body.url, realm: body.realm }, policy);
+  if (!target.ok) return res.status(400).json({ error: target.reason });
+
+  const requestedTls = body.tls && typeof body.tls === 'object' ? body.tls : {};
+  const tlsMode = ['verify', 'ca', 'skip'].includes(requestedTls.mode) ? requestedTls.mode : 'verify';
+  let ca = '';
+  if (tlsMode === 'ca') {
+    ca = String(requestedTls.ca_pem || '').slice(0, 100000);
+    const trust = analyzeTrustBundle(ca, { hosts: [target.host] });
+    if (!ca.trim() || trust.errors.length) {
+      return res.status(400).json({ error: trust.errors[0] || 'Paste the Keycloak CA certificate (PEM) to use it for this check.' });
+    }
+  }
+
+  const asked = body.extended && typeof body.extended === 'object' ? body.extended : {};
+  const extended = {
+    enabled: asked.enabled === true,
+    username: String(asked.username || '').trim().slice(0, 256),
+    password: String(asked.password || '').slice(0, 1024),
+    token: String(asked.token || '').trim().slice(0, 8192),
+    admin_realm: String(asked.admin_realm || '').trim() || 'master',
+    admin_client_id: String(asked.admin_client_id || '').trim() || 'admin-cli',
+    client_id: String(asked.client_id || '').trim().slice(0, 256),
+    retrieve_secret: asked.retrieve_secret === true
+  };
+  if (extended.enabled) {
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(extended.admin_realm)) {
+      return res.status(400).json({ error: 'The administrator realm may contain letters, digits, dot, dash and underscore.' });
+    }
+    if (!/^[A-Za-z0-9._-]{1,128}$/.test(extended.admin_client_id)) {
+      return res.status(400).json({ error: 'The administrator client ID may contain letters, digits, dot, dash and underscore.' });
+    }
+    if (!extended.token && !(extended.username && extended.password)) {
+      return res.status(400).json({ error: 'Extended discovery needs an administrator user name and password, or a short-lived token.' });
+    }
+  }
+
+  const transport = createKeycloakTransport({
+    origin: target.origin,
+    contextPath: target.contextPath,
+    realm: target.realm,
+    tls: { mode: tlsMode, ca },
+    policy
+  });
   try {
-    const body = req.body || {};
-    const oidc = body.aap?.auth?.keycloak_oidc || body.keycloak_oidc || body;
-    const skipTls = body.skip_tls_verify === true
-      || body.aap?.skip_tls_verify === true;
-    const result = await fetchKeycloakRealmPublicKey({
-      authorizationUrl: oidc.authorization_url || body.authorization_url,
-      accessTokenUrl: oidc.access_token_url || body.access_token_url,
-      skipTlsVerify: skipTls
+    const found = await discoverKeycloak({
+      target,
+      transport,
+      extended,
+      aapHostname: String(body.aap_hostname || '').trim().slice(0, 512)
     });
-    res.status(200).json({ ok: true, ...result });
+    const result = withholdCredentials(found, [extended.password, extended.token]);
+    result.tls = {
+      mode: tlsMode,
+      certificateVerified: tlsMode !== 'skip',
+      note: tlsMode === 'skip'
+        ? 'The Keycloak certificate was not verified for this check.'
+        : (tlsMode === 'ca'
+          ? 'The Keycloak certificate was verified against the CA certificate you provided. This does not prove the AAP gateway trusts it.'
+          : 'The Keycloak certificate was verified against this Preflight server\'s trust store. This does not prove the AAP gateway trusts it.')
+    };
+    event(`Keycloak discovery @ ${target.host} realm ${target.realm}: ${result.overall} (${result.level})`);
+    return res.json(result);
+  } catch {
+    // Neither the log nor the answer quotes the request: it can hold credentials.
+    event(`Keycloak discovery @ ${target.host} realm ${target.realm}: failed unexpectedly`);
+    return res.status(500).json({ error: 'Keycloak discovery failed unexpectedly. No change was made to Keycloak.' });
+  }
+});
+
+/**
+ * Read-only: does AAP already hold the Keycloak authenticator this form would write?
+ * One GET to /api/gateway/v1/authenticators/?slug=<slug>. The answer names the settings that
+ * differ and never returns a value or the AAP credentials. AAP does not return the client
+ * secret, so a match never confirms it (secretVerified is always false).
+ */
+app.post('/api/aap/gateway-authenticator/check', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const aap = body.aap && typeof body.aap === 'object' ? body.aap : {};
+  const config = body.keycloak_oidc && typeof body.keycloak_oidc === 'object' ? body.keycloak_oidc : {};
+  const base = aapControllerBase(aap.hostname);
+  const token = String(aap.oauth_token || '').trim();
+  const username = String(aap.admin_username || '').trim();
+  const password = String(aap.admin_password || '').trim();
+  if (!base) return res.status(400).json({ error: 'AAP Hostname URL is required.' });
+  if (!token && !(username && password)) return res.status(400).json({ error: 'AAP OAuth token or admin username/password is required.' });
+  const apiPath = gatewayAuthenticatorPath(config.slug);
+  if (!apiPath) return res.status(400).json({ error: 'The slug may contain letters, digits, dash and underscore only.' });
+
+  const checkedAt = new Date().toISOString();
+  try {
+    const result = await aapGetJson(`${base}${apiPath}`, { token, username, password, skipTls: aap.skip_tls_verify === true });
+    const compared = compareAuthenticator(config, result.json);
+    event(`AAP authenticator check: ${compared.state}`);
+    return res.json({ ...compared, checkedAt });
   } catch (err) {
-    res.status(400).json({ ok: false, error: err.message });
+    // Each way the read can fail is its own state, so the screen can say why Applied is unknown.
+    // None of them is ever reported as a match, as absent, or as Applied.
+    const status = /HTTP (\d{3})/.exec(String(err?.message || ''))?.[1];
+    const code = /^[A-Z0-9_]{3,64}$/.test(String(err?.code || '')) ? String(err.code) : '';
+    let state = 'unreachable';
+    let message = code
+      ? `AAP could not be reached for the check (${code}).`
+      : 'AAP could not be reached for the check.';
+    if (/^(CERT_|DEPTH_ZERO|UNABLE_TO_|SELF_SIGNED|ERR_TLS_CERT)/.test(code)) {
+      message = `This Preflight server does not trust the AAP certificate (${code}). Nothing was read from AAP.`;
+    }
+    if (status === '401') {
+      state = 'unauthorized';
+      message = 'AAP rejected the credentials (HTTP 401). Check the OAuth token, or the admin user name and password.';
+    } else if (status === '403') {
+      state = 'forbidden';
+      message = 'AAP refused this account permission to read authenticators (HTTP 403). An account that can view Gateway authentication settings is needed.';
+    } else if (status === '404') {
+      state = 'unavailable';
+      message = 'This AAP has no Gateway authenticators API at /api/gateway/v1/authenticators/.';
+    } else if (status) {
+      state = 'error';
+      message = `AAP answered HTTP ${status}.`;
+    }
+    event(`AAP authenticator check: ${state}`);
+    return res.json({ state, differences: [], unverifiable: [], secretVerified: false, message, checkedAt });
   }
 });
 
@@ -11344,6 +12333,14 @@ async function runScaffoldingRequest(req, res, options = {}) {
           + '(OAuth token or username/password) so bootstrap can apply Gateway authenticators.'
       });
     }
+    // Make the effective gateway TLS behavior visible in the run log. The value is only read here:
+    // the collection reads verify_ssl "is not True" as skip, and nothing is rewritten.
+    const { gatewayTlsMode, gatewayTlsSummary, GATEWAY_TLS_MODE } = await import('./src/keycloakGatewayTls.mjs');
+    event(gatewayTlsSummary(oidc.verify_ssl));
+    if (gatewayTlsMode(oidc.verify_ssl) !== GATEWAY_TLS_MODE.verify) {
+      append('\nWarning: the AAP gateway will not verify the Keycloak certificate (VERIFY_SSL: false). '
+        + 'Turn verification on in Configure AAP, Authentication, once the gateway trusts the Keycloak CA.\n');
+    }
   }
 
   if (aapEnabled && aapOnboardRequested(data) && !keycloakOidcEnabled) {
@@ -12363,6 +13360,15 @@ ansible-playbook \\
   }
 
   const runtimeMs = bootstrapStartedAt ? Date.now() - bootstrapStartedAt : null;
+  // Gateway authentication is a few tasks inside this one play, so the exit code is the truth and
+  // the log names the task. Say which happened, and never claim "applied" from a clean exit alone.
+  let gatewayAuthOutcome = { outcome: 'not-requested', task: '', message: '' };
+  if (gatewayAuthRequested && !simulationRequested && !generateOnlyRequested && !applyOnlyRequested) {
+    const { assessGatewayAuthOutcome } = await import('./src/gatewayAuthRunOutcome.mjs');
+    gatewayAuthOutcome = assessGatewayAuthOutcome({ requested: true, exitCode: code, log: latestLog });
+    event(`Gateway authentication: ${gatewayAuthOutcome.outcome}${gatewayAuthOutcome.task ? ` (${gatewayAuthOutcome.task})` : ''}`);
+    append(`\n=== Gateway authentication ===\n${gatewayAuthOutcome.message}\n`);
+  }
   // Simulation / Generate Only / Apply Only never open the live component playbook runner.
   localComponentContext = (!simulationRequested
     && !generateOnlyRequested
@@ -12554,6 +13560,9 @@ ansible-playbook \\
     bootstrapRecap,
     generationCompleteness,
     generationComplete: generationCompleteness?.ok !== false,
+    ...(gatewayAuthOutcome.outcome !== 'not-requested'
+      ? { gatewayAuth: { outcome: gatewayAuthOutcome.outcome, task: gatewayAuthOutcome.task, message: gatewayAuthOutcome.message } }
+      : {}),
     gitTokenProvided: Boolean(gitToken)
   });
   persistLatestResultToDisk();
@@ -12636,16 +13645,39 @@ async function restorePersistedBootstrapRunOnStartup() {
     if (migrated.migrated) {
       event(`Migrated ${migrated.migrated} legacy run(s) into Run History at ${root}`);
     }
+    const repaired = h.repairHistory(root);
+    if (repaired.rebuilt || repaired.dropped || repaired.adopted || repaired.strayRemoved || repaired.tempRemoved) {
+      event(
+        `Run History integrity check at ${root}: `
+        + `${repaired.rebuilt ? `index rebuilt (${repaired.reason}); ` : ''}`
+        + `adopted=${repaired.adopted} dropped=${repaired.dropped} skipped=${repaired.skipped} `
+        + `strayRemoved=${repaired.strayRemoved} tempRemoved=${repaired.tempRemoved}`
+      );
+    }
     const orphans = h.reconcileOrphanedHistory(root);
     if (orphans.changed) {
       event(`Marked ${orphans.changed} orphaned history run(s) interrupted after restart`);
     }
     h.pruneHistory(root);
-    event(`Run History ready at ${root} (retention=${h.loadHistorySettings(root).retentionLimit})`);
+    const storage = h.describeHistoryStorage(root);
+    event(
+      `Run History ready at ${root} (retention=${h.loadHistorySettings(root).retentionLimit}, `
+      + `persistence=${storage.persistence})`
+    );
+    if (storage.warning) event(`Run History: ${storage.warning}`);
 
     const m = await getRunStore();
-    const loaded = m.loadPersistedRun(workRoot, { markOrphanInterrupted: true });
-    if (!loaded) return;
+    let loaded = m.loadPersistedRun(workRoot, { markOrphanInterrupted: true });
+    let fromHistory = false;
+    if (!loaded) {
+      // /workspace/runs is the working directory and does not survive container replacement.
+      // Run History does (when durable), so rebuild the latest Bootstrap run from it. Statuses were
+      // already reconciled above: a run that was active when the old server ended reads as interrupted.
+      const prior = h.loadLatestFinishedBootstrapRun(root);
+      if (!prior) return;
+      loaded = { ...prior, orphaned: false };
+      fromHistory = true;
+    }
     latestLog = loaded.logs || '';
     latestEvents = loaded.events || '';
     latestDebug.runSnapshot = loaded.meta;
@@ -12653,7 +13685,12 @@ async function restorePersistedBootstrapRunOnStartup() {
     if (loaded.result && loaded.meta?.status !== 'running') {
       lastBootstrapHistoryRunId = loaded.runId;
     }
-    if (loaded.orphaned) {
+    if (fromHistory) {
+      event(
+        `Restored Bootstrap run ${loaded.runId} from Run History `
+        + `(status=${loaded.meta?.status}, logBytes=${(loaded.logs || '').length})`
+      );
+    } else if (loaded.orphaned) {
       event(
         `Restored interrupted Bootstrap run ${loaded.runId} from disk `
         + `(logBytes=${(loaded.logs || '').length}, eventBytes=${(loaded.events || '').length})`

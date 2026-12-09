@@ -2,7 +2,7 @@
 id: disconnected-install-release-architecture-trust
 component: ado-preflight-redesign Install OpenShift (release, architecture, mirror, trust, imageset)
 status: source-fixed
-keywords: apiVIP apiVIPs, single node platform none, SNO VIPs, architecture amd64 arm64, additionalTrustBundlePolicy, Proxyonly, Always, imageContentSources, imageDigestSources, IDMS ITMS, ImageDigestMirrorSet, ImageTagMirrorSet, imageset-config.yaml, metadata storageConfig skipTLS, minor version range, oc-mirror v2alpha1, TRANSFER.md, manifest.yaml, staging destination
+keywords: Highest release to mirror, openshift_version_max, PLANNING ONLY, minor version no executable imageset, 4.18.999, Decision needed, trust policy automatic Always, PREVIEW NOT VALIDATED, apiVIP apiVIPs, single node platform none, SNO VIPs, architecture amd64 arm64, additionalTrustBundlePolicy, Proxyonly, Always, imageContentSources, imageDigestSources, IDMS ITMS, ImageDigestMirrorSet, ImageTagMirrorSet, imageset-config.yaml, metadata storageConfig skipTLS, minor version range, oc-mirror v2alpha1, TRANSFER.md, manifest.yaml, staging destination
 ---
 
 # Disconnected install files had the wrong shape for the release
@@ -24,7 +24,7 @@ The files Preflight generated for the Agent-based Installer did not match what R
 ## Error text
 
 ```text
-Release 4.17: OpenShift 4.17 is older than the releases Preflight generates installation files for (4.18 to 4.20).
+Release 4.17: OpenShift 4.17 is older than the releases Preflight generates installation files for (4.18, 4.19, 4.20, 4.21, 4.22 and 5.0).
 CPU architecture "riscv" is not one the installer accepts. Use amd64, arm64, ppc64le, s390x.
 additionalTrustBundlePolicy is written as Always so the bundle also reaches the nodes. That is a Preflight choice, not a documented default.
 ```
@@ -46,6 +46,14 @@ To get past a bundle written by an older build:
 2. Check **OpenShift version**, **CPU architecture** and, for a disconnected install, **Trust bundle policy** and **Install-time mirror key**.
 3. Run **Generate and preview**, then **Prepare installation bundle** again. Do not reuse the earlier files or boot media.
 4. Mirror with the new `imageset-config.yaml` and apply the ImageDigestMirrorSet and ImageTagMirrorSet files oc-mirror writes. The `post-install/` files are previews.
+
+## O2.1 follow-up: ranges, trust policy and previews
+
+An earlier fix turned a minor version into `X.Y.0` to `X.Y.999`, wrote `additionalTrustBundlePolicy: Always` for every disconnected install with a bundle, and described the IDMS and ITMS files as previews only in the manifest. Those were too confident.
+
+- A minor version (for example `4.18`) no longer produces an imageset. The preview shows a `PLANNING ONLY` file and the message "Enter a full release such as 4.18.5, or set Highest release to mirror to bound a range." For a range, enter the lowest release in **OpenShift version** and the highest in **Highest release to mirror** (same minor version).
+- The trust bundle policy is written only when you choose it in **Trust bundle policy**. With a bundle and no choice the readiness list shows **Decision needed** and the installer default applies. A configuration saved before this change loses the automatic `Always`: choose it again if the cluster needs it.
+- The `post-install/` files say `PREVIEW, NOT VALIDATED`. The manifest lists the mirror path layout, the preview API version and, if chosen, `imageDigestSources` as unverified.
 
 ## Discovery commands
 

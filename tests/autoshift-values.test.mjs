@@ -56,7 +56,7 @@ function source(method, { agent = {}, autoshift = {}, extra = {} } = {}) {
         install_method: method,
         cluster_name: 'edge-1',
         base_domain: 'example.com',
-        openshift_version: '4.20',
+        openshift_version: method === 'autoshift' ? '4.20' : '4.20.8',
         machine_network_cidr: '10.0.0.0/24',
         cluster_network_cidr: '10.128.0.0/14',
         cluster_network_host_prefix: 23,

@@ -1,5 +1,8 @@
 // Configure OpenShift — one-page tabs. Options reuse existing OpenShift forms / payload keys.
 
+import { resolveSharedConnection, tokenState, TOKEN_STATE, CONNECTION_SOURCE } from './openshiftConnection.mjs';
+import { validateAppsDomain } from './appsDomain.mjs';
+
 export const OCP_CONFIGURE_TABS = [
   { id: 'general', title: 'General' },
   { id: 'access', title: 'Access & Security' },
@@ -111,14 +114,18 @@ export function openshiftConfigureReview(source) {
   const lines = [];
 
   const apiHost = String(ocp.api_host || '').trim();
-  const token = String(ocp.token || '').trim();
+  const tokenSetState = tokenState(ocp.token);
   const appsDomain = String(ocp.apps_domain || '').trim();
+  const connection = resolveSharedConnection(source);
   lines.push(`API host: ${apiHost || '(empty)'}`);
   lines.push(`Apps domain: ${appsDomain || '(empty)'}`);
-  lines.push(`API token: ${token ? 'set' : '(empty)'}`);
+  lines.push(`API token: ${tokenSetState === TOKEN_STATE.SET ? 'set' : tokenSetState === TOKEN_STATE.PLACEHOLDER ? '(placeholder, enter a real token)' : '(empty)'}`);
   lines.push(`Skip TLS verify: ${ocp.skip_tls_verify === false ? 'no' : 'yes'}`);
   if (!apiHost) missing.push('OpenShift API host');
-  if (!token) missing.push('OpenShift API token');
+  if (tokenSetState !== TOKEN_STATE.SET) missing.push('OpenShift API token');
+  // Validated when the connection is saved, never while typing.
+  const domainCheck = validateAppsDomain(appsDomain);
+  if (!domainCheck.valid) missing.push(`OpenShift apps domain (${domainCheck.message})`);
 
   const hasPlatform = (source?.components || []).includes('openshift')
     || (source?.components || []).includes('all');
@@ -128,6 +135,17 @@ export function openshiftConfigureReview(source) {
   const warnings = hasPlatform
     ? []
     : ['OpenShift is not selected in Step 4. These settings are saved, but a run that follows the Step 4 selection will not apply them until it is selected.'];
+  // Connection facts the user should see. Addresses only, never a token.
+  if (connection.source === CONNECTION_SOURCE.IMPORTED) {
+    lines.push(`Imported connection available: ${connection.suggestion.label} uses ${connection.suggestion.apiHost}. Accept it on the connection tab to use it here.`);
+  }
+  if (connection.conflict?.kind === 'candidates') {
+    warnings.push('Components point at different OpenShift clusters. Choose which one is the shared connection on the connection tab.');
+  }
+  if (connection.conflict?.kind === 'differs') {
+    const names = connection.conflict.candidates.map(item => `${item.label} (${item.apiHost})`).join(', ');
+    warnings.push(`The shared OpenShift connection is ${apiHost}, but ${names} has its own. When OpenShift is selected as a platform the shared connection is used.`);
+  }
 
   const enabledAccess = OCP_ACCESS_OPTIONS.filter(item => opts.includes(item.id)).map(item => item.label);
   const enabledNet = OCP_NETWORKING_OPTIONS.filter(item => opts.includes(item.id)).map(item => item.label);

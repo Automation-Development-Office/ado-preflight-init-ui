@@ -44,7 +44,11 @@ test.beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'o2-e2e-'));
   marker = path.join(tmp, 'installer-was-run');
   const fake = path.join(tmp, 'openshift-install');
-  fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> ${marker}\n`, { mode: 0o755 });
+  fs.writeFileSync(fake, `#!/bin/sh
+case " $* " in
+  *"create image"*|*"wait-for"*|*"create cluster"*|*"agent create"*) echo "$@" >> ${marker} ;;
+esac
+`, { mode: 0o755 });
   process.env.OPENSHIFT_INSTALL_BIN = fake;
   process.env.AGENT_INSTALL_DIR = path.join(tmp, 'agent-install');
   process.env.OPENSHIFT_BUNDLE_DIR = path.join(tmp, 'bundles');
@@ -122,7 +126,9 @@ test('form: architecture, trust policy and mirror key are on the form and reach 
   await importInstaller(page, previewFile('o2-arm.json', input));
   await page.locator('.ado-tool-link', { hasText: 'Install OpenShift' }).click();
   await expect(page.getByTestId('agent-architecture')).toHaveValue('arm64');
-  await expect(page.getByTestId('agent-release-support')).toContainText(/4\.18 to 4\.20/);
+  // A saved 4.18.5 stays 4.18.5 and is described as an older supported release, not moved to the new default.
+  await expect(page.getByTestId('agent-openshift-version')).toHaveValue('4.18.5');
+  await expect(page.getByTestId('agent-release-support')).toContainText(/Older supported/);
   await page.getByRole('button', { name: 'Proxy, NTP, and trust bundle' }).click();
   await page.getByRole('button', { name: 'Disconnected registry and kernel' }).click();
   await page.getByTestId('agent-trust-policy').selectOption('Proxyonly');
@@ -163,9 +169,41 @@ test('release: an unsupported release is refused with the supported range, and n
   await page.getByTestId('install-ops-op-validate').click();
   const validation = page.getByTestId('install-ops-validation');
   await expect(validation).toContainText(/problems to fix/i);
-  await expect(validation).toContainText(/4\.18 to 4\.20/);
+  await expect(validation).toContainText(/\(4\.18, 4\.19, 4\.20, 4\.21, 4\.22 and 5\.0\)/);
   await page.getByTestId('install-ops-op-generate').click();
   await expect(page.getByTestId('install-ops-preview')).toHaveCount(0);
   await expect(page.getByTestId('install-ops-staging-destination')).toHaveCount(0);
   await page.screenshot(shot('o2-unsupported-release'));
+});
+
+// ---- O2.1: release range safety ----------------------------------------------------------
+
+test('O2.1 release: a saved minor is a planning value, and Highest release to mirror bounds a range', async ({ page }) => {
+  const input = { ...readJson('connected-4.18.input.json'), cluster_name: 'minor-cluster', openshift_version: '4.18' };
+  await importInstaller(page, previewFile('o21-minor.json', input));
+  await page.locator('.ado-tool-link', { hasText: 'Install OpenShift' }).click();
+  await expect(page.getByTestId('agent-openshift-version-hint')).toContainText(/will not write an executable mirror plan/i);
+  await expect(page.getByTestId('agent-openshift-version-max')).toBeVisible();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByTestId('install-ops-panel')).toBeVisible({ timeout: 10_000 });
+
+  await page.getByTestId('install-ops-op-generate').click();
+  const text = page.getByTestId('install-ops-preview-text');
+  await page.getByRole('tab', { name: 'imageset-config.yaml' }).click();
+  await expect(text).toHaveValue(/PLANNING ONLY/);
+  const planning = await text.inputValue();
+  expect(planning).not.toMatch(/4\.18\.999|minVersion|maxVersion/);
+  await page.screenshot(shot('o21-minor-planning'));
+
+  // Name the range on the form (a saved file that carries it): the preview now holds an executable, bounded imageset.
+  await importInstaller(page, previewFile('o21-bounded.json', { ...input, openshift_version: '4.18.5', openshift_version_max: '4.18.8' }));
+  await page.locator('.ado-tool-link', { hasText: 'Install OpenShift' }).click();
+  await expect(page.getByTestId('agent-openshift-version-max')).toHaveValue('4.18.8');
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByTestId('install-ops-panel')).toBeVisible({ timeout: 10_000 });
+  await page.getByTestId('install-ops-op-generate').click();
+  await page.getByRole('tab', { name: 'imageset-config.yaml' }).click();
+  await expect(text).toHaveValue(/minVersion: '?4\.18\.5'?/);
+  await expect(text).toHaveValue(/maxVersion: '?4\.18\.8'?/);
+  await page.screenshot(shot('o21-bounded-range'));
 });

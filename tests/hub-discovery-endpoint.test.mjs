@@ -17,7 +17,7 @@ import path from 'node:path';
 
 import { freePort, startPreflight } from './helpers/preflightServer.mjs';
 
-const TOKEN = 'sha256~CANARYHUBTOKEN0123456789abcdefghijklmnop';
+const TOKEN = 'sha256~FAKECANARYHUBTOKEN0123456789abcdefghijklmnop';
 
 const certDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hub-discovery-cert-'));
 const openssl = spawnSync('openssl', [

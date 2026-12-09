@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { startFocusedHarness } from './focusedHarness.mjs';
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'focused-run.json');
-const CANARIES = ['CANARY-e2e-admin-password', 'CANARY-e2e-vault-password', 'CANARY-e2e-galaxy-token', 'CANARY-e2e-ocp-token'];
+const CANARIES = ['CANARY-fake-e2e-admin-password', 'CANARY-fake-e2e-vault-password', 'CANARY-fake-e2e-galaxy-token', 'CANARY-fake-e2e-ocp-token'];
 const shots = (name) => ({ path: `test-results/focused/${name}.png`, fullPage: true });
 
 let harness;
@@ -30,12 +30,15 @@ async function importFixture(page, base = harness.url) {
   await page.keyboard.press('Escape');
 }
 
-/** Configure AAP, Galaxy tab, Next, "Configure AAP only": the Quick Action path to Step 5. */
+/**
+ * Configure AAP, Galaxy tab, Next: the Quick Action path to Step 5. Nothing is asked on the way:
+ * the focused operation is the default scope.
+ */
 async function quickActionOnlyToReview(page) {
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await page.getByTestId('run-scope-quick-only').click();
+  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
 }
 

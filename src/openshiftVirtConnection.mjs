@@ -17,6 +17,8 @@
  * local keys (stripLocalVirtConnectionWhenShared).
  */
 
+import { usableToken } from './openshiftConnection.mjs';
+
 export const VIRT_CONNECTION_SOURCE = Object.freeze({
   SHARED: 'shared',
   LOCAL: 'local'
@@ -41,7 +43,8 @@ export function sharedOpenshiftConnection(data = {}) {
   const openshift = data?.openshift || {};
   return {
     apiHost: trim(openshift.api_host),
-    token: trim(openshift.token),
+    // A placeholder from a redacted export is not a credential: treated as no token.
+    token: usableToken(openshift.token),
     skipTlsVerify: openshift.skip_tls_verify !== false
   };
 }
@@ -73,7 +76,7 @@ export function resolveOpenshiftVirtConnection(data = {}) {
   return {
     source: VIRT_CONNECTION_SOURCE.LOCAL,
     apiHost: trim(local.api_host),
-    token: trim(local.api_token),
+    token: usableToken(local.api_token),
     skipTlsVerify: localTls === undefined || localTls === null ? true : localTls !== false,
     openshiftSelected,
     sharedComplete,

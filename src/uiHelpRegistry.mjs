@@ -423,6 +423,15 @@ export const UI_HELP_ENTRIES = [
     ask: 'What is the difference between Install AAP and Configure AAP?'
   },
   {
+    id: 'aap.auth.keycloak_oidc',
+    label: 'Keycloak OIDC Authentication',
+    locations: ['configure-aap-authentication'],
+    doc: 'docs/preflight-user-guide/configure-aap.md',
+    section: 'keycloak-oidc-authentication',
+    summary: 'Registers Keycloak as an AAP Gateway sign-in method. Discover configuration reads Keycloak (never changes it) and fills the form only with values you review. Applied is shown only when AAP confirms it.',
+    ask: 'How do I configure Keycloak OIDC authentication for AAP?'
+  },
+  {
     id: 'qa.onboard_aap',
     label: 'Onboard to AAP',
     locations: ['sidebar'],

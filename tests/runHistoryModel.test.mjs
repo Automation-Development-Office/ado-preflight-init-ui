@@ -91,7 +91,8 @@ test('failed: explainSeed is redacted and recap masks secrets', () => {
   });
   assert.equal(m.mode, 'failed');
   assert.ok(m.explainSeed.length > 0);
-  assert.match(m.explainSeed, /\[redacted\]/);
+  // The reason is now the decoded msg ("auth failed"); the password field never reaches the seed.
+  assert.match(m.explainSeed, /Failure: auth failed/);
   assert.doesNotMatch(m.explainSeed, /hunter2|abc123XYZ|eyJhbGciOi/);
   assert.doesNotMatch(m.recapText, /s3cret/);
   assert.match(m.recapText, /\[redacted\]/);

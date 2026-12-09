@@ -51,6 +51,7 @@
  */
 
 import { applyStandaloneRun, isStandaloneRun } from './standaloneRun.mjs';
+import { GATEWAY_TLS_MODE, gatewayTlsMode } from './keycloakGatewayTls.mjs';
 import {
   PLATFORM_GROUPS,
   liveSelectedApps,
@@ -1333,6 +1334,44 @@ export function resolveRunPlan({ data, scope, selection = 'live' } = {}) {
         reason: `This run executes as "${engine}", which cannot carry components. They would not run.`,
         evidence: EVIDENCE.install
       });
+    }
+  }
+
+  // ---- Gateway authentication: what this one operation really does -------------
+  // It applies every enabled method together, and for Keycloak it reads verify_ssl exactly as the
+  // collection does ("is not True" means skip). Both are said in the plan, never changed in it.
+  if (included.has(ACTION_IDS.gatewayAuth)) {
+    const methods = enabledAuthKeys(live);
+    const others = methods.filter((key) => key !== 'keycloak_oidc');
+    if (others.length > 0) {
+      conflicts.push({
+        id: 'conflict:gateway-auth-other-methods',
+        code: 'gateway-auth-applies-all-enabled-methods',
+        severity: 'info',
+        between: [ACTION_IDS.gatewayAuth],
+        operations: [ACTION_IDS.gatewayAuth],
+        message: `Gateway authentication applies every enabled method in one operation: ${methods.join(', ')}. There is no run for a single method. Switch a method off in Configure AAP to leave it out of this run.`,
+        edit: { workspace: 'configure-aap', tab: 'auth', field: null }
+      });
+    }
+    const oidc = live?.aap?.auth?.keycloak_oidc;
+    if (oidc?.enabled === true) {
+      const mode = gatewayTlsMode(oidc.verify_ssl);
+      if (mode !== GATEWAY_TLS_MODE.verify) {
+        conflicts.push({
+          id: 'conflict:keycloak-gateway-tls-off',
+          code: 'keycloak-gateway-tls-off',
+          severity: 'warning',
+          between: [ACTION_IDS.gatewayAuth, 'keycloak-tls'],
+          operations: [ACTION_IDS.gatewayAuth],
+          message: mode === GATEWAY_TLS_MODE.skip
+            ? 'The AAP gateway will not verify the Keycloak certificate: Bootstrap writes VERIFY_SSL: false on the authenticator. This was chosen in the saved configuration. Turn verification on once the gateway trusts the Keycloak CA.'
+            : mode === GATEWAY_TLS_MODE.legacySkip
+              ? 'The saved Keycloak configuration has no TLS verification setting, and the collection reads that as "do not verify": Bootstrap writes VERIFY_SSL: false. Open Configure AAP, Authentication, and choose verification explicitly. Nothing was changed in the saved configuration.'
+              : 'The saved Keycloak TLS verification value is not true or false, and the collection reads anything but true as "do not verify": Bootstrap writes VERIFY_SSL: false. Set it to true or false in Configure AAP, Authentication. Nothing was changed in the saved configuration.',
+          edit: { workspace: 'configure-aap', tab: 'auth', field: 'aap.auth.keycloak_oidc.verify_ssl' }
+        });
+      }
     }
   }
 

@@ -28,6 +28,7 @@ import { resolveAutoshiftHub } from './openshiftInstallMethods.mjs';
 /** Packages and namespaces named by the pinned AutoShift revision (afa72330). */
 export const HUB_FACTS = Object.freeze({
   acmPackage: 'advanced-cluster-management',
+  mcePackage: 'multicluster-engine',
   gitopsPackage: 'openshift-gitops-operator',
   defaultAcmNamespace: 'open-cluster-management',
   defaultGitopsNamespace: 'openshift-gitops',
@@ -72,6 +73,12 @@ export function hubFollowUpPaths(first) {
   }
   if (gitops && isSafePathName(gitops.namespace) && isSafePathName(gitops.csv)) {
     out.gitopsCsv = `/apis/operators.coreos.com/v1alpha1/namespaces/${gitops.namespace}/clusterserviceversions/${gitops.csv}`;
+  }
+  // The multicluster engine is installed by ACM as a dependency. Its release is read from the same
+  // Subscription list and one ClusterServiceVersion GET. Nothing else about it is read.
+  const mce = subs.get(HUB_FACTS.mcePackage);
+  if (mce && isSafePathName(mce.namespace) && isSafePathName(mce.csv)) {
+    out.mceCsv = `/apis/operators.coreos.com/v1alpha1/namespaces/${mce.namespace}/clusterserviceversions/${mce.csv}`;
   }
   return out;
 }
@@ -224,8 +231,12 @@ export function buildHubDiscovery({ probes = {}, targetCluster = '', labels = ''
     }
     const cmp = compareMinor(openshift.version, HUB_FACTS.minimumOpenShift);
     if (cmp === null) return { state: ITEM_STATES.UNKNOWN, value: openshift.version, detail: 'The version could not be compared.' };
+    // O4.3: reading a version at or above AutoShift's documented floor (4.20) is a fact, not a
+    // compatibility result. It is shown as information, not "Pass". Whether this hub release works
+    // with the chosen method is assessed separately (src/methodCompatibility.mjs). Below the floor
+    // is the one documented, authoritative failure.
     return cmp >= 0
-      ? { state: ITEM_STATES.PASS, value: openshift.version, detail: `AutoShift needs a hub at ${HUB_FACTS.minimumOpenShift} or later.${openshift.channel ? ` Channel: ${openshift.channel}.` : ''}${openshift.progressing ? ' The hub is mid-upgrade.' : ''}` }
+      ? { state: ITEM_STATES.INFO, value: openshift.version, detail: `Read from ClusterVersion. AutoShift's documented hub floor is ${HUB_FACTS.minimumOpenShift}; that is a lower bound, not a compatibility result.${openshift.channel ? ` Channel: ${openshift.channel}.` : ''}${openshift.progressing ? ' The hub is mid-upgrade.' : ''}` }
       : { state: ITEM_STATES.FAIL, value: openshift.version, detail: `AutoShift needs a hub at ${HUB_FACTS.minimumOpenShift} or later.` };
   });
 
@@ -257,6 +268,19 @@ export function buildHubDiscovery({ probes = {}, targetCluster = '', labels = ''
   };
   add('acm-operator', 'ACM operator', 'subscriptions', operatorItem('acm-operator', 'ACM operator', acmSub, 'acmCsv', HUB_FACTS.acmPackage));
   add('gitops-operator', 'OpenShift GitOps operator', 'subscriptions', operatorItem('gitops-operator', 'OpenShift GitOps operator', gitopsSub, 'gitopsCsv', HUB_FACTS.gitopsPackage));
+
+  // The multicluster engine comes with ACM as a dependency. It is reported so its release can be
+  // assessed, not as a prerequisite of its own: ACM's checks above already cover the install. A
+  // missing Subscription is information, never a failure, and an unreadable list stays unknown.
+  const mceSub = subs.get(HUB_FACTS.mcePackage) || null;
+  add('mce-operator', 'Multicluster engine', 'subscriptions', (body, state) => {
+    if (state === 'absent' || !mceSub) {
+      return { state: ITEM_STATES.INFO, value: 'not found', detail: `No Subscription for ${HUB_FACTS.mcePackage} was found. ACM normally installs it as a dependency.` };
+    }
+    const version = versionFromCsvName(mceSub.csv);
+    const value = [mceSub.channel && `channel ${mceSub.channel}`, version && `version ${version}`].filter(Boolean).join(', ');
+    return { state: ITEM_STATES.INFO, value, detail: `Subscribed in ${mceSub.namespace || 'unknown namespace'}${mceSub.csv ? '' : ' (no ClusterServiceVersion installed yet)'}.` };
+  });
 
   // MultiClusterHub
   const mchProbe = probeOf('multiClusterHubs');
@@ -394,9 +418,13 @@ export function buildHubDiscovery({ probes = {}, targetCluster = '', labels = ''
     readOnly: true,
     overall,
     items,
+    // The same facts, normalized for the compatibility model and the server-side readiness
+    // adapter (O4.4). See buildHubFindings.
+    findings: buildHubFindings({ probes, items }),
     hub: {
       openshift,
       acm: acmSub ? { channel: acmSub.channel, version: versionFromCsvName(acmSub.csv), namespace: acmSub.namespace, state: acmSub.state, hubPhase: text(mch?.status?.phase), hubVersion: text(mch?.status?.currentVersion) } : null,
+      mce: mceSub ? { channel: mceSub.channel, version: versionFromCsvName(mceSub.csv), namespace: mceSub.namespace, state: mceSub.state } : null,
       gitops: gitopsSub ? { channel: gitopsSub.channel, version: versionFromCsvName(gitopsSub.csv), namespace: gitopsSub.namespace, state: gitopsSub.state } : null,
       managedClusterSets: clusterSets,
       managedClusters,
@@ -404,6 +432,128 @@ export function buildHubDiscovery({ probes = {}, targetCluster = '', labels = ''
       target: target ? { name: target, exists: Boolean(targetMatch) } : null
     },
     comparisons
+  };
+}
+
+// ---- normalized findings (O4.3) ----------------------------------------------------------
+
+/**
+ * What a reader of a hub report may rely on, and where each finding comes from.
+ *
+ *   discovered   Read from the hub by a GET the Preflight server made.
+ *   derived      Computed from discovered facts and the form by shared code (no new reading).
+ *   attested     A person said so. Preflight cannot see it.
+ *   unverified   Nobody has established it. Stays "Not verified" until evidence exists.
+ *
+ * A finding is evidence only when the server made the GET. A report or an assessment that arrives
+ * from a browser is a claim, not evidence: the server-side readiness adapter (O4.4) reads the hub
+ * itself and runs `assessMethodCompatibility` itself.
+ */
+export const HUB_FINDINGS_CONTRACT = Object.freeze({
+  version: 1,
+  findings: Object.freeze(['connectivity', 'authentication', 'openshift', 'acm', 'mce', 'gitops', 'requiredApis']),
+  provenance: Object.freeze({
+    connectivity: 'discovered',
+    authentication: 'discovered',
+    openshift: 'discovered',
+    acm: 'discovered',
+    mce: 'discovered',
+    gitops: 'discovered',
+    requiredApis: 'discovered',
+    targetRelease: 'derived',
+    compatibility: 'derived',
+    autoshiftOpenshiftVersion: 'derived',
+    hubToTargetNetworkPath: 'attested',
+    hubIdentityPermissions: 'attested',
+    mirrorImages: 'attested',
+    managedClusterTargetSupport: 'unverified',
+    autoshiftProvisioningOnTarget: 'unverified'
+  }),
+  /** Fact states: read (the hub's release), installed (a ClusterServiceVersion is installed), subscribed (Subscription only), absent, not_read. */
+  factStates: Object.freeze(['read', 'installed', 'subscribed', 'absent', 'not_read']),
+  /** Why a fact was not read. `absent` is never used for these: a failed read is not a missing thing. */
+  notReadReasons: Object.freeze(['denied', 'unreachable', 'not_requested'])
+});
+
+const API_ITEM_IDS = Object.freeze(['acm-operator', 'gitops-operator', 'acm-hub', 'acm-cli-downloads', 'argocd', 'managed-cluster-sets', 'managed-clusters']);
+
+function notRead(probe) {
+  if (!probe) return { state: 'not_read', reason: 'not_requested' };
+  return { state: 'not_read', reason: probe.state === 'denied' ? 'denied' : 'unreachable' };
+}
+
+function operatorFact(probes, packageName, csvKey) {
+  const listProbe = probes.subscriptions;
+  if (!listProbe || listProbe.state === 'denied' || listProbe.state === 'unreachable') return { ...notRead(listProbe), version: '', channel: '', namespace: '', healthy: null };
+  const sub = listProbe.state === 'ok' ? subscriptionsByPackage(listProbe.body).get(packageName) : null;
+  if (!sub) return { state: 'absent', reason: '', version: '', channel: '', namespace: '', healthy: null };
+  const csv = csvKey ? probes[csvKey] : null;
+  const healthy = csv?.state === 'ok' ? text(csv.body?.status?.phase) === 'Succeeded' : null;
+  return {
+    state: sub.csv ? 'installed' : 'subscribed',
+    reason: '',
+    // The installed release only. A release an upgrade is moving to (currentCSV) is not installed.
+    version: versionFromCsvName(sub.csv),
+    channel: sub.channel,
+    namespace: sub.namespace,
+    healthy
+  };
+}
+
+/**
+ * Normalize what discovery read into separate findings: connectivity, authentication, the hub's
+ * OpenShift release, the ACM, MCE and GitOps releases, and the required APIs and operators. This
+ * says nothing about compatibility. Compatibility is derived afterwards from these facts and the
+ * selected release by `assessMethodCompatibility`.
+ *
+ * Pure. Holds no token, no raw API body and no error text.
+ */
+export function buildHubFindings({ probes = {}, items = [] } = {}) {
+  const made = Object.values(probes);
+  const states = made.map((probe) => probe.state);
+  const answered = states.some((state) => state === 'ok' || state === 'absent' || state === 'denied');
+  const connectivity = !made.length
+    ? { state: 'not_checked', detail: 'No request was made.' }
+    : answered
+      ? { state: 'reachable', detail: 'The hub API answered at least one request. That does not mean any version is supported.' }
+      : { state: 'unreachable', detail: 'No request got a usable answer (network, TLS, timeout or server error).' };
+  const authentication = !made.length
+    ? { state: 'not_checked', detail: 'No request was made.' }
+    : states.some((state) => state === 'ok')
+      ? { state: 'authenticated', detail: 'The hub accepted the credential for at least one request.' }
+      : states.some((state) => state === 'denied')
+        ? { state: 'denied', detail: 'The hub refused every request that got an answer. A resource that could not be read is not reported as missing.' }
+        : { state: 'not_established', detail: 'No request got an answer that shows whether the credential is accepted.' };
+
+  const cv = probes.clusterVersion?.state === 'ok' ? probes.clusterVersion.body : null;
+  const version = text(cv?.status?.desired?.version);
+  const openshift = probes.clusterVersion?.state === 'ok' || probes.clusterVersion?.state === 'absent'
+    ? (version
+      ? { state: 'read', reason: '', version, channel: text(cv?.spec?.channel) }
+      : { state: 'absent', reason: '', version: '', channel: '' })
+    : { ...notRead(probes.clusterVersion), version: '', channel: '' };
+
+  const required = API_ITEM_IDS.map((id) => items.find((item) => item.id === id)).filter(Boolean).map((item) => ({
+    id: item.id,
+    label: item.label,
+    state: item.state === 'fail' ? 'not_met' : (item.state === 'unknown' ? 'unknown' : 'met')
+  }));
+  const requiredApis = {
+    state: required.some((item) => item.state === 'not_met')
+      ? 'not_met'
+      : (required.some((item) => item.state === 'unknown') || !required.length ? 'incomplete' : 'met'),
+    items: required
+  };
+
+  return {
+    contractVersion: HUB_FINDINGS_CONTRACT.version,
+    connectivity,
+    authentication,
+    openshift,
+    acm: operatorFact(probes, HUB_FACTS.acmPackage, 'acmCsv'),
+    mce: operatorFact(probes, HUB_FACTS.mcePackage, 'mceCsv'),
+    gitops: operatorFact(probes, HUB_FACTS.gitopsPackage, 'gitopsCsv'),
+    requiredApis
   };
 }
 

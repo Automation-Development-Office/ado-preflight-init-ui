@@ -108,6 +108,35 @@ export function runScopeChoiceNeeded({ data, action, runScope } = {}) {
 }
 
 /**
+ * The scope a Quick Action save continues with. It never asks.
+ *
+ * Saving a Quick Action does not open a question. The Quick Action's own operation is the default:
+ * when other components are selected in Step 4 and nothing was chosen for this exact selection,
+ * the focused operation ('quick-only') is used, and Step 5 offers the other choices next to the
+ * plan. A saved component is never removed, and the run never silently becomes a full Bootstrap.
+ *
+ * `requestedMode` is an explicit choice (for example from the Step 5 selector) and always wins.
+ * An earlier answer for the same selection is kept. When no component competes with the Quick
+ * Action there is no scope at all (today's behavior, unchanged).
+ *
+ * @returns {{ scope: object|null, reason: string, unrelated: object[] }}
+ */
+export function resolveScopeOnSave({ data, action, runScope, requestedMode } = {}) {
+  if (!SCOPE_CHOICE_ACTIONS.includes(action)) return { scope: null, reason: 'not-applicable', unrelated: [] };
+  if (requestedMode) {
+    return {
+      scope: createRunScope({ action, mode: requestedMode, data }),
+      reason: 'requested',
+      unrelated: unrelatedSelectedComponents(data, action)
+    };
+  }
+  const unrelated = unrelatedSelectedComponents(data, action);
+  if (unrelated.length === 0) return { scope: null, reason: 'no-unrelated-components', unrelated };
+  if (isRunScopeCurrent(runScope, { data, action })) return { scope: runScope, reason: 'already-answered', unrelated };
+  return { scope: createRunScope({ action, mode: 'quick-only', data }), reason: 'default-focused', unrelated };
+}
+
+/**
  * Build the session scope. `data` is the configuration the answer applies to (after the Quick
  * Action's draft was saved), so the recorded selection signature matches what Step 5 will see.
  */

@@ -575,3 +575,18 @@
 .ado-assistant-open .ado-console-toolbar,
 .ado-assistant-open .ado-console-actions { flex-wrap: wrap; }
 .ado-assistant-open .ado-console-toolbar > h2 { flex-shrink: 0; }
+
+.ado-assistant-current {
+  padding: 6px 12px;
+  font-size: 12px;
+  border-bottom: 1px solid #d2d2d2;
+  background: #f0f5fb;
+}
+.ado-assistant.dark .ado-assistant-current { background: #1a2836; border-color: #4a4d51; }
+.ado-assistant-current[data-available="false"] { background: #fdf7e7; }
+.ado-assistant.dark .ado-assistant-current[data-available="false"] { background: #2b2616; }
+.ado-assistant-subject { margin: 0 0 8px; font-size: 12px; }
+.ado-assistant-subject.is-component-information { color: #6a6e73; }
+.ado-assistant.dark .ado-assistant-subject.is-component-information { color: #b8bbbe; }
+.ado-assistant-subject.is-historical { color: #6a6e73; border-left: 3px solid #b98412; padding-left: 8px; }
+.ado-assistant.dark .ado-assistant-subject.is-historical { color: #b8bbbe; border-left-color: #f4c145; }

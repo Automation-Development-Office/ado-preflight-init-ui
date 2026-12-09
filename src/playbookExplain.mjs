@@ -535,6 +535,7 @@ export function explainLocalPlaybookCommand(argv, documents = [], form = null) {
     documents: roleReadme(documents, known?.role),
     guide: null,
     playbook: playbook || '',
+    title: known?.title || '',
     env
   };
 }

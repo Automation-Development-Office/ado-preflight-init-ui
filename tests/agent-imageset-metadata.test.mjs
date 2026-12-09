@@ -66,7 +66,7 @@ test('the Agent-Based imageset comes from the one builder, with no metadata and 
   // O2 replaced buildOcMirrorImagesetHint and imagesetHintToYaml with src/imagesetBuilder.mjs.
   assert.doesNotMatch(SERVER, /function buildOcMirrorImagesetHint|function imagesetHintToYaml|function buildBundleImageSet/);
   assert.match(SERVER, /buildImageSet\(\{/);
-  const built = buildImageSet({ version: '4.20', architecture: 'amd64', clusterName: 'edge-1', variant: 'agent' });
+  const built = buildImageSet({ version: '4.20.8', architecture: 'amd64', clusterName: 'edge-1', variant: 'agent' });
   assert.equal(built.ok, true);
   assert.doesNotMatch(built.yaml, /^metadata:/m);
   assert.doesNotMatch(built.yaml, /^storageConfig:/m);

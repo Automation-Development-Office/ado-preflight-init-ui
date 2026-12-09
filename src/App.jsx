@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import { createRoot } from 'react-dom/client';
 import '@patternfly/react-core/dist/styles/base.css';
 import './init-shell.css';
@@ -18,6 +18,7 @@ import {
   appendConsoleRunBanner,
   buildConsoleFailureSummary,
   buildFailureAssistantAsk,
+  formatFailureDiagnosticsText,
   formatFailureSummaryText,
   freezeWorkflowSnapshot,
   parsePlaybookRunCounts,
@@ -91,8 +92,9 @@ import {
   diffQuickDraft,
   rebaseQuickDraftWithConflicts,
   resolveLiveFormSource,
+  revertSelectionChanges,
   selectionChanges,
-  selectionChangesKey,
+  selectionSyncMessage,
   setQuickDraftPath
 } from './quickActionDraft.mjs';
 import {
@@ -127,7 +129,42 @@ import {
   rememberRun,
   unknownRunRecord
 } from './priorRunHistory.mjs';
+import {
+  RUN_VIEW,
+  describeRunComparison,
+  detachRunsAtBoundary,
+  draftDigest,
+  draftEditChanges,
+  draftEditedSections,
+  draftSections,
+  effectiveRunStatus,
+  readableChanges,
+  resolveRunView,
+  runIsDetached
+} from './consoleRunView.mjs';
+import { liveSecretsForImport } from './importCredentialCarry.mjs';
+import PriorRunNotice from './PriorRunNotice.jsx';
 import LeaveOutSavedActions from './LeaveOutSavedActions.jsx';
+import RunScopeSelector from './RunScopeSelector.jsx';
+import {
+  appsDomainFillWhenIdle,
+  appsDomainFollowingSuggestion,
+  appsDomainFromInfrastructure,
+  appsDomainState,
+  cleanAppsDomain,
+  compareDetectedAppsDomain,
+  payloadManualFlag,
+  suggestAppsDomain,
+  typedAppsDomain,
+  validateAppsDomain
+} from './appsDomain.mjs';
+import {
+  TOKEN_STATE,
+  acceptImportedConnection,
+  describeTokenState,
+  resolveSharedConnection,
+  usableToken
+} from './openshiftConnection.mjs';
 import {
   COMPONENT_RUN_FOCUSED_MESSAGE,
   REVIEW_STATUS,
@@ -157,9 +194,11 @@ import { buildRunPlanPreview } from './runPlanView.mjs';
 import {
   SCOPE_CHOICE_ACTIONS,
   createRunScope,
+  isRunScopeCurrent,
   resolvePreviewPlan,
+  resolveScopeOnSave,
   resolverEntryFor,
-  runScopeChoiceNeeded,
+  unrelatedSelectedComponents,
   STALE_SCOPE_MESSAGE
 } from './runScopeSession.mjs';
 import { reconcileLiveComponentSelection } from './effectiveSelection.mjs';
@@ -204,6 +243,14 @@ import {
 } from './openshiftInstallMethods.mjs';
 import { coverageFromForm, profileInheritance } from './autoshiftProfileDefaults.mjs';
 import { OVERALL_STATES, resolveHubConnection } from './hubDiscovery.mjs';
+import { hubCheckFreshness, hubConnectionFingerprint, markHubCheckStale } from './hubDiscoveryFreshness.mjs';
+import { adoptLegacyRelease, effectiveRelease, resolveReleaseConflict, resolveTargetRelease, setSharedRelease, RELEASE_STATUSES } from './targetRelease.mjs';
+import { hubCompatibilityLine, hubFindingsView } from './hubFindingsView.mjs';
+import { optionCNodeLimitations } from './optionCNodeLimits.mjs';
+import AgentNodeTools from './AgentNodeTools.jsx';
+import AgentNodeInventory from './AgentNodeInventory.jsx';
+import { blankAgentNode, cloneNode, nodeKey, planMirrorPrevious, uniqueHostname } from './agentNodes.mjs';
+import { BOND_MODES, UNVERIFIED_BOND_MODES, LACP_NOTE, normalizeBondMode } from './nodeBond.mjs';
 import {
   SELF_SERVICE_SIZE_LABELS,
   selfServiceJobTemplateName,
@@ -217,7 +264,6 @@ import {
   INSTALLER_STAGES,
   INSTALLER_STAGES_FULL,
   clusterLevelErrors,
-  errorsForNode,
   installMethod,
   installOutcome,
   nextInstallerStage,
@@ -318,6 +364,7 @@ import {
   gitConnectionLabel
 } from './gitToolsStatus.mjs';
 import { buildExecutionSummary } from './executionSummary.mjs';
+import { buildCurrentExecution } from './assistantCurrentExecution.mjs';
 import PlannedAutomationPanel from './PlannedAutomationPanel.jsx';
 import {
   buildPlannedAutomationSummary,
@@ -447,7 +494,6 @@ import {
 } from './bootstrapRunState.mjs';
 import {
   BOOTSTRAP_CONFIG_CHANGED_BODY,
-  BOOTSTRAP_CONFIG_CHANGED_TITLE,
   bootstrapExecutionFingerprint,
   describeFingerprintChanges,
   isBootstrapRunStaleForForm,
@@ -504,7 +550,15 @@ import {
 } from './step6ConsolePhase.mjs';
 import { resolveBootstrapOperationLabels } from './bootstrapOperationLabel.mjs';
 import InstallOpenShiftOperations from './InstallOpenShiftOperations.jsx';
+import InstallOpenShiftReview from './InstallOpenShiftReview.jsx';
+import InstallIsoConsole from './InstallIsoConsole.jsx';
+import { buildInstallOpenShiftExecutionSummary, INSTALL_PRIMARY } from './installOpenShiftConsole.mjs';
+import InstallToolsPanel from './InstallToolsPanel.jsx';
 import { agentRequestBody, agentApiErrors } from './installOpenShiftOps.mjs';
+import { getBundledCatalog, normalizeCatalog, defaultMinor as defaultReleaseMinor, resolveLatestPatch, recommendedDefaultRelease, LEGACY_UNSET_RELEASE } from './openshiftReleaseCatalog.mjs';
+import { buildReleasePicker, applyReleasePick, describeResolution } from './openshiftReleasePicker.mjs';
+import { assessMethodCompatibility } from './methodCompatibility.mjs';
+import { compatibilityView, hubFactsFromReport } from './methodCompatibilityView.mjs';
 import {
   GENERATE_ONLY_RESULT_LABEL,
   SIMULATION_RESULT_LABEL
@@ -539,6 +593,8 @@ import {
 import DocumentationWorkspace from './DocumentationWorkspace.jsx';
 import RunHistoryWorkspace from './RunHistoryWorkspace.jsx';
 import VaultJsonPasswordDialog from './VaultJsonPasswordDialog.jsx';
+import { KeycloakAuthStatus, KeycloakDiscoveryPanel } from './KeycloakDiscoveryPanel.jsx';
+import { normalizePublicKey } from './keycloakShared.mjs';
 import { isAnsibleVaultCiphertext } from './preflightVaultJsonShared.mjs';
 import {
   Page,
@@ -693,10 +749,7 @@ function httpsOriginFromHost(value) {
 }
 
 function deriveAppsDomainFromInfrastructure(domain) {
-  const d = String(domain || '').trim().replace(/^\.+|\.+$/g, '');
-  if (!d) return '';
-  if (d.startsWith('apps.')) return d;
-  return `apps.${d}`;
+  return appsDomainFromInfrastructure(domain);
 }
 
 function inheritQuayS3FromMinioConfig(copy) {
@@ -741,22 +794,41 @@ function applyQuayMinioOption(copy, enabled) {
   return inheritQuayS3FromMinioConfig(copy);
 }
 
-function applyDerivedAppsDomain(copy) {
+/**
+ * Fill an EMPTY apps domain with the suggestion (API URL first, infrastructure domain second) and
+ * keep the payload flag honest. A value that is there is never replaced: a derived value only
+ * ever fills a blank, so what the user typed, pasted or imported survives rerenders, tab changes
+ * and draft saves. `editing` keeps a field the user just cleared empty until they leave it.
+ */
+function applyDerivedAppsDomain(copy, { editing = false } = {}) {
   if (!copy.openshift) copy.openshift = {};
-  if (copy.openshift.apps_domain_manual === true) return false;
-  const derived = deriveAppsDomainFromInfrastructure(copy.domain);
-  if (!derived) return false;
-  if (copy.openshift.apps_domain !== derived) {
-    copy.openshift.apps_domain = derived;
-    return true;
+  let changed = false;
+  const fill = appsDomainFillWhenIdle({
+    current: copy.openshift.apps_domain,
+    apiHost: copy.openshift.api_host,
+    domain: copy.domain,
+    editing
+  });
+  if (fill) {
+    copy.openshift.apps_domain = fill;
+    changed = true;
   }
-  return false;
+  // The flag only ever moves toward "manual" here. Clearing it is the user's action
+  // (setOpenShiftAppsDomain / Reset to suggested), never a side effect.
+  if (
+    copy.openshift.apps_domain_manual !== true
+    && payloadManualFlag({ value: copy.openshift.apps_domain, domain: copy.domain })
+  ) {
+    copy.openshift.apps_domain_manual = true;
+    changed = true;
+  }
+  return changed;
 }
 
 function resolveAppsDomain(source) {
   const apps = String(source?.openshift?.apps_domain || '').trim().replace(/^\.+|\.+$/g, '');
   if (apps) return apps;
-  return deriveAppsDomainFromInfrastructure(source?.domain);
+  return suggestAppsDomain({ apiHost: source?.openshift?.api_host, domain: source?.domain }).value;
 }
 
 /** Route host prefix → <prefix>.<apps_domain>. Every OpenShift-routed app. */
@@ -1488,13 +1560,6 @@ function keycloakRealmUrlFromOidcUrl(url) {
   }
 }
 
-function keycloakRealmPublicKeyCurlHint(authorizationUrl, accessTokenUrl) {
-  const realmUrl = keycloakRealmUrlFromOidcUrl(authorizationUrl)
-    || keycloakRealmUrlFromOidcUrl(accessTokenUrl)
-    || '';
-  return `curl -sk ${realmUrl} | jq -r '.public_key'`;
-}
-
 function keycloakRealmNameFromOidcUrl(url) {
   const realmUrl = keycloakRealmUrlFromOidcUrl(url);
   if (!realmUrl) return '';
@@ -1651,82 +1716,17 @@ const formatMacAddress = value => {
   return raw;
 };
 
-const AGENT_NODE_MIRROR_FIELDS = [
-  'role',
-  'macAddress',
-  'interfaceName',
-  'bondEnabled',
-  'bondName',
-  'bondMode',
-  'secondaryMacAddress',
-  'secondaryInterfaceName',
-  'networkMode',
-  'prefixLength',
-  'gateway',
-  'dnsServers',
-  'diskDevice',
-  'labels',
-  'taints'
-];
+// Stable id so editing hostname does not remount the row and steal focus.
+const newAgentNodeId = suffix => `node-${Date.now()}-${Math.random().toString(36).slice(2, 9)}-${suffix}`;
 
-const bumpedIpv4 = (ip, offset) => {
-  const parts = String(ip || '').trim().split('.');
-  if (parts.length !== 4 || parts.some(part => !/^\d+$/.test(part))) return '';
-  const nums = parts.map(Number);
-  if (nums.some(num => num > 255)) return '';
-  const host = nums[3] + offset;
-  if (host < 0 || host > 255) return '';
-  return `${nums[0]}.${nums[1]}.${nums[2]}.${host}`;
-};
-
-const applyMirroredNodeFields = (target, source, ipOffset = 1) => {
-  const changed = [];
-  AGENT_NODE_MIRROR_FIELDS.forEach(field => {
-    const value = source[field];
-    if (typeof value === 'boolean' || (typeof value === 'number' && !Number.isNaN(value))) {
-      if (target[field] !== value) {
-        target[field] = value;
-        changed.push(field);
-      }
-      return;
-    }
-    if (value === undefined || value === null || String(value).trim() === '') return;
-    if (target[field] !== value) {
-      target[field] = value;
-      changed.push(field);
-    }
-  });
-  if (source.networkMode === 'static' && String(source.ipAddress || '').trim()) {
-    const nextIp = bumpedIpv4(source.ipAddress, ipOffset);
-    if (nextIp && !String(target.ipAddress || '').trim()) {
-      target.ipAddress = nextIp;
-      changed.push('ipAddress');
-    }
-  }
-  return changed;
-};
-
-const defaultAgentInstallerNode = index => ({
-  // Stable id so editing hostname does not remount the row and steal focus.
-  id: `node-${Date.now()}-${Math.random().toString(36).slice(2, 9)}-${index}`,
+const defaultAgentInstallerNode = index => blankAgentNode({
+  id: newAgentNodeId(index),
   hostname: index < 3 ? `ocp-m${index + 1}` : `ocp-w${index - 2}`,
-  role: index < 3 ? 'master' : 'worker',
-  macAddress: '',
-  interfaceName: 'eno1',
-  bondEnabled: false,
-  bondName: 'bond0',
-  bondMode: 'active-backup',
-  secondaryInterfaceName: 'eno2',
-  secondaryMacAddress: '',
-  networkMode: 'dhcp',
-  ipAddress: '',
-  prefixLength: 24,
-  gateway: '',
-  dnsServers: '',
-  diskDevice: '',
-  labels: '',
-  taints: ''
+  role: index < 3 ? 'master' : 'worker'
 });
+
+// An example exact release for placeholders, taken from the catalog so no text names a stale one.
+const exampleExactRelease = () => recommendedDefaultRelease()?.version || resolveLatestPatch(defaultReleaseMinor())?.version || '';
 
 const agentInstallerDefaults = {
   enabled: false,
@@ -1734,7 +1734,10 @@ const agentInstallerDefaults = {
   topology: 'ha',
   cluster_name: 'ocp-dev',
   base_domain: 'dev.rhlab',
-  openshift_version: '4.18',
+  // New forms start on the recommended exact 4.22 patch from the shared catalog (not 5.0).
+  // A saved or imported value is never replaced by this.
+  openshift_version: (recommendedDefaultRelease()?.version || resolveLatestPatch(defaultReleaseMinor())?.version || defaultReleaseMinor()),
+  openshift_version_max: '',
   architecture: 'amd64',
   installer_version: '',
   platform: 'baremetal',
@@ -2763,7 +2766,9 @@ const defaults = {
         authorization_url: '',
         access_token_url: '',
         public_key: '',
-        verify_ssl: false,
+        // New configurations verify Keycloak's certificate. Saved and imported configurations
+        // keep what they hold (a missing value still means "skip", see normalizeImportedPreflight).
+        verify_ssl: true,
         groups_claim: 'Group',
         superuser_groups: '',
         organization_maps: [
@@ -3048,8 +3053,6 @@ function App() {
   const [runScope, setRunScope] = useState(null);
   // Where a Quick Action sent the user from (action + tab ids only). Session only.
   const [reviewOrigin, setReviewOrigin] = useState(null);
-  // "Quick Action only / plus selected components / everything saved" question, when asked.
-  const [scopeChoice, setScopeChoice] = useState(null);
   // Unsaved Quick Action edits kept while the user navigates away. Memory only: may hold
   // secrets the user just typed, so it is never written to storage, exported or logged.
   const quickDraftStashRef = useRef({});
@@ -3059,8 +3062,9 @@ function App() {
   // stay in this ref, in memory, until they choose.
   const [draftConflicts, setDraftConflicts] = useState([]);
   const quickConflictMineRef = useRef({});
-  // "This Quick Action changes your Step 4 selection. Apply?" question, when asked.
-  const [selectionConfirm, setSelectionConfirm] = useState(null);
+  // Non-blocking confirmation after a Quick Action save that synced Step 4: the changes this save
+  // applied (identifiers only) so Undo can put back exactly those. Session only.
+  const [selectionSyncNotice, setSelectionSyncNotice] = useState(null);
 
   const setData = updater => {
     if (quickActionRef.current) {
@@ -3259,6 +3263,15 @@ function App() {
   /** After Attention Needed / missing-field click: focus target once the editor is open. */
   const [pendingFieldFocus, setPendingFieldFocus] = useState(null);
   const [showOpenShiftToken, setShowOpenShiftToken] = useState(false);
+  // Apps Domain field. The suggestion last seen (so a suggestion can follow the API URL while a
+  // value the user chose is left alone), whether the field has focus (a cleared field stays empty
+  // until the user leaves it), and the result of "Detect from cluster". None of this is saved.
+  const appsSuggestionRef = useRef(null);
+  const appsDomainEditingRef = useRef(false);
+  const [appsDomainFocused, setAppsDomainFocused] = useState(false);
+  const [appsDomainDetect, setAppsDomainDetect] = useState({ status: 'idle' });
+  // Imported connection suggestions the user chose to keep separate (session only).
+  const [dismissedConnectionSuggestions, setDismissedConnectionSuggestions] = useState([]);
   const [showAapOauthToken, setShowAapOauthToken] = useState(false);
   const [showAapGalaxyHubToken, setShowAapGalaxyHubToken] = useState(false);
   const [showAapAdminPassword, setShowAapAdminPassword] = useState(false);
@@ -3337,8 +3350,6 @@ function App() {
   const [aapPingStatus, setAapPingStatus] = useState(''); // '' | success | error — from real /api/aap-ping
   // Optional admin fields; hiding does not clear aap.admin_* (token stays primary).
   const [showAapAdminCredentials, setShowAapAdminCredentials] = useState(false);
-  const [keycloakPublicKeyBusy, setKeycloakPublicKeyBusy] = useState(false);
-  const [keycloakPublicKeyMessage, setKeycloakPublicKeyMessage] = useState('');
   const [showIdmSecrets, setShowIdmSecrets] = useState(false);
   const [showAwsSecrets, setShowAwsSecrets] = useState(false);
   const [showJiraToken, setShowJiraToken] = useState(false);
@@ -3391,6 +3402,19 @@ function App() {
   const [bootstrapConfigStale, setBootstrapConfigStale] = useState(false);
   /** Non-secret correlation for the active/last Bootstrap (runId + fingerprint). */
   const [bootstrapRunMeta, setBootstrapRunMeta] = useState(null);
+  /**
+   * Runs the user left behind by importing another configuration (ids), and a flag for "a run I
+   * have not fetched yet". The console treats them as history, never as the current draft's run.
+   * The runs themselves, their logs and the server's Run History are not touched.
+   */
+  const [detachedRunIds, setDetachedRunIds] = useState([]);
+  const [detachUnknownRun, setDetachUnknownRun] = useState(false);
+  /** The user opened the earlier run on purpose ("View previous run"). Reset on edit, import, run. */
+  const [viewingPriorRun, setViewingPriorRun] = useState(false);
+  const detachedRunIdsRef = useRef([]);
+  const detachUnknownRunRef = useRef(false);
+  detachedRunIdsRef.current = detachedRunIds;
+  detachUnknownRunRef.current = detachUnknownRun;
   const [bootstrapStallWarning, setBootstrapStallWarning] = useState('');
   const [bootstrapInterruptMessage, setBootstrapInterruptMessage] = useState('');
   /** Who owns the live Bootstrap poller: submit path or reconnect after refresh/tab return. */
@@ -3427,9 +3451,26 @@ function App() {
   const [agentInstallerProfiles, setAgentInstallerProfiles] = useState([]);
   const [agentNodeEditorIndex, setAgentNodeEditorIndex] = useState(null);
   const [agentNodeMirrorNote, setAgentNodeMirrorNote] = useState('');
+  const [agentNodeSelected, setAgentNodeSelected] = useState([]);
+  // Keys of nodes whose editor is open. Every node starts collapsed.
+  const [agentNodeExpanded, setAgentNodeExpanded] = useState([]);
+  const [agentMirrorPreview, setAgentMirrorPreview] = useState(null);
+  const [agentRemoveKey, setAgentRemoveKey] = useState('');
   const [agentActionsOpen, setAgentActionsOpen] = useState(false);
   const [agentProfilesOpen, setAgentProfilesOpen] = useState(false);
+  // Release catalog: starts as the one bundled with this build; "Refresh releases" may replace it
+  // in memory (connected only). Neither ever edits the release the person selected.
+  const [releaseCatalog, setReleaseCatalog] = useState(() => getBundledCatalog());
+  const [releaseRefresh, setReleaseRefresh] = useState({ busy: false, tone: '', message: '' });
+  const [releaseResolvedNote, setReleaseResolvedNote] = useState('');
+  // Set when choosing a release in the selector retired an earlier Option C patch value.
+  const [releaseLegacyNote, setReleaseLegacyNote] = useState('');
   const [agentInstallerStage, setAgentInstallerStage] = useState('cluster');
+  const [installMedia, setInstallMedia] = useState('iso');
+  const [installIsoFingerprint, setInstallIsoFingerprint] = useState('');
+  const [installConsoleSnapshot, setInstallConsoleSnapshot] = useState(null);
+  const [installConsoleLog, setInstallConsoleLog] = useState('');
+  const installConsoleActionsRef = useRef(null);
   const [agentInstallMethod, setAgentInstallMethod] = useState('image');
   const [agentInstallConfirm, setAgentInstallConfirm] = useState(false);
   const [agentInstallWatch, setAgentInstallWatch] = useState(null);
@@ -3568,6 +3609,16 @@ function App() {
     app.style.setProperty('--ado-logs-expand-right', `${right}px`);
     app.style.setProperty('--ado-logs-expand-bottom', `${bottom}px`);
   };
+
+
+  useEffect(() => {
+    const goReview = () => {
+      setAgentInstallerStage('review');
+      goInit('review');
+    };
+    window.addEventListener('ado-goto-install-review', goReview);
+    return () => window.removeEventListener('ado-goto-install-review', goReview);
+  }, []);
 
   useEffect(() => {
     if (!logsConsoleExpanded) return undefined;
@@ -4085,7 +4136,7 @@ function App() {
     { id: 'platforms', n: '3', title: 'Platform Configuration', sub: 'Configure AAP, OpenShift, and other selected platforms' },
     { id: 'configure', n: '4', title: 'Components & Profiles', sub: 'Choose a profile, then configure components' },
     { id: 'review', n: '5', title: 'Review & Validate', sub: 'Recap, validate, continue to Bootstrap' },
-    { id: 'execution', n: '6', title: 'Bootstrap Execution', sub: installOpenShiftOwned ? 'Prepare and check the OpenShift installation files' : 'Run Bootstrap, progress, and result' }
+    { id: 'execution', n: '6', title: 'Bootstrap Execution', sub: installOpenShiftOwned ? 'Generate the bootable ISO and continue installation' : 'Run Bootstrap, progress, and result' }
   ];
   // Install-only (Install AAP / Install OpenShift) skips Step 4 component forms.
   // Step 3 stays available for install/platform connection fields and Quick Action parity.
@@ -4342,8 +4393,19 @@ function App() {
           // Draft ≠ submitted fingerprint: keep viewing the submitted run.
           // Never replace active/terminal status or logs with "Not started".
           setBootstrapConfigStale(resultStale);
-          const logs = await fetch('/api/logs').then((r) => r.text()).catch(() => '');
-          const eventsText = await fetch('/api/events').then((r) => r.text()).catch(() => '');
+          // A run left behind by an import is history: its record is kept above, but its output is
+          // not poured into the console of the configuration that replaced it.
+          const detachedHere = runIsDetached({
+            runId: body.runId,
+            detachedRunIds: detachedRunIdsRef.current,
+            detachUnknown: detachUnknownRunRef.current
+          }) && body.status !== 'running';
+          if (detachedHere && detachUnknownRunRef.current && body.runId) {
+            setDetachedRunIds((prev) => (prev.includes(String(body.runId)) ? prev : [...prev, String(body.runId)]));
+            setDetachUnknownRun(false);
+          }
+          const logs = detachedHere ? '' : await fetch('/api/logs').then((r) => r.text()).catch(() => '');
+          const eventsText = detachedHere ? '' : await fetch('/api/events').then((r) => r.text()).catch(() => '');
           if (!cancelled && logs && logs.trim()) {
             if (body.status === 'interrupted') {
               setPreview(appendInterruptNotice(logs, body.error || ''));
@@ -5054,14 +5116,35 @@ function App() {
   ]);
 
   useEffect(() => {
+    const next = suggestAppsDomain({ apiHost: data.openshift?.api_host, domain: data.domain }).value;
+    const previous = appsSuggestionRef.current;
+    appsSuggestionRef.current = next;
+    const editing = appsDomainEditingRef.current;
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
-      const appsChanged = applyDerivedAppsDomain(copy);
+      if (!copy.openshift) copy.openshift = {};
+      let appsChanged = false;
+      // The suggestion moved (API URL or infrastructure domain edited). A value that still equals
+      // the old suggestion follows it; anything the user chose, pasted or imported stays.
+      if (!editing && previous !== null && previous !== next) {
+        const follow = appsDomainFollowingSuggestion({
+          current: copy.openshift.apps_domain,
+          previous,
+          next
+        });
+        if (follow.followed && follow.changed) {
+          copy.openshift.apps_domain = follow.value;
+          copy.openshift.apps_domain_manual = payloadManualFlag({ value: follow.value, domain: copy.domain });
+          appsChanged = true;
+        }
+      }
+      appsChanged = applyDerivedAppsDomain(copy, { editing }) || appsChanged;
       const hostsChanged = applyDerivedRouteHostnames(copy);
       return (appsChanged || hostsChanged) ? copy : prev;
     });
   }, [
     data.openshift?.apps_domain,
+    data.openshift?.api_host,
     data.domain,
     data.components,
     data.component_apps?.openshift,
@@ -5184,31 +5267,130 @@ function App() {
     String(raw || '').split('\n').map(line => line.trim()).filter(Boolean)
   );
 
+  /**
+   * Typing, pasting, replacing and clearing the whole field all work: while the user types only
+   * whitespace is dropped (never a dot, which is what used to make "apps.ocp-dev.dev.rhlab"
+   * impossible to type past "apps.ocp-dev"). The full value is cleaned and validated on blur.
+   */
   const setOpenShiftAppsDomain = value => {
+    // Whatever "Detect from cluster" said about the earlier value no longer describes this one.
+    setAppsDomainDetect(current => (current.status === 'idle' ? current : { status: 'idle' }));
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
       if (!copy.openshift) copy.openshift = {};
-      const trimmed = String(value || '').trim().replace(/^\.+|\.+$/g, '');
-      const derived = deriveAppsDomainFromInfrastructure(copy.domain);
-      copy.openshift.apps_domain = trimmed;
-      copy.openshift.apps_domain_manual = Boolean(trimmed) && Boolean(derived) && trimmed !== derived;
+      const typed = typedAppsDomain(value);
+      copy.openshift.apps_domain = typed;
+      copy.openshift.apps_domain_manual = payloadManualFlag({ value: typed, domain: copy.domain });
       applyDerivedRouteHostnames(copy);
       return copy;
     });
   };
 
+  const focusOpenShiftAppsDomain = () => {
+    appsDomainEditingRef.current = true;
+    setAppsDomainFocused(true);
+  };
+
+  /** Leaving the field: settle the value, and fill the suggestion only if the field is empty. */
   const blurOpenShiftAppsDomain = () => {
+    appsDomainEditingRef.current = false;
+    setAppsDomainFocused(false);
     setData(prev => {
-      const current = String(prev.openshift?.apps_domain || '').trim();
-      if (current) return prev;
       const copy = JSON.parse(JSON.stringify(prev));
       if (!copy.openshift) copy.openshift = {};
-      const derived = deriveAppsDomainFromInfrastructure(copy.domain);
-      copy.openshift.apps_domain = derived || '';
-      copy.openshift.apps_domain_manual = false;
+      let value = cleanAppsDomain(copy.openshift.apps_domain);
+      if (!value) {
+        value = suggestAppsDomain({ apiHost: copy.openshift.api_host, domain: copy.domain }).value;
+      }
+      const manual = payloadManualFlag({ value, domain: copy.domain });
+      if (value === (copy.openshift.apps_domain || '') && manual === (copy.openshift.apps_domain_manual === true)) {
+        return prev;
+      }
+      copy.openshift.apps_domain = value;
+      copy.openshift.apps_domain_manual = manual;
       applyDerivedRouteHostnames(copy);
       return copy;
     });
+  };
+
+  /** Put a complete value in the field (Reset to suggested, Use detected). */
+  const applyOpenShiftAppsDomain = (value, { onlyIfReplaceable = false } = {}) => {
+    const target = cleanAppsDomain(value);
+    if (!target) return;
+    setData(prev => {
+      const copy = JSON.parse(JSON.stringify(prev));
+      if (!copy.openshift) copy.openshift = {};
+      if (onlyIfReplaceable) {
+        const relation = compareDetectedAppsDomain({
+          detected: target,
+          current: copy.openshift.apps_domain,
+          apiHost: copy.openshift.api_host,
+          domain: copy.domain
+        });
+        if (relation !== 'apply') return prev;
+      }
+      copy.openshift.apps_domain = target;
+      copy.openshift.apps_domain_manual = payloadManualFlag({ value: target, domain: copy.domain });
+      applyDerivedRouteHostnames(copy);
+      return copy;
+    });
+  };
+
+  const resetOpenShiftAppsDomain = () => {
+    const suggestion = suggestAppsDomain({ apiHost: data.openshift?.api_host, domain: data.domain }).value;
+    if (suggestion) applyOpenShiftAppsDomain(suggestion);
+    setAppsDomainDetect({ status: 'idle' });
+  };
+
+  /**
+   * "Detect from cluster": one read-only request through the server (GET ingress configuration).
+   * A detected value fills an empty field or replaces a mere suggestion. A value the user typed
+   * is never replaced: it is offered with a "Use detected value" button instead.
+   */
+  const detectOpenShiftAppsDomain = async () => {
+    const ocp = data.openshift || {};
+    const token = usableToken(ocp.token);
+    if (!String(ocp.api_host || '').trim() || !token) {
+      setAppsDomainDetect({
+        status: 'needs-connection',
+        message: 'Enter the OpenShift API URL and a real API token first. Detection reads the cluster with that token.'
+      });
+      return;
+    }
+    setAppsDomainDetect({ status: 'loading' });
+    try {
+      const response = await fetch('/api/openshift/ingress-domain', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_host: ocp.api_host,
+          token,
+          skip_tls_verify: ocp.skip_tls_verify !== false
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setAppsDomainDetect({ status: 'error', message: body.error || `The request failed (HTTP ${response.status}).` });
+        return;
+      }
+      if (body.status !== 'found' || !body.domain) {
+        setAppsDomainDetect({ status: body.status || 'unavailable', message: body.message || '' });
+        return;
+      }
+      const relation = compareDetectedAppsDomain({
+        detected: body.domain,
+        current: ocp.apps_domain,
+        apiHost: ocp.api_host,
+        domain: data.domain
+      });
+      if (relation === 'apply') applyOpenShiftAppsDomain(body.domain, { onlyIfReplaceable: true });
+      setAppsDomainDetect({ status: 'found', domain: body.domain, source: body.source || '', relation });
+    } catch {
+      setAppsDomainDetect({
+        status: 'unreachable',
+        message: 'Preflight could not reach its server to run the detection. Try again, or type the apps domain.'
+      });
+    }
   };
 
   const setDerivedRouteHostname = (component, field, value) => {
@@ -5505,33 +5687,19 @@ function App() {
     }
   };
 
-  const fetchKeycloakRealmPublicKey = async () => {
-    setKeycloakPublicKeyBusy(true);
-    setKeycloakPublicKeyMessage('');
-    const oidc = data.aap?.auth?.keycloak_oidc || {};
-    try {
-      const response = await fetch('/api/keycloak/realm-public-key', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          skip_tls_verify: data.aap?.skip_tls_verify === true,
-          authorization_url: oidc.authorization_url || '',
-          access_token_url: oidc.access_token_url || ''
-        })
+  // Fill only the Keycloak OIDC fields the user ticked in the discovery review. The server has
+  // not changed Keycloak or AAP; this edits the form and nothing else.
+  const applyKeycloakDiscoveryUpdates = updates => {
+    setData(prev => {
+      const copy = JSON.parse(JSON.stringify(prev));
+      if (!copy.aap) copy.aap = {};
+      if (!copy.aap.auth) copy.aap.auth = {};
+      if (!copy.aap.auth.keycloak_oidc) copy.aap.auth.keycloak_oidc = {};
+      Object.entries(updates || {}).forEach(([field, value]) => {
+        copy.aap.auth.keycloak_oidc[field] = value;
       });
-      const payload = await response.json().catch(() => ({}));
-      if (!response.ok) {
-        throw new Error(payload.error || `HTTP ${response.status}`);
-      }
-      set('aap.auth.keycloak_oidc.public_key', payload.publicKey || '');
-      setKeycloakPublicKeyMessage(
-        `Fetched RS256 public key from ${payload.realmUrl || 'Keycloak realm'}.`
-      );
-    } catch (err) {
-      setKeycloakPublicKeyMessage(`Fetch failed: ${err.message}`);
-    } finally {
-      setKeycloakPublicKeyBusy(false);
-    }
+      return copy;
+    });
   };
 
   const setAapHubValidated = value => {
@@ -6111,6 +6279,9 @@ function App() {
   };
 
   const normalizeImportedPreflight = imported => {
+    // An imported apps domain is an explicit value: forget the suggestion seen before the import
+    // so it can never be mistaken for one that should follow the API URL.
+    appsSuggestionRef.current = null;
     if (!imported || typeof imported !== 'object' || Array.isArray(imported)) {
       throw new Error('Uploaded file must contain a JSON object.');
     }
@@ -6128,10 +6299,23 @@ function App() {
     }
 
     let merged = deepMerge(defaults, normalizedInput);
+    // A saved Keycloak OIDC block without verify_ssl was written when "skip" was the default.
+    // Keep that meaning: only a configuration that never had the block gets the new default.
+    if (normalizedInput.aap?.auth?.keycloak_oidc && normalizedInput.aap.auth.keycloak_oidc.verify_ssl === undefined) {
+      merged.aap.auth.keycloak_oidc.verify_ssl = false;
+    }
     // deepMerge may fill checkbox defaults from the blank form. Re-resolve from
     // the incoming object so explicit false is kept and omitted keys keep
     // legacy import semantics (auto_push off, skip TLS on).
     merged.git = applyImportedGitFlags(merged.git, normalizedInput.git);
+    // Same rule for the Install OpenShift release: an imported block that never had one keeps the
+    // value it implied when it was saved. A release that is present, even an old one, is kept as is.
+    if (normalizedInput.openshift?.agent_installer
+      && typeof normalizedInput.openshift.agent_installer === 'object'
+      && normalizedInput.openshift.agent_installer.openshift_version === undefined
+      && merged.openshift?.agent_installer) {
+      merged.openshift.agent_installer.openshift_version = LEGACY_UNSET_RELEASE;
+    }
 
     if (!Array.isArray(merged.components)) {
       merged.components = [];
@@ -6537,6 +6721,53 @@ function App() {
     componentRequirementMessages
   };
 
+  /**
+   * A successful import is a new configuration boundary. The form is REPLACED by the file (never
+   * merged), so everything that described the previous configuration's execution stops being
+   * "current": the C4 review and its token, the generated playbook plan and command previews, the
+   * finished run's progress, and the run itself (it is detached, not deleted).
+   * A run that is still executing keeps running, keeps its progress and logs, and is labelled as
+   * belonging to the earlier configuration. Nothing is started, cancelled or sent anywhere.
+   */
+  const beginNewWorkingConfiguration = () => {
+    const running = effectiveRunStatus({ bootstrapStatus, lastBootstrapResult }) === 'running';
+    const boundary = detachRunsAtBoundary({
+      detachedRunIds: detachedRunIdsRef.current,
+      knownRunIds: [lastBootstrapResult?.runId, bootstrapRunMeta?.runId, rememberedBootstrapRunId()]
+    });
+    setDetachedRunIds(boundary.detachedRunIds);
+    setDetachUnknownRun(boundary.detachUnknown);
+    setViewingPriorRun(false);
+    // The old review token is unusable for the new request. Drop it here; the server also binds
+    // a token to the exact payload and scope, so a replayed token is refused there.
+    setFocusedReview(initialReview());
+    setFocusedAcceptedRunId(null);
+    setFocusedRunNote('');
+    // A pending Assistant seed describes the previous configuration. A transcript already shown stays
+    // (it is labelled against the current execution), but nothing new is asked on its behalf.
+    setAssistantExplain(null);
+    setAssistantSeedAsk('');
+    setAssistantFocusComponent('');
+    if (running) return;
+    setComponentPlan(null);
+    setComponentSteps([]);
+    setComponentValues({});
+    setComponentStepOptions({});
+    setComponentCommandPreview('');
+    setComponentPreviewCommands([]);
+    setLocalPreviewMode('bootstrap');
+    setPlaybookPanelExpanded(false);
+    setPlaybooksExecutedOnce(false);
+    setPlaybookExecutionStatus('idle');
+    setWorkflowProgressSnapshot(null);
+    setComponentRunError('');
+    setInstallAapBootstrapDone(false);
+    setBootstrapInterruptMessage('');
+    setBootstrapStallWarning('');
+    setBootstrapConfigStale(false);
+    setEvents('');
+  };
+
   const applyPendingImport = (pending, navigationOverride = null) => {
     if (!pending?.data) return;
     const importedData = normalizeImportedOperationFlags(pending.data);
@@ -6569,10 +6800,10 @@ function App() {
     quickDraftStashRef.current = {};
     quickConflictMineRef.current = {};
     setDraftConflicts([]);
-    setSelectionConfirm(null);
+    setSelectionSyncNotice(null);
     setRunScope(null);
     setReviewOrigin(null);
-    setScopeChoice(null);
+    beginNewWorkingConfiguration();
     // Git connection-test is independent of Git configuration completeness.
     setGitConnectionStatus(GIT_CONNECTION_STATUS.not_tested);
 
@@ -6626,14 +6857,22 @@ function App() {
     // previous import's Install/Configure flags or components into the new one.
     // Full-secret files restore credentials exactly; redacted/empty leaves never
     // overwrite an existing valid secret (including Git PAT).
+    // A credential belongs to the system it was typed for: if the file points at another cluster,
+    // AAP or repository, the live one is not carried to it (importCredentialCarry.mjs).
+    const carry = liveSecretsForImport({ liveBefore, imported: preserved.data });
     const credentialResult = applyImportedCredentialPipeline({
       defaults,
       normalized: preserved.data,
-      liveBefore,
+      liveBefore: carry.live,
       rawImported: imported
     });
     importedData = normalizeImportedOperationFlags(credentialResult.data);
     const secretSummary = credentialResult.summary;
+    // Shown with the import result: the status line only displays the first item.
+    const carryNote = carry.notCarried.length
+      ? `Not carried over from the previous configuration: ${carry.notCarried.join('; ')}. Enter them in the credential fields.`
+      : '';
+    if (carryNote) secretSummary.notCarried = carry.notCarried;
     const summary = buildImportSummary({
       raw: imported,
       normalized: importedData,
@@ -6658,7 +6897,7 @@ function App() {
         ? [`Unrecognized fields preserved: ${preserved.unrecognized.join(', ')}`]
         : [])
     ].filter(Boolean);
-    setImportStatus(attention[0] || readiness.message);
+    setImportStatus([attention[0] || readiness.message, carryNote].filter(Boolean).join(' '));
     window.setTimeout(() => {
       setImportStatus(prev => (prev.startsWith('Import failed') ? prev : ''));
     }, 12000);
@@ -7557,6 +7796,11 @@ function App() {
         && lastBootstrapResult?.fingerprintDigest === runDigest
         && bootstrapStatus === BOOTSTRAP_STATUS.idle
         && !componentPlan
+        && !runIsDetached({
+          runId: lastBootstrapResult?.runId || bootstrapRunMeta?.runId,
+          detachedRunIds,
+          detachUnknown: detachUnknownRun
+        })
       ) {
         setBootstrapStatus(BOOTSTRAP_STATUS.complete);
         loadComponentPlan().catch(() => {});
@@ -7589,8 +7833,23 @@ function App() {
     lastBootstrapResult?.fingerprintDigest,
     lastBootstrapResult?.status,
     componentPlan,
-    quickAction
+    quickAction,
+    detachedRunIds,
+    detachUnknownRun
   ]);
+
+  // Editing the form after a run returns the console to the draft (the earlier run stays one click
+  // away). The "View previous run" choice does not outlive the configuration it was made for.
+  // It follows a digest of the draft, not the `data` object: `data` gets a new identity on any
+  // state write (and the console's own controls, such as Ansible verbosity, write to it), which
+  // would close the history view without any configuration having changed.
+  const draftSectionsNow = useMemo(() => draftSections(data), [data]);
+  const draftDigestNow = useMemo(() => draftDigest(draftSectionsNow), [draftSectionsNow]);
+  // The parts of the draft that changed since the run on screen started (empty when unknown).
+  const draftEditedParts = draftEditedSections(bootstrapRunMeta?.draftSections, draftSectionsNow);
+  useEffect(() => {
+    setViewingPriorRun(false);
+  }, [draftDigestNow]);
 
   const ensureComponentConfig = component => {
     setData(prev => {
@@ -8303,6 +8562,8 @@ function App() {
           warnings: json.warnings || [],
           autoshiftAirgap: json.autoshiftAirgap || null,
           imagesetConfigYaml: json.imagesetConfigYaml || '',
+          releasePlan: json.releasePlan || null,
+          companionReview: json.companionReview || null,
           remoteDiffSummary: json.remoteDiffSummary || null
         }
       });
@@ -8316,13 +8577,16 @@ function App() {
   // With `withEnrollment` the same request also reads what ACM enrollment needs (still GET only).
   const checkHub = async (withEnrollment) => {
     const connection = resolveHubConnection(data);
-    if (!connection.usable) {
-      setHubCheck({ busy: false, apiHost: connection.apiHost, refused: connection.message });
-      return;
-    }
     const agent = data.openshift?.agent_installer || agentInstallerDefaults;
     const auto = normalizeAutoshift(agent.autoshift);
-    setHubCheck({ busy: true, apiHost: connection.apiHost });
+    // The connection this check is about. A check is current only while the form still points at it
+    // (host, credential, TLS setting, GitOps namespace). See src/hubDiscoveryFreshness.mjs.
+    const fingerprint = hubConnectionFingerprint(connection, auto.gitops_namespace);
+    if (!connection.usable) {
+      setHubCheck({ busy: false, apiHost: connection.apiHost, fingerprint, refused: connection.message });
+      return;
+    }
+    setHubCheck({ busy: true, apiHost: connection.apiHost, fingerprint });
     try {
       const response = await fetch('/api/openshift/hub-discovery', {
         method: 'POST',
@@ -8342,16 +8606,66 @@ function App() {
       });
       const json = await response.json().catch(() => ({}));
       if (!response.ok || !json.overall) {
-        setHubCheck({ busy: false, apiHost: connection.apiHost, refused: json.error || `The check failed (HTTP ${response.status}).` });
+        setHubCheck({ busy: false, apiHost: connection.apiHost, fingerprint, refused: json.error || `The check failed (HTTP ${response.status}).` });
         return;
       }
-      setHubCheck({ busy: false, apiHost: connection.apiHost, report: json });
+      setHubCheck({ busy: false, apiHost: connection.apiHost, fingerprint, report: json });
     } catch (err) {
-      setHubCheck({ busy: false, apiHost: connection.apiHost, refused: `The check could not run: ${String(err.message || err)}` });
+      setHubCheck({ busy: false, apiHost: connection.apiHost, fingerprint, refused: `The check could not run: ${String(err.message || err)}` });
     }
   };
   const runHubDiscovery = () => checkHub(false);
   const runEnrollmentCheck = () => checkHub(true);
+
+  // The hub check, only while it still describes the connection the form has (O4.3). A check made
+  // for another host, credential, TLS setting or GitOps namespace is stale: it is not handed back,
+  // so nothing derived from it (hub release, operator versions, compatibility) can be reused.
+  const currentHubCheck = () => {
+    const connection = resolveHubConnection(data);
+    const agent = data.openshift?.agent_installer || agentInstallerDefaults;
+    const freshness = hubCheckFreshness(hubCheck, connection, normalizeAutoshift(agent.autoshift).gitops_namespace);
+    return { connection, ...freshness };
+  };
+  // A check that went stale stays stale, and its report is dropped. Putting the old host or token
+  // back does not revive it: the person presses Check hub again.
+  const hubFreshnessNow = hubCheckFreshness(
+    hubCheck,
+    resolveHubConnection(data),
+    normalizeAutoshift((data.openshift?.agent_installer || agentInstallerDefaults).autoshift).gitops_namespace
+  );
+  useEffect(() => {
+    if (hubFreshnessNow.state === 'stale' && hubCheck && !hubCheck.staleFields) {
+      setHubCheck(markHubCheckStale(hubCheck, hubFreshnessNow.changed));
+    }
+  }, [hubFreshnessNow.state, hubCheck]);
+
+  // The release selector is the one place the target release is chosen. Choosing a different
+  // release there retires an earlier Option C patch value, and says so.
+  const setSharedReleaseValue = (value) => {
+    // The updater below may run later, so the note is decided from the form as it is now.
+    const retired = setSharedRelease(data.openshift?.agent_installer || agentInstallerDefaults, value).retiredLegacy;
+    setData(prev => {
+      const copy = JSON.parse(JSON.stringify(prev));
+      if (!copy.openshift) copy.openshift = {};
+      const current = copy.openshift.agent_installer || JSON.parse(JSON.stringify(agentInstallerDefaults));
+      copy.openshift.agent_installer = setSharedRelease(current, value).agent;
+      return copy;
+    });
+    setAgentInstallerResult(null);
+    if (retired) setReleaseLegacyNote(`The earlier Option C release ${retired} was replaced by your selection.`);
+  };
+  // Resolve a release conflict or adopt an earlier Option C release. The choice is the person's.
+  const applyReleaseChoice = (choice) => {
+    setAgentInstallerResult(null);
+    setData(prev => {
+      const copy = JSON.parse(JSON.stringify(prev));
+      if (!copy.openshift) copy.openshift = {};
+      const current = copy.openshift.agent_installer || JSON.parse(JSON.stringify(agentInstallerDefaults));
+      copy.openshift.agent_installer = choice === 'adopt' ? adoptLegacyRelease(current) : resolveReleaseConflict(current, choice);
+      return copy;
+    });
+    setReleaseLegacyNote('');
+  };
 
   const setInstallMethod = (patch) => {
     setAgentInstallerResult(null);
@@ -8387,6 +8701,8 @@ function App() {
 
   const addAgentNode = () => {
     setAgentInstallerResult(null);
+    const newId = newAgentNodeId('add');
+    setAgentNodeExpanded(current => [...current, newId]);
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
       if (!copy.openshift) copy.openshift = {};
@@ -8397,27 +8713,39 @@ function App() {
         copy.openshift.agent_installer.nodes = [];
       }
       const nodes = copy.openshift.agent_installer.nodes;
-      const next = defaultAgentInstallerNode(nodes.length);
-      const previous = nodes[nodes.length - 1];
-      if (previous) applyMirroredNodeFields(next, previous, 1);
+      // Add node is a node with defaults and a free hostname. It inherits nothing from another
+      // node. Clone is the action that copies reusable settings.
+      const next = { ...defaultAgentInstallerNode(nodes.length), id: newId };
+      next.hostname = uniqueHostname(next.hostname.replace(/\d+$/, '0'), nodes.map(node => node.hostname));
       nodes.push(next);
       return copy;
     });
   };
 
-  const mirrorAgentNodeFromPrevious = index => {
+  // Mirror previous is a two-step action: show what would change, then apply it.
+  const previewMirrorAgentNode = index => {
     const nodes = data.openshift?.agent_installer?.nodes;
     if (index < 1 || !Array.isArray(nodes) || !nodes[index] || !nodes[index - 1]) {
       setAgentNodeMirrorNote('Could not read that node row.');
       return;
     }
-    const next = { ...nodes[index] };
-    const changed = applyMirroredNodeFields(next, nodes[index - 1], 1);
-    const nextNodes = nodes.map((node, nodeIndex) => (nodeIndex === index ? next : node));
+    const plan = planMirrorPrevious(nodes[index], nodes[index - 1]);
+    setAgentMirrorPreview({ key: nodeKey(nodes[index], index), snapshot: JSON.stringify(nodes), plan });
+    setAgentNodeMirrorNote('');
+  };
+
+  const applyMirrorAgentNode = index => {
+    const nodes = data.openshift?.agent_installer?.nodes;
+    if (!agentMirrorPreview || !Array.isArray(nodes) || !nodes[index]) return;
+    if (agentMirrorPreview.snapshot !== JSON.stringify(nodes)) {
+      setAgentMirrorPreview(null);
+      setAgentNodeMirrorNote('The nodes changed after the preview. Use Mirror previous again.');
+      return;
+    }
+    const nextNodes = nodes.map((node, nodeIndex) => (nodeIndex === index ? agentMirrorPreview.plan.node : node));
     setAgentInstaller('nodes', nextNodes);
-    setAgentNodeMirrorNote(changed.length
-      ? `Filled node ${index + 1} from node ${index}: ${changed.join(', ')}. Hostname stayed on this row. Give this host its own MAC if you copied one.`
-      : `Node ${index + 1} already had the filled-in values from node ${index}. Type a MAC, interface, or static IP on the row above, then mirror again.`);
+    setAgentMirrorPreview(null);
+    setAgentNodeMirrorNote(`Node ${index + 1} now uses the network, bond, DNS, labels and taints of node ${index}. Its hostname, MAC addresses, IP and disk were not changed.`);
   };
 
   const cloneAgentNode = index => {
@@ -8426,20 +8754,16 @@ function App() {
       const copy = JSON.parse(JSON.stringify(prev));
       const nodes = copy.openshift?.agent_installer?.nodes;
       if (!Array.isArray(nodes) || !nodes[index]) return prev;
-      const source = nodes[index];
-      const next = {
-        ...JSON.parse(JSON.stringify(source)),
-        id: `node-${Date.now()}-${Math.random().toString(36).slice(2, 9)}-clone`,
-        hostname: source.hostname ? `${source.hostname}-copy` : 'node-copy'
-      };
-      nodes.splice(index + 1, 0, next);
+      // Reusable settings only. The copy gets a free hostname and empty MACs, IP and disk.
+      nodes.splice(index + 1, 0, cloneNode(nodes[index], nodes, newAgentNodeId('clone')));
       return copy;
     });
-    setAgentNodeMirrorNote(`Cloned node ${index + 1}. Give the copy its own hostname and MAC before validation.`);
+    setAgentNodeMirrorNote(`Cloned node ${index + 1} with its network and bond settings. Enter the copy's own MAC addresses${data.openshift?.agent_installer?.nodes?.[index]?.networkMode === 'static' ? ' and static IP' : ''}.`);
   };
 
   const removeAgentNode = index => {
     setAgentInstallerResult(null);
+    setAgentRemoveKey('');
     setAgentNodeEditorIndex(current => (current === index ? null : current !== null && current > index ? current - 1 : current));
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
@@ -8448,6 +8772,28 @@ function App() {
       }
       return copy;
     });
+  };
+
+  // Optional, connected only. The server reads two fixed Red Hat sources; nothing here sends a URL.
+  // Whatever happens, the selected release is not touched: only the list it is chosen from.
+  const refreshReleaseCatalog = async () => {
+    setReleaseRefresh({ busy: true, tone: '', message: 'Reading the release list from Red Hat...' });
+    try {
+      const response = await fetch('/api/openshift-releases/refresh', { method: 'POST' });
+      const body = await response.json().catch(() => null);
+      const catalog = body?.ok ? normalizeCatalog({ ...body.catalog, source: 'refreshed' }) : null;
+      if (!response.ok || !catalog) {
+        const reason = body?.error || `The server answered ${response.status}.`;
+        const bundled = body?.bundledUpdatedAt || getBundledCatalog().updatedAt;
+        setReleaseRefresh({ busy: false, tone: 'warn', message: `Could not refresh. ${reason} Using the bundled catalog of ${bundled}. Your selection is unchanged.` });
+        return;
+      }
+      setReleaseCatalog(catalog);
+      const warnings = Array.isArray(body.warnings) && body.warnings.length ? ` ${body.warnings.length} note${body.warnings.length === 1 ? '' : 's'}: ${body.warnings.slice(0, 2).join(' ')}` : '';
+      setReleaseRefresh({ busy: false, tone: 'ok', message: `Release list refreshed (${catalog.updatedAt}). Your selection is unchanged.${warnings}` });
+    } catch (error) {
+      setReleaseRefresh({ busy: false, tone: 'warn', message: `Could not refresh. This browser could not reach the Preflight server (${error?.message || 'network error'}). Using the ${releaseCatalog.source === 'refreshed' ? 'last refreshed' : 'bundled'} catalog of ${releaseCatalog.updatedAt}. Your selection is unchanged.` });
+    }
   };
 
   const persistAgentProfiles = profiles => {
@@ -8466,6 +8812,9 @@ function App() {
           }))
         : agentInstallerDefaults.nodes
     };
+    // A profile saved before the form had a release meant the old default. Keep that meaning
+    // instead of silently moving it to today's default. A value that is present is never touched.
+    if (config && config.openshift_version === undefined) nextConfig.openshift_version = LEGACY_UNSET_RELEASE;
     const name = String(nextConfig.profile_name || nextConfig.cluster_name || 'imported').trim() || 'imported';
     nextConfig.profile_name = name;
 
@@ -8919,10 +9268,9 @@ function App() {
     quickDraftStashRef.current = {};
     quickConflictMineRef.current = {};
     setDraftConflicts([]);
-    setSelectionConfirm(null);
+    setSelectionSyncNotice(null);
     setRunScope(null);
     setReviewOrigin(null);
-    setScopeChoice(null);
     quickActionRef.current = null;
     setQuickAction(null);
     setQuickDraft(null);
@@ -9658,7 +10006,16 @@ function App() {
   const focusedRequestPayload = () => preparePayloadForExecution(buildPreflightPayload());
   // Change detector for the request that would be sent. Memory only; see requestKeyOf.
   const focusedRequestKeyNow = useMemo(
-    () => (focusedActive ? requestKeyOf(focusedRequestPayload()) : ''),
+    () => {
+      if (!focusedActive) return '';
+      // An incomplete form (for example Admin HTPasswd selected without a password) cannot be
+      // turned into a request. That is a message on Step 5, not a crashed page.
+      try {
+        return requestKeyOf(focusedRequestPayload());
+      } catch (error) {
+        return `invalid:${String(error?.message || error)}`;
+      }
+    },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [focusedActive, wizardData, quickDraft, quickAction]
   );
@@ -9713,10 +10070,21 @@ function App() {
     const key = focusedRequestKeyNow;
     const scopeKey = focusedScopeKey;
     setFocusedReview((prev) => reduceReview(prev, { type: 'request', key, scopeKey }));
+    let reviewBody;
+    try {
+      reviewBody = JSON.stringify(buildReviewRequestBody({ payload: focusedRequestPayload(), scope: serverScope.scope }));
+    } catch (error) {
+      // Nothing is sent: the form cannot produce a request yet. Say why, on Step 5.
+      setFocusedReview((prev) => reduceReview(prev, {
+        type: 'failed',
+        message: `This run cannot be reviewed yet: ${String(error?.message || error)}`
+      }));
+      return undefined;
+    }
     fetch('/api/run-plan/preview', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(buildReviewRequestBody({ payload: focusedRequestPayload(), scope: serverScope.scope }))
+      body: reviewBody
     })
       .then(async (response) => {
         const body = await response.json().catch(() => null);
@@ -10048,10 +10416,15 @@ function App() {
     const runStartedAt = Date.now();
     const runMode = simulationMode ? 'simulation' : (generateOnly ? 'generate_only' : 'bootstrap');
     setBootstrapConfigStale(false);
+    // A run started now is this configuration's run, not an earlier one.
+    setDetachUnknownRun(false);
+    setViewingPriorRun(false);
     setBootstrapRunMeta({
       runId: null,
       fingerprintDigest: clientFingerprint,
       fingerprint: bootstrapExecutionFingerprint(startPayload),
+      // Which parts of the draft this run started from (hashes only, no values).
+      draftSections: draftSections(data),
       startedAt: runStartedAt,
       mode: runMode
     });
@@ -11695,7 +12068,7 @@ replace: console=tty0`}</pre>
     autoshiftExclude: 'Policies AutoShift should not apply to this cluster. One name per line or comma separated. Leave blank to use the profile as is.',
     autoshiftLabels: 'Extra AutoShift cluster labels, one key: value per line. They are written to the values file, never put on the cluster by hand. Do not include the autoshift.io/ prefix.',
     autoshiftPlatform: 'Bare metal uses the Assisted Installer through the SiteConfig operator and reaches each node by its BMC. AWS and vSphere use Hive. AutoShift supports all three; this form offers only the ones it can fully collect settings for.',
-    autoshiftPatchVersion: 'Full OpenShift version to provision, for example 4.20.8. AutoShift builds a release image reference from it, so major.minor is not enough.',
+    autoshiftPatchVersion: 'The release to provision comes from the OpenShift version selector in Cluster details. AutoShift builds a release image reference from an exact release (major.minor.patch), so a minor such as 5.0 is not enough. Preflight does not pick a patch for you.',
     autoshiftBmc: 'Names of Secrets that already exist on the hub, in the secret source namespace. AutoShift copies them into the cluster namespace. Preflight stores the names only, never the passwords.',
     autoshiftBmcAddress: 'Address of the node\'s BMC (iDRAC, iLO, and so on), for example 192.168.1.10. The hub uses it to mount the install media and power the node.'
   };
@@ -16392,6 +16765,93 @@ replace: console=tty0`}</pre>
           </ul>
         </div>
       )}
+      {(() => {
+        // One connection, three places (Step 3, this Quick Action, OpenShift Virt). Precedence:
+        // explicit override, then this shared connection, then a connection imported on a
+        // component as a SUGGESTION. A suggestion is never applied on its own and never changes
+        // the component it came from. See src/openshiftConnection.mjs.
+        const connection = resolveSharedConnection(data);
+        const tlsText = (value) => (value === null ? 'TLS verification: not stated' : value ? 'TLS verification: skipped (insecure)' : 'TLS verification: on');
+        const visible = connection.suggestion && !dismissedConnectionSuggestions.includes(connection.suggestion.endpoint);
+        const box = {
+          margin: '0 0 12px',
+          padding: '10px 12px',
+          borderRadius: 4,
+          border: `1px solid ${borderColor}`,
+          background: isDark ? '#1f1f1f' : '#f5f5f5',
+          fontSize: 13
+        };
+        return (
+          <>
+            {visible && (
+              <div style={box} role="status" data-testid="ocp-imported-connection">
+                <strong>{connection.suggestion.label} has its own OpenShift connection.</strong>
+                {' '}The shared connection is not set yet. Use it as the shared connection?
+                <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
+                  <li>API URL: <code>{connection.suggestion.apiHost}</code></li>
+                  <li data-testid="ocp-imported-connection-tls">{tlsText(connection.suggestion.skipTlsVerify)}</li>
+                  <li data-testid="ocp-imported-connection-token">{describeTokenState(connection.suggestion.tokenState)}</li>
+                </ul>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="ocp-imported-connection-accept"
+                    onClick={() => setData(prev => acceptImportedConnection(prev, connection.suggestion.id))}
+                  >
+                    Use as shared connection
+                  </Button>
+                  <Button
+                    variant="link"
+                    size="sm"
+                    isInline
+                    data-testid="ocp-imported-connection-dismiss"
+                    onClick={() => setDismissedConnectionSuggestions(prev => [...prev, connection.suggestion.endpoint])}
+                  >
+                    Keep separate
+                  </Button>
+                </div>
+                <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 6 }}>
+                  Accepting fills this connection only. The VM settings are not changed.
+                </div>
+              </div>
+            )}
+            {connection.conflict?.kind === 'candidates' && (
+              <div style={box} role="alert" data-testid="ocp-connection-conflict">
+                <strong>Components point at different OpenShift clusters.</strong>
+                {' '}Choose which one is the shared connection. Nothing is chosen for you.
+                <ul style={{ margin: '6px 0', paddingLeft: 18 }}>
+                  {connection.conflict.candidates.map(candidate => (
+                    <li key={`${candidate.id}:${candidate.endpoint}`}>
+                      {candidate.label}: <code>{candidate.apiHost}</code>{' '}
+                      <Button
+                        variant="link"
+                        size="sm"
+                        isInline
+                        data-testid={`ocp-connection-choose-${candidate.id}`}
+                        onClick={() => setData(prev => acceptImportedConnection(prev, candidate.id))}
+                      >
+                        Use as shared connection
+                      </Button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {connection.conflict?.kind === 'differs' && (
+              <div style={box} role="status" data-testid="ocp-connection-differs">
+                {connection.conflict.candidates.map(candidate => (
+                  <div key={`${candidate.id}:${candidate.endpoint}`}>
+                    {candidate.label} has its own connection, <code>{candidate.apiHost}</code>, which is a different
+                    cluster from <code>{connection.apiHost}</code>. When OpenShift is selected as a platform, the shared
+                    connection is used for it. Nothing was changed.
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
+        );
+      })()}
       <Grid hasGutter>
         <GridItem span={6}>
           <FormGroup
@@ -16417,21 +16877,90 @@ replace: console=tty0`}</pre>
         </GridItem>
 
         <GridItem span={6}>
-          <FormGroup label={labelWithHelp('OpenShift Apps Domain', openshiftHelp.appsDomain, 'openshift.apps_domain')}>
-            <TextInput
-              value={
-                data.openshift.apps_domain
-                || deriveAppsDomainFromInfrastructure(data.domain)
-                || ''
-              }
-              placeholder={
-                deriveAppsDomainFromInfrastructure(data.domain)
-                || 'apps.<base infrastructure domain>'
-              }
-              onChange={(_, v) => setOpenShiftAppsDomain(v)}
-              onBlur={blurOpenShiftAppsDomain}
-            />
-          </FormGroup>
+          {(() => {
+            const appsValue = String(data.openshift.apps_domain ?? '');
+            const suggestion = suggestAppsDomain({ apiHost: data.openshift.api_host, domain: data.domain });
+            const state = appsDomainState({ value: appsValue, apiHost: data.openshift.api_host, domain: data.domain });
+            // Validated when the user leaves the field, never while typing.
+            const check = appsDomainFocused ? { valid: true, message: '' } : validateAppsDomain(appsValue);
+            const detect = appsDomainDetect;
+            return (
+              <FormGroup label={labelWithHelp('OpenShift Apps Domain', openshiftHelp.appsDomain, 'openshift.apps_domain')}>
+                <TextInput
+                  id="field-openshift-apps-domain"
+                  value={appsValue}
+                  placeholder={suggestion.value || 'apps.<cluster>.<base domain>'}
+                  onChange={(_, v) => setOpenShiftAppsDomain(v)}
+                  onFocus={focusOpenShiftAppsDomain}
+                  onBlur={blurOpenShiftAppsDomain}
+                  validated={check.valid ? 'default' : 'error'}
+                  aria-invalid={!check.valid}
+                  className={check.valid ? undefined : 'ado-input-error'}
+                  spellCheck={false}
+                  autoComplete="off"
+                  data-field-path="openshift.apps_domain"
+                />
+                {!check.valid && (
+                  <div className="ado-field-error" role="alert" data-testid="apps-domain-invalid">{check.message}</div>
+                )}
+                <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 4 }} data-testid="apps-domain-state">
+                  {state === 'manual' && (
+                    <>Manual override.{suggestion.value ? <> Suggested: <code>{suggestion.value}</code>.</> : null}</>
+                  )}
+                  {state === 'suggested' && (
+                    <>{suggestion.source === 'api-url' ? 'Suggested from the API URL.' : 'Suggested from the infrastructure domain.'} Type to override it.</>
+                  )}
+                  {state === 'empty' && (suggestion.value
+                    ? <>Empty. <code>{suggestion.value}</code> is used when you leave the field.</>
+                    : 'Enter the apps domain, or enter the API URL for a suggestion.')}
+                </div>
+                <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 6 }}>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    data-testid="apps-domain-detect"
+                    isDisabled={detect.status === 'loading'}
+                    onClick={detectOpenShiftAppsDomain}
+                  >
+                    {detect.status === 'loading' ? 'Detecting...' : 'Detect from cluster'}
+                  </Button>
+                  {state === 'manual' && suggestion.value && (
+                    <Button variant="link" size="sm" isInline data-testid="apps-domain-reset" onClick={resetOpenShiftAppsDomain}>
+                      Reset to suggested
+                    </Button>
+                  )}
+                </div>
+                {detect.status === 'found' && (
+                  <div style={{ fontSize: 12, marginTop: 6 }} role="status" data-testid="apps-domain-detect-result">
+                    {detect.relation === 'same' && <>The cluster reports <code>{detect.domain}</code>, which matches the field.</>}
+                    {detect.relation === 'apply' && <>Detected <code>{detect.domain}</code> from the cluster and set it.</>}
+                    {detect.relation === 'offer' && (
+                      <>
+                        The cluster reports <code>{detect.domain}</code>. Your value is kept.{' '}
+                        <Button
+                          variant="link"
+                          size="sm"
+                          isInline
+                          data-testid="apps-domain-use-detected"
+                          onClick={() => {
+                            applyOpenShiftAppsDomain(detect.domain);
+                            setAppsDomainDetect({ ...detect, relation: 'apply' });
+                          }}
+                        >
+                          Use detected value
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )}
+                {['needs-connection', 'unauthorized', 'denied', 'unreachable', 'unavailable', 'error'].includes(detect.status) && (
+                  <div style={{ fontSize: 12, marginTop: 6 }} role="status" data-testid="apps-domain-detect-result" data-detect-status={detect.status}>
+                    {detect.message}
+                  </div>
+                )}
+              </FormGroup>
+            );
+          })()}
         </GridItem>
 
         <GridItem span={12}>
@@ -16469,7 +16998,11 @@ replace: console=tty0`}</pre>
             </div>
           </FormGroup>
           {tokenMissing && (
-            <div className="ado-field-error" role="alert">OpenShift API Token is required.</div>
+            <div className="ado-field-error" role="alert">
+              {resolveSharedConnection(data).tokenState === TOKEN_STATE.PLACEHOLDER
+                ? 'The saved token is a placeholder from a redacted export. Enter a real OpenShift API token.'
+                : 'OpenShift API Token is required.'}
+            </div>
           )}
         </GridItem>
       </Grid>
@@ -17441,10 +17974,16 @@ replace: console=tty0`}</pre>
     };
 
     // Read-only check of the ACM hub. Never creates, changes or imports anything.
-    const renderHubDiscovery = (auto) => {
-      const connection = resolveHubConnection(data);
-      const current = hubCheck && hubCheck.apiHost === connection.apiHost ? hubCheck : null;
+    const renderHubDiscovery = (auto, compatibility) => {
+      // A check counts only while it still describes this connection (O4.3). A stale one is not shown
+      // as a result and nothing derived from it is used.
+      const { connection, check: current, state: freshness, changed: changedFields } = currentHubCheck();
       const report = current?.report;
+      const findingLines = [
+        ...hubFindingsView(report?.findings),
+        ...(report?.findings ? [hubCompatibilityLine(compatibility)].filter(Boolean) : [])
+      ];
+      const lineTone = { ok: '#3e8635', warn: '#b98412', muted: mutedTextColor, error: '#c9190b' };
       const tone = {
         [OVERALL_STATES.READY]: '#3e8635',
         [OVERALL_STATES.NOT_READY]: '#c9190b',
@@ -17466,11 +18005,16 @@ replace: console=tty0`}</pre>
               {current?.busy ? 'Checking…' : 'Check hub'}
             </Button>
             <span role="status" style={{ fontWeight: 600, color: report ? tone[report.overall.status] : mutedTextColor }}>
-              {current?.busy ? '' : (report ? report.overall.label : (connection.usable ? 'Not checked' : 'Needs an API host and token'))}
+              {current?.busy ? '' : (report ? report.overall.label : (freshness === 'stale' ? 'Stale' : (connection.usable ? 'Not checked' : 'Needs an API host and token')))}
             </span>
           </div>
           {!connection.usable && connection.message && (
             <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>{connection.message}</div>
+          )}
+          {freshness === 'stale' && (
+            <div data-testid="hub-discovery-stale" role="status" style={{ marginTop: 4, fontSize: 12, color: '#b98412' }}>
+              The {changedFields.join(' and ')} changed since the last check, so those results are out of date and are not used. Press Check hub to read the hub again.
+            </div>
           )}
           {current?.refused && !current.busy && (
             <div role="alert" style={{ marginTop: 4, fontSize: 13, color: '#c9190b' }}>{current.refused}</div>
@@ -17478,13 +18022,25 @@ replace: console=tty0`}</pre>
           {report && !current.busy && (
             <div style={{ marginTop: 6, fontSize: 13 }}>
               <div style={{ color: mutedTextColor, marginBottom: 4 }}>{report.overall.message}</div>
-              <ul style={{ margin: '0 0 0 18px' }}>
-                {report.items.map((entry) => (
-                  <li key={entry.id}>
-                    <strong>{itemLabel[entry.state]}</strong> · {entry.label}{entry.value ? `: ${entry.value}` : ''}. {entry.detail}
-                  </li>
-                ))}
-              </ul>
+              {findingLines.length > 0 && (
+                <ul data-testid="hub-findings" style={{ margin: '0 0 6px 18px' }}>
+                  {findingLines.map((line) => (
+                    <li key={line.id} data-testid={`hub-finding-${line.id}`} style={{ color: lineTone[line.tone] }}>
+                      <strong>{line.label}</strong>: {line.text}
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <details data-testid="hub-discovery-details" open={findingLines.length === 0}>
+                <summary style={{ color: mutedTextColor }}>Prerequisite details</summary>
+                <ul style={{ margin: '0 0 0 18px' }}>
+                  {report.items.map((entry) => (
+                    <li key={entry.id}>
+                      <strong>{itemLabel[entry.state]}</strong> · {entry.label}{entry.value ? `: ${entry.value}` : ''}. {entry.detail}
+                    </li>
+                  ))}
+                </ul>
+              </details>
               {['acmChannel', 'gitopsChannel'].map((key) => {
                 const compared = report.comparisons?.[key];
                 if (!compared || compared.result !== 'mismatch') return null;
@@ -17507,8 +18063,7 @@ replace: console=tty0`}</pre>
     // Nothing here enrolls a cluster, and no credential field exists in this section.
     const renderAcmEnrollment = (cfg, auto, disconnected) => {
       const inputs = enrollmentInputsFromForm(data);
-      const connection = resolveHubConnection(data);
-      const current = hubCheck && hubCheck.apiHost === connection.apiHost ? hubCheck : null;
+      const { connection, check: current } = currentHubCheck();
       const discovery = current?.report || null;
       const prerequisites = evaluateEnrollmentPrerequisites({ inputs, discovery });
       const plan = buildEnrollmentPlan({ inputs, discovery, prerequisites });
@@ -17635,7 +18190,17 @@ replace: console=tty0`}</pre>
       const disconnectedInfo = disconnectedState(data);
       const disconnected = disconnectedInfo.value;
       const auto = normalizeAutoshift(cfg.autoshift);
-      const check = validateInstallMethod(data);
+      // Only a hub check that still matches the connection counts (O4.3). A stale one is not used.
+      const compatHubNow = currentHubCheck().check;
+      const targetRelease = resolveTargetRelease(cfg);
+      const compatAssessment = assessMethodCompatibility({
+        method,
+        release: effectiveRelease(targetRelease),
+        hub: hubFactsFromReport(compatHubNow?.report),
+        disconnected
+      });
+      const check = validateInstallMethod(data, { compatibility: compatAssessment });
+      const nodeLimits = method === INSTALL_METHOD_AUTOSHIFT ? optionCNodeLimitations(cfg) : [];
       const hub = resolveAutoshiftHub(data);
       const valuesRepo = resolveValuesRepo(data);
       const chart = resolveChartSource(cfg, disconnected);
@@ -17718,6 +18283,7 @@ replace: console=tty0`}</pre>
                   <FormGroup label={labelWithHelp('ACM hub API host', openshiftHelp.autoshiftHub)}>
                     <TextInput
                       type="text"
+                      data-testid="autoshift-hub-host"
                       value={auto.hub_api_host}
                       placeholder={hub.sharedAvailable ? data.openshift?.api_host : 'https://api.hub.example.com:6443'}
                       onChange={(_, v) => setAuto('hub_api_host', v)}
@@ -17829,7 +18395,7 @@ replace: console=tty0`}</pre>
                 {disconnected && auto.mirror_ca_ref_name && autoField('Mirror CA key', 'mirror_ca_ref_key', 'Key inside the ConfigMap that holds the certificate.', 'ca-bundle.crt')}
               </Grid>
               {renderProfileExamples(cfg, auto, disconnected)}
-              {renderHubDiscovery(auto)}
+              {renderHubDiscovery(auto, compatAssessment)}
               {method === INSTALL_METHOD_AGENT_AUTOSHIFT && renderAcmEnrollment(cfg, auto, disconnected)}
               <ExpandableSection
                 toggleText="More AutoShift options"
@@ -17865,7 +18431,46 @@ replace: console=tty0`}</pre>
                         )}
                       </FormGroup>
                     </GridItem>
-                    {autoField('OpenShift version (x.y.z)', 'openshift_patch_version', openshiftHelp.autoshiftPatchVersion, '4.20.8')}
+                    <GridItem span={6}>
+                      <FormGroup label={labelWithHelp('OpenShift release', openshiftHelp.autoshiftPatchVersion)}>
+                        <div data-testid="autoshift-release" data-status={targetRelease.status} data-source={targetRelease.source} style={{ fontSize: 13 }}>
+                          {targetRelease.status === RELEASE_STATUSES.EXACT && (
+                            <span>
+                              <strong data-testid="autoshift-release-value">{targetRelease.exact}</strong>
+                              {targetRelease.source === 'legacy'
+                                ? ' (saved earlier in this section)'
+                                : ' (from the release selector in Cluster details)'}
+                            </span>
+                          )}
+                          {targetRelease.status !== RELEASE_STATUSES.EXACT && targetRelease.status !== RELEASE_STATUSES.CONFLICT && (
+                            <span role="alert" style={{ color: '#c9190b' }}>{targetRelease.message}</span>
+                          )}
+                          {targetRelease.status === RELEASE_STATUSES.CONFLICT && (
+                            <div role="alert" data-testid="autoshift-release-conflict" style={{ color: '#c9190b' }}>
+                              {targetRelease.message}
+                              <div style={{ display: 'flex', gap: 8, marginTop: 4, flexWrap: 'wrap' }}>
+                                <Button variant="secondary" size="sm" data-testid="autoshift-release-keep-selector" onClick={() => applyReleaseChoice('shared')}>
+                                  Keep {targetRelease.sharedLabel}
+                                </Button>
+                                <Button variant="secondary" size="sm" data-testid="autoshift-release-keep-saved" onClick={() => applyReleaseChoice('legacy')}>
+                                  Use {targetRelease.legacyLabel}
+                                </Button>
+                              </div>
+                            </div>
+                          )}
+                          {targetRelease.status === RELEASE_STATUSES.EXACT && targetRelease.source === 'legacy' && (
+                            <div style={{ marginTop: 4 }}>
+                              <Button variant="link" isInline data-testid="autoshift-release-adopt" onClick={() => applyReleaseChoice('adopt')}>
+                                Select {targetRelease.exact} in the release selector
+                              </Button>
+                            </div>
+                          )}
+                          {releaseLegacyNote && (
+                            <div data-testid="autoshift-release-retired" style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>{releaseLegacyNote}</div>
+                          )}
+                        </div>
+                      </FormGroup>
+                    </GridItem>
                     {platform?.id === 'baremetal' && (
                       <>
                         {autoField('Pull secret (Secret name)', 'pull_secret_ref', openshiftHelp.autoshiftBmc, 'default-pull-secret')}
@@ -17875,6 +18480,19 @@ replace: console=tty0`}</pre>
                       </>
                     )}
                   </Grid>
+                  {nodeLimits.length > 0 && (
+                    <div data-testid="optionc-node-limits" role="alert" style={{ marginTop: 8, fontSize: 13, color: '#c9190b' }}>
+                      <strong>These node settings are not valid for AutoShift provisioning.</strong>
+                      <ul style={{ margin: '2px 0 0 18px' }}>
+                        {nodeLimits.map((limit) => (
+                          <li key={limit.id} data-testid={`optionc-node-limit-${limit.id}`}>{limit.title}: {limit.nodes.join(', ')}</li>
+                        ))}
+                      </ul>
+                      <div style={{ color: mutedTextColor, fontSize: 12 }}>
+                        Your node settings are unchanged, and the Agent-Based Installer methods still accept them. Change the nodes, or choose another method, to continue.
+                      </div>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -17935,6 +18553,28 @@ replace: console=tty0`}</pre>
                   <div style={{ fontSize: 12, color: mutedTextColor }}>
                     Airgap Architect companion: {airgapMap.result.mode === 'remote' ? 'used' : 'not configured, using the local mapping'}.
                   </div>
+                  {airgapMap.result.releasePlan && !airgapMap.result.releasePlan.executable && airgapMap.result.releasePlan.notExecutable && (
+                    <div data-testid="airgap-map-release-plan" role="status" style={{ marginTop: 6, fontSize: 13, color: '#8a6d3b' }}>
+                      No executable imageset was written. {airgapMap.result.releasePlan.notExecutable.howToSupply}
+                    </div>
+                  )}
+                  {airgapMap.result.companionReview && (
+                    <div data-testid="airgap-map-companion-review" style={{ marginTop: 6, fontSize: 13 }}>
+                      <div style={{ fontWeight: 600 }}>
+                        Companion proposal ({airgapMap.result.companionReview.status}). Preflight wrote the imageset.
+                      </div>
+                      {airgapMap.result.companionReview.conflicts.length > 0 && (
+                        <ul style={{ margin: '2px 0 0 18px', color: '#8a6d3b' }}>
+                          {airgapMap.result.companionReview.conflicts.map((item) => <li key={item.detail}>Not used, conflicts with the form ({item.kind}): {item.detail}</li>)}
+                        </ul>
+                      )}
+                      {airgapMap.result.companionReview.merged.length > 0 && (
+                        <ul style={{ margin: '2px 0 0 18px' }}>
+                          {airgapMap.result.companionReview.merged.map((item) => <li key={item}>Added from the companion: {item}</li>)}
+                        </ul>
+                      )}
+                    </div>
+                  )}
                   {airgapMap.result.warnings.length > 0 && (
                     <ul style={{ margin: '4px 0 0 18px', fontSize: 13, color: '#8a6d3b' }}>
                       {airgapMap.result.warnings.map((message) => <li key={message}>{message}</li>)}
@@ -17948,7 +18588,7 @@ replace: console=tty0`}</pre>
                           path: 'imageset-config.yaml',
                           name: 'imageset-config.yaml',
                           description: airgapMap.result.mode === 'remote'
-                            ? 'ImageSetConfiguration from the Airgap Architect companion, with AutoShift additions merged in by Preflight.'
+                            ? 'ImageSetConfiguration written by Preflight from the form. Suggestions from the Airgap Architect companion are listed above; only additions were merged.'
                             : 'ImageSetConfiguration built by Preflight from the form.',
                           content: airgapMap.result.imagesetConfigYaml
                         }]
@@ -17970,6 +18610,7 @@ replace: console=tty0`}</pre>
       <FormGroup label={labelWithHelp(label, help)}>
         <TextInput
           type={type}
+          aria-label={label}
           value={nodes[index]?.[field] ?? (field === 'prefixLength' ? 24 : '')}
           onChange={(_, v) => setAgentNode(index, field, v)}
           onBlur={field.includes('Mac')
@@ -17981,9 +18622,104 @@ replace: console=tty0`}</pre>
       </FormGroup>
     );
 
+    const renderAgentNodeEditor = index => {
+      const node = nodes[index];
+      if (!node) return null;
+      const bondMode = normalizeBondMode(node.bondMode);
+      const modeInfo = BOND_MODES.find(item => item.value === bondMode);
+      return (
+        <Grid hasGutter>
+          <GridItem span={6}>{renderAgentNodeField(index, 'Hostname', 'hostname')}</GridItem>
+          <GridItem span={6}>
+            <FormGroup label="Role">
+              <select
+                value={node.role || 'worker'}
+                onChange={event => setAgentNode(index, 'role', event.target.value)}
+                style={inputStyle}
+              >
+                <option value="master">Control plane</option>
+                <option value="worker">Worker</option>
+              </select>
+            </FormGroup>
+          </GridItem>
+          <GridItem span={6}>{renderAgentNodeField(index, 'MAC address', 'macAddress', openshiftHelp.agentMac)}</GridItem>
+          <GridItem span={6}>{renderAgentNodeField(index, 'Interface', 'interfaceName')}</GridItem>
+          {installMethodOf(config) === INSTALL_METHOD_AUTOSHIFT && (
+            <GridItem span={6}>{renderAgentNodeField(index, 'BMC address', 'bmcIP', openshiftHelp.autoshiftBmcAddress)}</GridItem>
+          )}
+          <GridItem span={12}>
+            <Checkbox
+              id={`agent-node-bond-${node.id || index}`}
+              label="Bond two NICs"
+              isChecked={node.bondEnabled === true}
+              onChange={(_, value) => setAgentNode(index, 'bondEnabled', value)}
+            />
+          </GridItem>
+          {node.bondEnabled && (
+            <>
+              <GridItem span={12}>
+                <div style={{ fontSize: '13px', color: mutedTextColor }} data-testid={`agent-node-bond-help-${index}`}>
+                  The two NICs form one bond. The bond carries the address (DHCP or static below); the NICs themselves carry none. The MAC address and Interface above are the first NIC.
+                </div>
+              </GridItem>
+              <GridItem span={6}>{renderAgentNodeField(index, 'Bond name', 'bondName')}</GridItem>
+              <GridItem span={6}>
+                <FormGroup label="Bond mode">
+                  <select
+                    value={bondMode}
+                    onChange={event => setAgentNode(index, 'bondMode', event.target.value)}
+                    style={inputStyle}
+                    data-testid={`agent-node-bond-mode-${index}`}
+                  >
+                    {BOND_MODES.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+                    {!BOND_MODES.some(item => item.value === bondMode) && (
+                      <option value={bondMode}>
+                        {UNVERIFIED_BOND_MODES.includes(bondMode) ? `${bondMode} (not verified for the installer)` : `${bondMode} (not supported)`}
+                      </option>
+                    )}
+                  </select>
+                </FormGroup>
+              </GridItem>
+              <GridItem span={6}>{renderAgentNodeField(index, 'Second interface', 'secondaryInterfaceName')}</GridItem>
+              <GridItem span={6}>{renderAgentNodeField(index, 'Second MAC address', 'secondaryMacAddress', openshiftHelp.agentMac)}</GridItem>
+              {(modeInfo || bondMode === '802.3ad') && (
+                <GridItem span={12}>
+                  <div style={{ fontSize: '13px', color: bondMode === '802.3ad' ? '#f0ab00' : mutedTextColor }} data-testid={`agent-node-bond-switch-${index}`}>
+                    {bondMode === '802.3ad' ? LACP_NOTE : modeInfo.switch}
+                  </div>
+                </GridItem>
+              )}
+            </>
+          )}
+          <GridItem span={6}>
+            <FormGroup label={labelWithHelp('Network', openshiftHelp.agentNodeStatic)}>
+              <select
+                value={node.networkMode || 'dhcp'}
+                onChange={event => setAgentNode(index, 'networkMode', event.target.value)}
+                style={inputStyle}
+              >
+                <option value="dhcp">DHCP</option>
+                <option value="static">Static</option>
+              </select>
+            </FormGroup>
+          </GridItem>
+          {node.networkMode === 'static' && (
+            <>
+              <GridItem span={6}>{renderAgentNodeField(index, 'Static IP', 'ipAddress')}</GridItem>
+              <GridItem span={6}>{renderAgentNodeField(index, 'Prefix length', 'prefixLength', '', 'number')}</GridItem>
+              <GridItem span={6}>{renderAgentNodeField(index, 'Gateway', 'gateway')}</GridItem>
+              <GridItem span={6}>{renderAgentNodeField(index, 'DNS servers', 'dnsServers')}</GridItem>
+            </>
+          )}
+          <GridItem span={6}>{renderAgentNodeField(index, 'Disk (optional)', 'diskDevice', 'Optional. Leave blank for single-disk hosts.')}</GridItem>
+          <GridItem span={6}>{renderAgentNodeField(index, 'Labels', 'labels')}</GridItem>
+          <GridItem span={6}>{renderAgentNodeField(index, 'Taints', 'taints')}</GridItem>
+        </Grid>
+      );
+    };
+
     const method = installMethod(agentInstallMethod);
     const outcome = installOutcome(agentInstallWatch);
-    const nodeErrorLists = nodes.map((node, index) => errorsForNode(result?.errors, node, index));
     const sharedErrors = clusterLevelErrors(result?.errors, nodes);
     const yamlReady = Boolean(result?.valid && previewText);
 
@@ -18089,28 +18825,157 @@ replace: console=tty0`}</pre>
               {agentField('Cluster name', 'cluster_name', openshiftHelp.agentClusterName)}
               {agentField('Base domain', 'base_domain', openshiftHelp.agentBaseDomain)}
               <GridItem span={6}>
-                <FormGroup label={labelWithHelp('OpenShift version', 'OpenShift release for the saved profile. A disconnected install needs the exact release you mirrored, for example 4.18.5. Pick a minor version from the list or type the full release.')}>
+                <FormGroup label={labelWithHelp('OpenShift version', 'OpenShift release for the saved profile. Pick a minor version and a patch, or type the exact release yourself (always possible, and what a disconnected install needs: the exact release you mirrored). The lists come from a release catalog; they never change what you selected.')}>
+                  {(() => {
+                    const releaseDisconnected = Boolean(disconnectedState(data).value);
+                    const picker = buildReleasePicker({
+                      value: config.openshift_version,
+                      catalog: releaseCatalog,
+                      disconnected: releaseDisconnected
+                    });
+                    const pick = (kind, value) => {
+                      const result = applyReleasePick({
+                        kind, pick: value, current: config.openshift_version, catalog: releaseCatalog, disconnected: releaseDisconnected
+                      });
+                      setReleaseResolvedNote(describeResolution(result.version, result.resolvedFrom));
+                      if (result.changed) setSharedReleaseValue(result.version);
+                    };
+                    const toneColor = { ok: mutedTextColor, warn: '#b98412', error: '#c9190b' }[picker.status.tone];
+                    return (
+                      <>
+                        <input
+                          type="text"
+                          data-testid="agent-openshift-version"
+                          value={config.openshift_version ?? ''}
+                          onChange={e => {
+                            setReleaseResolvedNote('');
+                            setSharedReleaseValue(e.target.value.trim());
+                          }}
+                          placeholder={`Type an exact release, for example ${exampleExactRelease()}`}
+                          spellCheck="false"
+                          style={inputStyle}
+                        />
+                        <div style={{ display: 'flex', gap: '8px', marginTop: '6px', flexWrap: 'wrap', alignItems: 'center' }}>
+                          <select
+                            data-testid="agent-openshift-minor"
+                            aria-label="OpenShift minor version"
+                            value={picker.selectedMinor}
+                            onChange={e => pick('minor', e.target.value)}
+                            style={{ ...inputStyle, width: 'auto', minWidth: '140px', flex: '1 1 140px' }}
+                          >
+                            {!picker.selectedMinor && <option value="">Minor version...</option>}
+                            {picker.minorGroups.map(group => (
+                              <optgroup key={group.id} label={group.label}>
+                                {group.options.map(option => (
+                                  <option key={option.value} value={option.value}>{option.label}</option>
+                                ))}
+                              </optgroup>
+                            ))}
+                          </select>
+                          <select
+                            data-testid="agent-openshift-patch"
+                            aria-label="OpenShift patch release"
+                            value={picker.patchValue}
+                            onChange={e => pick('patch', e.target.value)}
+                            disabled={!picker.selectedMinor}
+                            style={{ ...inputStyle, width: 'auto', minWidth: '140px', flex: '1 1 140px' }}
+                          >
+                            {picker.patchOptions.map(option => (
+                              <option key={option.value || 'minor-only'} value={option.value}>{option.label}</option>
+                            ))}
+                          </select>
+                          {picker.canRefresh && (
+                            <Button
+                              variant="secondary"
+                              size="sm"
+                              data-testid="agent-openshift-refresh"
+                              isDisabled={releaseRefresh.busy}
+                              onClick={refreshReleaseCatalog}
+                            >
+                              {releaseRefresh.busy ? 'Refreshing...' : 'Refresh releases'}
+                            </Button>
+                          )}
+                        </div>
+                        <div data-testid="agent-release-support" style={{ fontSize: '12px', color: toneColor, marginTop: '4px' }}>
+                          {picker.status.text}
+                        </div>
+                        {picker.status.note && (
+                          <div data-testid="agent-release-note" style={{ fontSize: '12px', color: mutedTextColor, marginTop: '2px' }}>{picker.status.note}</div>
+                        )}
+                        {picker.hint && (
+                          <div data-testid="agent-openshift-version-hint" style={{ fontSize: '12px', color: '#b98412', marginTop: '4px' }}>
+                            {picker.hint}
+                          </div>
+                        )}
+                        {releaseResolvedNote && (
+                          <div data-testid="agent-release-resolved" style={{ fontSize: '12px', color: mutedTextColor, marginTop: '2px' }}>{releaseResolvedNote}</div>
+                        )}
+                        <div data-testid="agent-release-catalog" style={{ fontSize: '12px', color: mutedTextColor, marginTop: '2px' }}>
+                          {picker.stamp}.{picker.staleNote ? ` ${picker.staleNote}` : ''}
+                        </div>
+                        {(() => {
+                          // Method-specific compatibility (O4.2). The hub release is independent of the one above
+                          // and is only known after "Check hub". Nothing here changes the release.
+                          const hubNow = currentHubCheck().check;
+                          const view = compatibilityView(assessMethodCompatibility({
+                            method: installMethodOf(config),
+                            release: config.openshift_version,
+                            hub: hubFactsFromReport(hubNow?.report),
+                            disconnected: releaseDisconnected
+                          }));
+                          if (!view.lines.length) return null;
+                          const toneOf = { ok: '#3e8635', muted: mutedTextColor, error: '#c9190b' };
+                          return (
+                            <div data-testid="method-compatibility" style={{ fontSize: '12px', marginTop: '6px' }}>
+                              <div style={{ fontWeight: 600 }}>{view.heading}</div>
+                              <ul style={{ margin: '2px 0 0 16px', padding: 0 }}>
+                                {view.lines.map((line) => (
+                                  <li key={line.id} data-testid={`method-compatibility-${line.id}`} data-status={line.status} style={{ color: toneOf[line.tone] }}>
+                                    {line.text}
+                                  </li>
+                                ))}
+                              </ul>
+                              <details data-testid="method-compatibility-evidence" style={{ marginTop: '2px', color: mutedTextColor }}>
+                                <summary>Evidence and limits</summary>
+                                {view.details.map((item) => (
+                                  <div key={item.id} style={{ marginTop: '4px' }}>
+                                    <strong>{item.label}</strong>: {item.statusLabel}. Basis: {item.basis}.{item.componentVersion ? ` Component: ${item.componentVersion}.` : ''}
+                                    <div>{item.limitation}</div>
+                                    {item.evidence.map((entry) => (
+                                      <div key={entry.title}>
+                                        {entry.url ? <a href={entry.url} target="_blank" rel="noreferrer">{entry.title}</a> : entry.title} (checked {entry.checkedOn}){entry.note ? `. ${entry.note}` : ''}
+                                      </div>
+                                    ))}
+                                  </div>
+                                ))}
+                                <div style={{ marginTop: '4px' }}>This is compatibility information, not installation readiness. Hub and cluster releases are judged separately.</div>
+                              </details>
+                            </div>
+                          );
+                        })()}
+                        {releaseRefresh.message && (
+                          <div data-testid="agent-release-refresh-status" role="status" style={{ fontSize: '12px', color: releaseRefresh.tone === 'warn' ? '#b98412' : mutedTextColor, marginTop: '2px' }}>
+                            {releaseRefresh.message}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
+                </FormGroup>
+              </GridItem>
+              <GridItem span={6}>
+                <FormGroup label={labelWithHelp('Highest release to mirror (optional)', 'Leave empty to mirror exactly the release above. Set a higher release in the same minor version to mirror every release from the one above up to it. Preflight never widens a minor version into a range for you.')}>
                   <input
                     type="text"
-                    list="agent-openshift-versions"
-                    data-testid="agent-openshift-version"
-                    value={config.openshift_version || '4.18'}
-                    onChange={e => setAgentInstaller('openshift_version', e.target.value.trim())}
+                    data-testid="agent-openshift-version-max"
+                    value={config.openshift_version_max || ''}
+                    onChange={e => setAgentInstaller('openshift_version_max', e.target.value.trim())}
+                    placeholder={exampleExactRelease()}
                     spellCheck="false"
                     style={inputStyle}
                   />
-                  <datalist id="agent-openshift-versions">
-                    {['4.18', '4.19', '4.20', '4.21', '4.22'].map(version => (
-                      <option key={version} value={version} />
-                    ))}
-                  </datalist>
-                  {disconnectedState(data).value && !/^\d+\.\d+\.\d+/.test(String(config.openshift_version || '')) && (
-                    <div data-testid="agent-openshift-version-hint" style={{ fontSize: '12px', color: '#b98412', marginTop: '4px' }}>
-                      A disconnected install needs the exact release you mirrored, for example 4.18.5.
-                    </div>
-                  )}
-                  <div data-testid="agent-release-support" style={{ fontSize: '12px', color: mutedTextColor, marginTop: '4px' }}>
-                    Preflight writes installation files for 4.18 to 4.20. A newer minor version is allowed with a warning. An older one is refused.
+                  <div data-testid="agent-openshift-version-max-hint" style={{ fontSize: '12px', color: mutedTextColor, marginTop: '4px' }}>
+                    Needs a full release in OpenShift version above. Preflight does not check that these releases exist.
                   </div>
                 </FormGroup>
               </GridItem>
@@ -18135,7 +19000,7 @@ replace: console=tty0`}</pre>
                     data-testid="agent-installer-version"
                     value={config.installer_version || ''}
                     onChange={e => setAgentInstaller('installer_version', e.target.value.trim())}
-                    placeholder="for example 4.18.5"
+                    placeholder={`for example ${exampleExactRelease()}`}
                     spellCheck="false"
                     style={inputStyle}
                   />
@@ -18164,6 +19029,13 @@ replace: console=tty0`}</pre>
               {agentTextArea('Pull secret', 'pull_secret', openshiftHelp.agentPullSecret, 4, '.txt,.json,application/json')}
               {agentTextArea('SSH public key', 'ssh_public_key', openshiftHelp.agentSshKey, 3, '.pub,.txt')}
             </Grid>
+            <InstallToolsPanel
+              release={config.openshift_version}
+              architecture={config.architecture || 'amd64'}
+              disconnected={Boolean(disconnectedState(data).value)}
+              mutedTextColor={mutedTextColor}
+              inputStyle={inputStyle}
+            />
             <p style={{ color: mutedTextColor, fontSize: '13px' }}>
               {config.topology === 'sno'
                 ? 'Single node validation requires exactly one control-plane node and no workers. Switching topology keeps every node row.'
@@ -18238,7 +19110,7 @@ replace: console=tty0`}</pre>
               <Grid hasGutter>
                 {agentTextArea('Disconnected registry image content sources', 'disconnected_registry', openshiftHelp.agentDisconnectedRegistry, 4)}
                 <GridItem span={6}>
-                  <FormGroup label={labelWithHelp('Install-time mirror key', 'Which install-config.yaml key carries the mappings. imageContentSources is what the Red Hat Agent-based Installer pages for 4.18 to 4.20 show. imageDigestSources is accepted by the installer but not verified here for the Agent-based Installer. IDMS and ITMS are applied after the install and are a separate step.')}>
+                  <FormGroup label={labelWithHelp('Install-time mirror key', 'Which install-config.yaml key carries the mappings. imageContentSources is what the Red Hat Agent-based Installer pages for the validated releases show. imageDigestSources is accepted by the installer but not verified here for the Agent-based Installer. IDMS and ITMS are applied after the install and are a separate step.')}>
                     <select
                       data-testid="agent-mirror-key"
                       value={config.mirror_config_key || ''}
@@ -18267,9 +19139,6 @@ replace: console=tty0`}</pre>
         {stage === 'nodes' && (
           <>
             <div style={{ fontWeight: 700, marginBottom: '8px' }}>{workspace ? 'Configure' : 'Nodes'}</div>
-            <p style={{ color: mutedTextColor, fontSize: '13px' }}>
-              Each card is one node. Add, clone, and mirror keep the same node fields. A cloned node still needs its own hostname and MAC.
-            </p>
             {sharedErrors.length > 0 && (
               <div style={{ marginBottom: '12px' }}>
                 {sharedErrors.map(error => (
@@ -18277,90 +19146,37 @@ replace: console=tty0`}</pre>
                 ))}
               </div>
             )}
-            {nodes.map((node, index) => (
-              <div key={node.id || `node-${index}`} className="ado-ocp-node-card">
-                <div style={{ display: 'flex', justifyContent: 'space-between', gap: '8px', flexWrap: 'wrap' }}>
-                  <div style={{ fontWeight: 700 }}>
-                    {`Node ${index + 1}${node.hostname ? `: ${node.hostname}` : ''}`}
-                  </div>
-                  <div>
-                    {index > 0 && (
-                      <Button variant="link" type="button" onClick={() => mirrorAgentNodeFromPrevious(index)}>
-                        Mirror previous
-                      </Button>
-                    )}
-                    <Button variant="link" type="button" onClick={() => cloneAgentNode(index)}>Clone</Button>
-                    <Button variant="link" type="button" onClick={() => removeAgentNode(index)}>Remove</Button>
-                  </div>
-                </div>
-                {nodeErrorLists[index]?.map(error => (
-                  <div key={error} style={{ color: '#c9190b', fontSize: '13px' }}>{error}</div>
-                ))}
-                <Grid hasGutter>
-                  <GridItem span={6}>{renderAgentNodeField(index, 'Hostname', 'hostname')}</GridItem>
-                  <GridItem span={6}>
-                    <FormGroup label="Role">
-                      <select
-                        value={node.role || 'worker'}
-                        onChange={event => setAgentNode(index, 'role', event.target.value)}
-                        style={inputStyle}
-                      >
-                        <option value="master">Control plane</option>
-                        <option value="worker">Worker</option>
-                      </select>
-                    </FormGroup>
-                  </GridItem>
-                  <GridItem span={6}>{renderAgentNodeField(index, 'MAC address', 'macAddress', openshiftHelp.agentMac)}</GridItem>
-                  <GridItem span={6}>{renderAgentNodeField(index, 'Interface', 'interfaceName')}</GridItem>
-                  {installMethodOf(config) === INSTALL_METHOD_AUTOSHIFT && (
-                    <GridItem span={6}>{renderAgentNodeField(index, 'BMC address', 'bmcIP', openshiftHelp.autoshiftBmcAddress)}</GridItem>
-                  )}
-                  <GridItem span={12}>
-                    <Checkbox
-                      id={`agent-node-bond-${node.id || index}`}
-                      label="Bond two NICs"
-                      isChecked={node.bondEnabled === true}
-                      onChange={(_, value) => setAgentNode(index, 'bondEnabled', value)}
-                    />
-                  </GridItem>
-                  {node.bondEnabled && (
-                    <>
-                      <GridItem span={6}>{renderAgentNodeField(index, 'Bond name', 'bondName')}</GridItem>
-                      <GridItem span={6}>{renderAgentNodeField(index, 'Bond mode', 'bondMode')}</GridItem>
-                      <GridItem span={6}>{renderAgentNodeField(index, 'Second MAC address', 'secondaryMacAddress', openshiftHelp.agentMac)}</GridItem>
-                      <GridItem span={6}>{renderAgentNodeField(index, 'Second interface', 'secondaryInterfaceName')}</GridItem>
-                    </>
-                  )}
-                  <GridItem span={6}>
-                    <FormGroup label={labelWithHelp('Network', openshiftHelp.agentNodeStatic)}>
-                      <select
-                        value={node.networkMode || 'dhcp'}
-                        onChange={event => setAgentNode(index, 'networkMode', event.target.value)}
-                        style={inputStyle}
-                      >
-                        <option value="dhcp">DHCP</option>
-                        <option value="static">Static</option>
-                      </select>
-                    </FormGroup>
-                  </GridItem>
-                  {node.networkMode === 'static' && (
-                    <>
-                      <GridItem span={6}>{renderAgentNodeField(index, 'Static IP', 'ipAddress')}</GridItem>
-                      <GridItem span={6}>{renderAgentNodeField(index, 'Prefix length', 'prefixLength', '', 'number')}</GridItem>
-                      <GridItem span={6}>{renderAgentNodeField(index, 'Gateway', 'gateway')}</GridItem>
-                      <GridItem span={6}>{renderAgentNodeField(index, 'DNS servers', 'dnsServers')}</GridItem>
-                    </>
-                  )}
-                  <GridItem span={6}>{renderAgentNodeField(index, 'Disk (optional)', 'diskDevice', 'Optional. Leave blank for single-disk hosts.')}</GridItem>
-                  <GridItem span={6}>{renderAgentNodeField(index, 'Labels', 'labels')}</GridItem>
-                  <GridItem span={6}>{renderAgentNodeField(index, 'Taints', 'taints')}</GridItem>
-                </Grid>
-              </div>
-            ))}
-            {agentNodeMirrorNote && (
-              <div style={{ marginTop: '8px', fontSize: '13px' }}>{agentNodeMirrorNote}</div>
-            )}
-            <Button variant="secondary" type="button" onClick={addAgentNode}>Add node</Button>
+            <AgentNodeTools
+              nodes={nodes}
+              topology={config.topology}
+              selectedKeys={agentNodeSelected}
+              onNodesChange={nextNodes => { setAgentInstaller('nodes', nextNodes); setAgentMirrorPreview(null); }}
+              makeId={() => newAgentNodeId('gen')}
+              onAddNode={addAgentNode}
+              inputStyle={inputStyle}
+              borderColor={borderColor}
+              mutedTextColor={mutedTextColor}
+            />
+            <AgentNodeInventory
+              nodes={nodes}
+              getBody={agentInstallerConfig}
+              selectedKeys={agentNodeSelected}
+              setSelectedKeys={setAgentNodeSelected}
+              expandedKeys={agentNodeExpanded}
+              setExpandedKeys={setAgentNodeExpanded}
+              renderEditor={renderAgentNodeEditor}
+              onClone={cloneAgentNode}
+              onRemove={removeAgentNode}
+              onMirror={previewMirrorAgentNode}
+              onMirrorApply={applyMirrorAgentNode}
+              onMirrorCancel={() => setAgentMirrorPreview(null)}
+              mirrorPreview={agentMirrorPreview}
+              removeKey={agentRemoveKey}
+              setRemoveKey={setAgentRemoveKey}
+              note={agentNodeMirrorNote}
+              mutedTextColor={mutedTextColor}
+              borderColor={borderColor}
+            />
           </>
         )}
 
@@ -19893,6 +20709,8 @@ replace: console=tty0`}</pre>
   const openQuickAction = (action, sourceOverride = null, options = {}) => {
     setSupportWorkspace(null);
     setImportOperationChoice(null);
+    // The confirmation belongs to the save that produced it, not to the next editing session.
+    setSelectionSyncNotice(null);
     // Switching to another Quick Action: keep the edits of the one being left.
     stashOpenQuickDraft();
     setDraftConflicts([]);
@@ -20113,53 +20931,33 @@ replace: console=tty0`}</pre>
         draft.component_config.aap.storage = AAP_INSTALL_COMPONENT_DEFAULTS.storage;
       }
     }
-    // Step 4 owns the component selection. If this draft would change it (for example by
-    // toggling an OpenShift option or operator), say exactly what and ask. The answer is
-    // 'apply' or 'hold' (keep Step 4 as saved and drop only those selection edits).
-    const selectionDecision = options.selectionDecision || null;
-    {
-      const wouldChange = selectionChanges(wizardData, draft, { base: quickBaseRef.current });
-      // Ask when nothing was decided yet. Also ask again when the user agreed to a list that is no
-      // longer the list this save would apply (Step 4 changed in the meantime): consent covers the
-      // exact changes that were shown, nothing else.
-      const stale = selectionDecision === 'apply'
-        && wouldChange.length > 0
-        && options.confirmedSelectionKey !== selectionChangesKey(wouldChange);
-      if ((!selectionDecision && wouldChange.length > 0) || stale) {
-        setSelectionConfirm({
-          action,
-          changes: wouldChange,
-          runScopeMode: options.runScopeMode || null,
-          stale
-        });
-        return;
-      }
-    }
-    const selectionMode = selectionDecision === 'apply' ? 'apply' : 'hold';
-    // What the wizard will hold after this save. Used to decide whether to ask, and to record
-    // which selection the answer belongs to. Computed here; nothing is written yet.
+    // Step 4 owns the component selection, and this save is the deliberate act that may change
+    // it. Only what the user edited in THIS session counts (draft compared with the draft as it
+    // was first built, `quickBaseRef`), so opening the Quick Action, unchanged fields and
+    // selections that changed elsewhere never move. Items the user switched on or off here are
+    // synced to Step 4 one at a time; every other selection stays. No question is asked: the
+    // result is announced afterwards with a count and an Undo (see `selectionSyncNotice`).
+    // `selectionDecision: 'hold'` stays supported for callers that must save configuration only.
+    const selectionDecision = options.selectionDecision || 'apply';
+    const selectionMode = selectionDecision === 'hold' ? 'hold' : 'apply';
+    const appliedSelection = selectionMode === 'apply'
+      ? selectionChanges(wizardData, draft, { base: quickBaseRef.current })
+      : [];
+    // What the wizard will hold after this save. Computed here; nothing is written yet.
     const nextWizard = applyQuickOperationIntent(
       applyQuickDraft(wizardData, draft, { selection: selectionMode, base: quickBaseRef.current }),
       action
     );
-    let scopeForRun = null;
-    if (SCOPE_CHOICE_ACTIONS.includes(action)) {
-      const mode = options.runScopeMode;
-      if (mode) {
-        scopeForRun = createRunScope({ action, mode, data: nextWizard });
-      } else {
-        const choice = runScopeChoiceNeeded({ data: nextWizard, action, runScope });
-        if (choice.needed) {
-          // Ask once, before anything is saved. Cancelling keeps the draft open and unchanged.
-          setScopeChoice({ action, unrelated: choice.unrelated, selectionDecision, confirmedSelectionKey: options.confirmedSelectionKey });
-          return;
-        }
-        // Already answered for this exact selection: keep that answer. Otherwise no scope.
-        scopeForRun = choice.reason === 'already-answered' ? runScope : null;
-      }
-    }
-    setScopeChoice(null);
-    setSelectionConfirm(null);
+    // Scope: never a question. The focused operation is the default; Step 5 shows the choices.
+    const scopeForRun = resolveScopeOnSave({
+      data: nextWizard,
+      action,
+      runScope,
+      requestedMode: options.runScopeMode
+    }).scope;
+    setSelectionSyncNotice(appliedSelection.length
+      ? { changes: appliedSelection, message: selectionSyncMessage(appliedSelection), action }
+      : null);
     const origin = captureReviewOrigin({
       action,
       aapTab: activeAapConfigTab,
@@ -20182,6 +20980,23 @@ replace: console=tty0`}</pre>
     goInit('review');
     setReviewOrigin(origin);
     setRunScope(scopeForRun);
+  };
+
+  /**
+   * Undo what the last Quick Action save did to Step 4, and only that. Configuration stays saved.
+   * Items the user changed in Step 4 since are left alone (see revertSelectionChanges).
+   */
+  const undoSelectionSync = () => {
+    const notice = selectionSyncNotice;
+    if (!notice) return;
+    const { data: restored } = revertSelectionChanges(wizardData, notice.changes);
+    setWizardData(restored);
+    // The scope answer belonged to the selection that was just reverted; keep its mode for the
+    // restored selection so Step 5 asks the server to review the same kind of run again.
+    setRunScope(prev => (prev && SCOPE_CHOICE_ACTIONS.includes(notice.action)
+      ? resolveScopeOnSave({ data: restored, action: notice.action, runScope: null, requestedMode: prev.mode }).scope
+      : prev));
+    setSelectionSyncNotice(null);
   };
 
   const confirmApplyQuickAction = () => {
@@ -25322,6 +26137,25 @@ ${vaultYaml}
     </>
   );
 
+  // Which run is the console showing: the current draft's, or an earlier one (consoleRunView.mjs).
+  // A finished run that no longer matches the form, or that was left behind by an import, is
+  // history. It is not the draft's execution state, plan or command preview.
+  const runView = resolveRunView({
+    bootstrapStatus,
+    lastBootstrapResult,
+    bootstrapRunMeta,
+    configStale: bootstrapConfigStale,
+    draftEdited: draftEditedParts.length > 0,
+    detachedRunIds,
+    detachUnknown: detachUnknownRun,
+    viewingPrior: viewingPriorRun
+  });
+  const legacyRunHidden = focusedKind === 'legacy' && runView.mode === RUN_VIEW.newRun;
+  const legacyRunHistory = focusedKind === 'legacy' && runView.mode === RUN_VIEW.history;
+  // Everything below that used "the form changed since the run" also covers a hidden earlier run.
+  const staleOrHidden = bootstrapConfigStale || legacyRunHidden || legacyRunHistory;
+  // The generated playbook plan belongs to the run that made it; a hidden run's plan is not shown.
+  const visibleComponentPlan = legacyRunHidden ? null : componentPlan;
   const submittedConsoleViewRaw = resolveSubmittedExecutionConsoleView({
     bootstrapConfigStale,
     bootstrapStatus,
@@ -25335,7 +26169,7 @@ ${vaultYaml}
   });
   // A finished run is history for a focused request that has not been submitted: the request
   // starts idle, with none of that run's progress, and that run never blocks it.
-  const priorRunIsHistory = isPriorRunHistory({
+  const priorRunIsHistory = legacyRunHidden || isPriorRunHistory({
     kind: focusedKind,
     phase: focusedPhase,
     bootstrapStatus: submittedConsoleViewRaw.consoleBootstrapStatus,
@@ -25478,9 +26312,47 @@ ${vaultYaml}
     interrupted: 'Cancelled'
   }[workflowBadge];
 
+
+  const handleInstallConsoleSnapshot = useCallback((snap) => {
+    if (!snap || typeof snap !== 'object') return;
+    setInstallConsoleSnapshot(snap);
+    if (snap.actions) installConsoleActionsRef.current = snap.actions;
+    if (Object.prototype.hasOwnProperty.call(snap, 'logText')) {
+      const text = String(snap.logText || '');
+      setInstallConsoleLog(text);
+      setPreview(text || '[READY] Installation console waiting for activity…\n');
+    }
+  }, []);
+
   // Step 6 Execution Summary (src/executionSummary.mjs). A focused run is described by the
   // server-reviewed plan and the accepted run, never by saved configuration.
   const executionSummaryModel = (() => {
+    if (installOpenShiftOwned) {
+      const snap = installConsoleSnapshot;
+      const job = snap?.job || null;
+      const started = job?.monitor?.startedAt || job?.createdAt || null;
+      let elapsed = '';
+      if (started) {
+        try { elapsed = formatElapsedMs(Date.parse(started)) || ''; } catch { /* ignore */ }
+      }
+      const rows = snap?.rows || [];
+      const summary = buildInstallOpenShiftExecutionSummary({
+        clusterName: agentInstallerConfig().cluster_name,
+        release: agentInstallerConfig().openshift_version,
+        connectivity: disconnectedState(data).value ? 'Disconnected' : 'Connected',
+        installationId: job?.installationId || '',
+        fingerprint: installIsoFingerprint || job?.fingerprint || '',
+        job,
+        monitor: job?.monitor,
+        verification: job?.verification,
+        persistence: snap?.persistence || job?.persistence,
+        elapsed
+      });
+      summary.included = rows.map((row) => ({ id: row.id, label: row.label }));
+      summary.includedText = rows.map((row) => `${row.label}: ${row.statusLabel}`).join(' · ');
+      summary.planVisible = true;
+      return summary;
+    }
     const consoleSummary = buildBootstrapConsoleSummary({
       data,
       activeQuickOperation,
@@ -25512,8 +26384,8 @@ ${vaultYaml}
       bootstrapStatus: consoleBootstrapStatus,
       aapEnabled: data.aap?.enabled !== false,
       componentPlan: consoleComponentPlan,
-      playbooksExecutedOnce: bootstrapConfigStale ? false : playbooksExecutedOnce,
-      playbookExecutionStatus: bootstrapConfigStale
+      playbooksExecutedOnce: staleOrHidden ? false : playbooksExecutedOnce,
+      playbookExecutionStatus: staleOrHidden
         ? 'idle'
         : (bootstrapStatus === 'running' && activeRunKind === 'playbooks'
           ? 'running'
@@ -25542,7 +26414,7 @@ ${vaultYaml}
           data: summaryPayload,
           preferredOperation,
           bootstrapStatus: consoleBootstrapStatus,
-          bootstrapConfigStale
+          bootstrapConfigStale: staleOrHidden
         }),
         editOperation: isInstallConfigureOperation(consoleSummary.preferredOperation)
           ? consoleSummary.preferredOperation
@@ -25551,17 +26423,60 @@ ${vaultYaml}
       status: presentedBootstrapStatus,
       simulationMode,
       data,
-      run: {
-        runId,
-        elapsed: bootstrapRuntime || formatElapsedMs(bootstrapRunMeta?.startedAt) || '',
-        runtime: bootstrapRuntime || '',
-        fingerprint: bootstrapRunMeta?.fingerprintDigest || '',
-        lastEvent: String(lastEventLineFrom(events) || '').slice(0, 120)
-      },
+      run: legacyRunHidden
+        ? { runId: '', elapsed: '', runtime: '', fingerprint: '', lastEvent: '' }
+        : {
+          runId,
+          elapsed: bootstrapRuntime || formatElapsedMs(bootstrapRunMeta?.startedAt) || '',
+          runtime: bootstrapRuntime || '',
+          fingerprint: bootstrapRunMeta?.fingerprintDigest || '',
+          lastEvent: String(lastEventLineFrom(events) || '').slice(0, 120)
+        },
       workflowRows,
       phaseChips
     });
   })();
+
+  // The operations Step 6 plans (a focused run: the server's reviewed plan; otherwise the Step 6
+  // plan). One derivation, used by Planned Automation and by the Assistant's "current execution".
+  const step6Planned = (() => {
+    let payload = data;
+    try {
+      payload = buildPreflightPayload();
+    } catch {
+      payload = data;
+    }
+    const summary = focusedKind !== 'legacy'
+      ? (executionSummaryModel.planVisible
+        ? buildReviewedPlannedAutomation({
+          preview: focusedReview.preview,
+          data: payload,
+          operationLabelText: executionSummaryModel.operation
+        })
+        : null)
+      : buildPlannedAutomationSummary({
+        data: payload,
+        preferredOperation,
+        bootstrapStatus: consoleBootstrapStatus,
+        bootstrapConfigStale: staleOrHidden
+      });
+    return { payload, summary };
+  })();
+
+  // What the Assistant may call the current execution: exactly what Step 6 presents. It never reads
+  // the saved selection, and it cannot change a review, a token or the scope.
+  const assistantCurrentExecution = buildCurrentExecution({
+    summary: executionSummaryModel,
+    plannedSummary: step6Planned.summary,
+    // Only steps that match the selection and can run. Unavailable steps stay listed in the runner
+    // for day-2 use but are not part of this run.
+    steps: staleOrHidden
+      ? []
+      : (consoleComponentPlan?.steps || []).filter((step) => step.available !== false && step.selectionMatch !== false),
+    hidden: staleOrHidden,
+    // Before Step 5 nothing is reviewed or planned for this configuration yet.
+    onExecutionStep: (initStep === 'review' || initStep === 'execution') && !supportWorkspace
+  });
 
   return (
     <>
@@ -25590,8 +26505,10 @@ ${vaultYaml}
         bootstrapStatus,
         lastBootstrapResult,
         simulationMode,
-        focusComponent: assistantFocusComponent
+        focusComponent: assistantFocusComponent,
+        currentExecution: assistantCurrentExecution
       })}
+      executionContext={assistantCurrentExecution}
       installed={!!wizardData.pre_installs?.install_aap}
       connectionReady={!!(wizardData.openshift?.api_host && wizardData.openshift?.token)}
       namespaceReady={!!wizardData.component_config?.aap?.namespace}
@@ -25716,11 +26633,11 @@ ${vaultYaml}
             </nav>
             <div className="ado-nav-label ado-nav-label-tools">INSTALL</div>
             <nav aria-label="Install" className="ado-tool-nav">
-              <button type="button" className={`ado-tool-link${quickAction === 'install-openshift' || activeQuickOperation === 'install-openshift' ? ' is-current' : ''}`} aria-pressed={quickAction === 'install-openshift' || activeQuickOperation === 'install-openshift'} onClick={() => openQuickAction('install-openshift')}>
+              <button type="button" className={`ado-tool-link${quickAction === 'install-openshift' ? ' is-current' : (activeQuickOperation === 'install-openshift' && !quickAction ? ' is-context' : '')}`} aria-pressed={quickAction === 'install-openshift' || activeQuickOperation === 'install-openshift'} onClick={() => openQuickAction('install-openshift')}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3v10.2l3.3-3.3 1.4 1.4L12 16.9 7.3 11.3l1.4-1.4 3.3 3.3V3h2zM5 19h14v2H5v-2z"/></svg>
                 Install OpenShift
               </button>
-              <button type="button" className={`ado-tool-link${quickAction === 'install-aap' || activeQuickOperation === 'install-aap' ? ' is-current' : ''}`} aria-pressed={quickAction === 'install-aap' || activeQuickOperation === 'install-aap'} onClick={() => openQuickAction('install-aap')}>
+              <button type="button" className={`ado-tool-link${quickAction === 'install-aap' ? ' is-current' : (activeQuickOperation === 'install-aap' && !quickAction ? ' is-context' : '')}`} aria-pressed={quickAction === 'install-aap' || activeQuickOperation === 'install-aap'} onClick={() => openQuickAction('install-aap')}>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3v10.2l3.3-3.3 1.4 1.4L12 16.9 7.3 11.3l1.4-1.4 3.3 3.3V3h2zM5 19h14v2H5v-2z"/></svg>
                 Install AAP
               </button>
@@ -25733,7 +26650,7 @@ ${vaultYaml}
                   <>
                     <button
                       type="button"
-                      className={`ado-tool-link${quickAction === 'configure-openshift' || activeQuickOperation === 'configure-openshift' ? ' is-current' : ''}`}
+                      className={`ado-tool-link${quickAction === 'configure-openshift' ? ' is-current' : (activeQuickOperation === 'configure-openshift' && !quickAction ? ' is-context' : '')}`}
                       aria-pressed={quickAction === 'configure-openshift' || activeQuickOperation === 'configure-openshift'}
                       aria-label={
                         counts.openshift > 0
@@ -25752,7 +26669,7 @@ ${vaultYaml}
                     </button>
                     <button
                       type="button"
-                      className={`ado-tool-link${quickAction === 'configure-aap' || activeQuickOperation === 'configure-aap' ? ' is-current' : ''}`}
+                      className={`ado-tool-link${quickAction === 'configure-aap' ? ' is-current' : (activeQuickOperation === 'configure-aap' && !quickAction ? ' is-context' : '')}`}
                       aria-pressed={quickAction === 'configure-aap' || activeQuickOperation === 'configure-aap'}
                       aria-label={
                         counts.aap > 0
@@ -26156,6 +27073,40 @@ ${vaultYaml}
               {importStatus}
             </div>
           )}
+          {selectionSyncNotice && (
+            <div
+              className="ado-selection-sync-toast"
+              role="status"
+              data-testid="selection-sync-toast"
+              style={{
+                margin: '0 0 12px',
+                padding: '8px 12px',
+                borderRadius: '4px',
+                border: '1px solid #3e8635',
+                background: 'rgba(62, 134, 53, 0.1)',
+                color: textColor,
+                fontSize: '13px',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '12px',
+                flexWrap: 'wrap'
+              }}
+            >
+              <span data-testid="selection-sync-message">{selectionSyncNotice.message}</span>
+              <span style={{ fontWeight: 400, color: mutedTextColor }}>
+                {selectionSyncNotice.changes
+                  .map(item => `${item.change === 'added' ? 'selected' : 'deselected'} ${item.group}/${item.id}`)
+                  .join(', ')}
+              </span>
+              <Button variant="link" isInline data-testid="selection-sync-undo" onClick={undoSelectionSync}>
+                Undo
+              </Button>
+              <Button variant="link" isInline data-testid="selection-sync-dismiss" onClick={() => setSelectionSyncNotice(null)}>
+                Dismiss
+              </Button>
+            </div>
+          )}
           <VaultJsonPasswordDialog
             isOpen={vaultJsonDialog.open}
             mode={vaultJsonDialog.mode}
@@ -26166,116 +27117,6 @@ ${vaultYaml}
             onConfirm={confirmVaultJsonDialog}
           />
           {confirmDialogElement}
-          {selectionConfirm && (
-            <Modal
-              variant={ModalVariant.small}
-              isOpen
-              onClose={() => setSelectionConfirm(null)}
-              aria-label="Confirm Step 4 selection changes"
-              data-testid="selection-change-confirm"
-            >
-              <ModalHeader title="Save configuration only, or also change Step 4?" />
-              <ModalBody>
-                {selectionConfirm.stale && (
-                  <Alert variant="warning" isInline isPlain title="Step 4 changed while this was open. Please confirm again." style={{ marginBottom: '8px' }} />
-                )}
-                <p style={{ marginTop: 0 }}>
-                  Step 4 decides which components and options are selected. Something you toggled in{' '}
-                  {operationLabel(selectionConfirm.action)} would change it:
-                </p>
-                <ul style={{ margin: '0 0 12px', paddingLeft: '18px', fontSize: '13px' }}>
-                  {selectionConfirm.changes.map(item => (
-                    <li key={`${item.change}:${item.kind}:${item.group}/${item.id}`}>
-                      {item.change === 'added' ? 'Select' : 'Deselect'} {item.kind === 'app' ? 'component' : 'option'}{' '}
-                      <code>{item.group}/{item.id}</code>
-                    </li>
-                  ))}
-                </ul>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <Button
-                    variant="secondary"
-                    data-testid="selection-change-hold"
-                    onClick={() => saveQuickActionAndContinueToReview(selectionConfirm.action, {
-                      selectionDecision: 'hold',
-                      runScopeMode: selectionConfirm.runScopeMode || undefined
-                    })}
-                  >
-                    Save configuration only: preserve Step 4 selections
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    data-testid="selection-change-apply"
-                    onClick={() => saveQuickActionAndContinueToReview(selectionConfirm.action, {
-                      selectionDecision: 'apply',
-                      confirmedSelectionKey: selectionChangesKey(selectionConfirm.changes),
-                      runScopeMode: selectionConfirm.runScopeMode || undefined
-                    })}
-                  >
-                    Apply selection changes: update only the items listed above
-                  </Button>
-                </div>
-                <p style={{ fontSize: '12px', color: mutedTextColor, marginBottom: 0 }}>
-                  Saving configuration only keeps everything else you edited and drops just these selection changes.
-                  Applying changes only the items listed above, one at a time, on top of the current Step 4 selection.
-                  No other component is touched.
-                </p>
-              </ModalBody>
-              <ModalFooter>
-                <Button variant="link" onClick={() => setSelectionConfirm(null)}>Keep editing</Button>
-              </ModalFooter>
-            </Modal>
-          )}
-          {scopeChoice && (
-            <Modal
-              variant={ModalVariant.small}
-              isOpen
-              onClose={() => setScopeChoice(null)}
-              aria-label="Choose what this run covers"
-              data-testid="run-scope-choice"
-            >
-              <ModalHeader title="What should this run cover?" />
-              <ModalBody>
-                <p style={{ marginTop: 0 }}>
-                  You also selected these components in Step 4. Your selection is not changed by this choice.
-                </p>
-                <ul style={{ margin: '0 0 12px', paddingLeft: '18px', fontSize: '13px' }}>
-                  {scopeChoice.unrelated.map(item => (
-                    <li key={item.id}>{item.label}</li>
-                  ))}
-                </ul>
-                <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
-                  <Button
-                    variant="secondary"
-                    data-testid="run-scope-quick-only"
-                    onClick={() => saveQuickActionAndContinueToReview(scopeChoice.action, { runScopeMode: 'quick-only', selectionDecision: scopeChoice.selectionDecision, confirmedSelectionKey: scopeChoice.confirmedSelectionKey })}
-                  >
-                    {operationLabel(scopeChoice.action)} only
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    data-testid="run-scope-quick-plus-selected"
-                    onClick={() => saveQuickActionAndContinueToReview(scopeChoice.action, { runScopeMode: 'quick-plus-selected', selectionDecision: scopeChoice.selectionDecision, confirmedSelectionKey: scopeChoice.confirmedSelectionKey })}
-                  >
-                    {operationLabel(scopeChoice.action)} plus the selected components
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    data-testid="run-scope-wizard"
-                    onClick={() => saveQuickActionAndContinueToReview(scopeChoice.action, { runScopeMode: 'wizard', selectionDecision: scopeChoice.selectionDecision, confirmedSelectionKey: scopeChoice.confirmedSelectionKey })}
-                  >
-                    Run everything saved (current behavior)
-                  </Button>
-                </div>
-                <p style={{ fontSize: '12px', color: mutedTextColor, marginBottom: 0 }}>
-                  For the first two, Step 5 asks the server to review exactly what would run, and Bootstrap runs only
-                  what the server reviewed. Anything you leave out stays saved for future runs.
-                </p>
-              </ModalBody>
-              <ModalFooter>
-                <Button variant="link" onClick={() => setScopeChoice(null)}>Keep editing</Button>
-              </ModalFooter>
-            </Modal>
-          )}
           {importOperationChoice?.ops?.length > 1 && (
             <Modal
               variant={ModalVariant.small}
@@ -28073,11 +28914,6 @@ ${vaultYaml}
                   )}
                   {activeAapConfigTab === 'authentication' && (
                     <div>
-                      <div style={{ color: mutedTextColor, fontSize: '13px', marginBottom: '12px' }}>
-                        Configure Automation Gateway authentication methods (same as AAP Access Management →
-                        Authentication Methods). For auth-only runs, check General → Standalone AAP run and
-                        enable the method you need on a sub-tab below.
-                      </div>
                       {!data.aap?.enabled && (
                         <div style={{ color: '#8a6d3b', fontSize: '13px', marginBottom: '12px' }}>
                           Turn on Using AAP (and set General hostname / admin) so bootstrap can apply Gateway auth.
@@ -28089,25 +28925,12 @@ ${vaultYaml}
                       <br />
                       {activeAapAuthTab === 'keycloak' && (
                         <div>
-                          <div style={{ color: mutedTextColor, fontSize: '13px', marginBottom: '12px' }}>
-                            Wire AAP Automation Gateway to Keycloak (OIDC) and map Keycloak groups to AAP
-                            organizations / superuser. Leave Hub collection publish off on the Hub tab unless
-                            you need a refresh.
-                            <br />
-                            <br />
-                            Assumes Keycloak or Red Hat build of Keycloak (RHBK) is already running and
-                            configured: realm, OIDC client (e.g. <code>aap-gateway</code> with client
-                            authentication), client secret, valid redirect URIs and web origins for your AAP
-                            hostname (typically <code>https://your-aap-host/*</code> for redirect URIs and the
-                            origin without <code>/*</code> for web origins), group mappers / groups claim (<code>Group</code>), Keycloak 26+ lightweight-token mappers (<code>aud</code> and <code>username</code> on the client dedicated scope), and any groups you reference below (superuser and
-                            organization maps). On lab clusters with self-signed ingress certs, keep
-                            &quot;Skip TLS verify for Gateway → Keycloak&quot; checked so bootstrap sets{' '}
-                            <code>VERIFY_SSL: false</code> for the token exchange. Preflight only registers
-                            the Gateway authenticator — it does not install or configure Keycloak.
-                          </div>
+                          <Title headingLevel="h3" size="lg" style={{ marginBottom: '8px' }} data-testid="kc-heading">
+                            {labelWithHelp('Keycloak OIDC Authentication', null, 'aap.auth.keycloak_oidc')}
+                          </Title>
                           <Checkbox
                             id="aap-keycloak-oidc-enabled"
-                            label="Configure Keycloak OIDC authenticator on next bootstrap"
+                            label="Enable Keycloak OIDC authentication"
                             isChecked={data.aap?.auth?.keycloak_oidc?.enabled === true}
                             onChange={(_, v) => {
                               setData(prev => {
@@ -28115,11 +28938,31 @@ ${vaultYaml}
                                 if (!copy.aap) copy.aap = {};
                                 if (!copy.aap.auth) copy.aap.auth = {};
                                 if (!copy.aap.auth.keycloak_oidc) copy.aap.auth.keycloak_oidc = {};
-                            copy.aap.auth.keycloak_oidc.enabled = v === true;
-                            return copy;
+                                copy.aap.auth.keycloak_oidc.enabled = v === true;
+                                return copy;
                               });
                             }}
                           />
+                          {data.aap?.auth?.keycloak_oidc?.enabled === true && (
+                            <>
+                              <KeycloakAuthStatus
+                                config={data.aap.auth.keycloak_oidc}
+                                aap={data.aap}
+                                mutedTextColor={mutedTextColor}
+                                onReviewAndApply={quickAction === 'configure-aap'
+                                  ? () => saveQuickActionAndContinueToReview('configure-aap')
+                                  : null}
+                              />
+                              <KeycloakDiscoveryPanel
+                                config={data.aap.auth.keycloak_oidc}
+                                aap={data.aap}
+                                onApply={applyKeycloakDiscoveryUpdates}
+                                renderSecretTextInput={renderSecretTextInput}
+                                mutedTextColor={mutedTextColor}
+                                isDark={isDark}
+                              />
+                            </>
+                          )}
                           {data.aap?.auth?.keycloak_oidc?.enabled === true && (
                         <Grid hasGutter style={{ marginTop: '12px' }}>
                           <GridItem span={6}>
@@ -28177,14 +29020,31 @@ ${vaultYaml}
                           <GridItem span={12}>
                             <Checkbox
                               id="aap-keycloak-oidc-skip-tls-verify"
-                              label="Skip TLS verify for Gateway → Keycloak (sets VERIFY_SSL: false)"
+                              label="Skip TLS verification for AAP Gateway → Keycloak (lab only, not recommended)"
                               isChecked={data.aap.auth.keycloak_oidc.verify_ssl !== true}
                               onChange={(_, v) => set('aap.auth.keycloak_oidc.verify_ssl', v ? false : true)}
                             />
-                            <div style={{ color: mutedTextColor, fontSize: '13px', marginTop: '4px' }}>
-                              Required on most lab/OpenShift clusters where Keycloak uses a self-signed ingress
-                              certificate. Uncheck only when the gateway pod trusts Keycloak&apos;s TLS chain.
-                            </div>
+                            {data.aap.auth.keycloak_oidc.verify_ssl !== true ? (
+                              <Alert
+                                isInline
+                                variant="warning"
+                                title="TLS verification is off for the gateway token exchange"
+                                data-testid="kc-gateway-tls-warning"
+                                style={{ marginTop: '6px' }}
+                              >
+                                Bootstrap will set <code>VERIFY_SSL: false</code>, so the gateway accepts any certificate
+                                from Keycloak. Configurations saved or imported before this setting existed are read as
+                                &quot;off&quot; too, so it can be off without anyone having chosen it. Preflight keeps what
+                                is saved and never turns this on for you. To move to verification: have the AAP platform
+                                trust the Keycloak ingress CA, run Check in AAP, clear this box, then review and apply.
+                                Steps: Configure AAP user guide, &quot;Moving Keycloak TLS to verification&quot;.
+                              </Alert>
+                            ) : (
+                              <div style={{ color: mutedTextColor, fontSize: '13px', marginTop: '4px' }} data-testid="kc-gateway-tls-verify">
+                                Verification is on. The AAP gateway must trust the CA that signed the Keycloak ingress
+                                certificate, or the token exchange fails. Preflight cannot check the gateway&apos;s trust.
+                              </div>
+                            )}
                           </GridItem>
                           <GridItem span={12}>
                             <FormGroup
@@ -28194,64 +29054,43 @@ ${vaultYaml}
                                   <div>
                                     <p style={{ margin: '0 0 8px' }}>
                                       Not the TLS/HTTPS certificate and not the OIDC client secret. This is the
-                                      realm RS256 signing public key — a long base64 string AAP Gateway uses to
+                                      realm RS256 signing public key: a long base64 string AAP Gateway uses to
                                       verify JWT access tokens from Keycloak.
                                     </p>
                                     <p style={{ margin: '0 0 8px' }}>
-                                      <strong>Auto:</strong> fill Authorization URL above, then click
-                                      {' '}&quot;Fetch from Keycloak&quot; (uses General → skip TLS if checked).
+                                      <strong>Auto:</strong> use Discover configuration above. It reads the
+                                      realm key set and fills this field after you review it.
                                     </p>
-                                    <p style={{ margin: '0 0 8px' }}>
-                                      <strong>Manual:</strong> Keycloak admin → Realm Settings → Keys → RS256
-                                      → Public key. Or from a shell:
+                                    <p style={{ margin: 0 }}>
+                                      <strong>Manual:</strong> Keycloak admin → Realm Settings → Keys → RS256 →
+                                      Public key.
                                     </p>
-                                    <pre
-                                      style={{
-                                        margin: 0,
-                                        padding: '8px',
-                                        fontSize: '12px',
-                                        whiteSpace: 'pre-wrap',
-                                        wordBreak: 'break-all',
-                                        background: isDark ? '#1b1d21' : '#f0f0f0',
-                                        borderRadius: '4px'
-                                      }}
-                                    >
-                                      {keycloakRealmPublicKeyCurlHint(
-                                        data.aap.auth.keycloak_oidc.authorization_url,
-                                        data.aap.auth.keycloak_oidc.access_token_url
-                                      )}
-                                    </pre>
                                   </div>
                                 )
                               )}
                               isRequired
                             >
-                              <div style={{ display: 'flex', gap: '8px', marginBottom: '8px', flexWrap: 'wrap' }}>
-                                <Button
-                                  variant="secondary"
-                                  isDisabled={
-                                    keycloakPublicKeyBusy
-                                    || (
-                                      !keycloakRealmUrlFromOidcUrl(data.aap.auth.keycloak_oidc.authorization_url)
-                                      && !keycloakRealmUrlFromOidcUrl(data.aap.auth.keycloak_oidc.access_token_url)
-                                    )
-                                  }
-                                  onClick={fetchKeycloakRealmPublicKey}
-                                >
-                                  {keycloakPublicKeyBusy ? 'Fetching from Keycloak…' : 'Fetch from Keycloak'}
-                                </Button>
-                              </div>
                               <TextArea
                                 value={data.aap.auth.keycloak_oidc.public_key || ''}
                                 onChange={(_, v) => set('aap.auth.keycloak_oidc.public_key', v)}
                                 rows={3}
-                                placeholder="Long base64 RS256 public key (or use Fetch from Keycloak)"
+                                placeholder="Long base64 RS256 public key (or use Discover configuration)"
+                                data-testid="kc-public-key"
                               />
-                              {keycloakPublicKeyMessage && (
-                                <p style={{ margin: '8px 0 0', color: mutedTextColor }}>
-                                  {keycloakPublicKeyMessage}
-                                </p>
-                              )}
+                              {(() => {
+                                const typed = String(data.aap.auth.keycloak_oidc.public_key || '').trim();
+                                if (!typed) return null;
+                                const checked = normalizePublicKey(typed);
+                                return checked.ok ? (
+                                  <p style={{ margin: '8px 0 0', color: mutedTextColor }} data-testid="kc-public-key-ok">
+                                    RSA public key, {checked.bits} bits.
+                                  </p>
+                                ) : (
+                                  <p style={{ margin: '8px 0 0', color: '#c9190b' }} data-testid="kc-public-key-error">
+                                    {checked.reason}
+                                  </p>
+                                );
+                              })()}
                             </FormGroup>
                           </GridItem>
                           <GridItem span={4}>
@@ -28317,6 +29156,7 @@ ${vaultYaml}
                                         });
                                       }}
                                       placeholder="aap-ado-members"
+                                      list="kc-group-suggestions"
                                     />
                                   </FormGroup>
                                 </GridItem>
@@ -28956,7 +29796,7 @@ ${vaultYaml}
                     <Title headingLevel="h2">{labelWithHelp('Review & Validate', '', 'wizard.step5')}</Title>
                     <p style={{ color: mutedTextColor, margin: '4px 0 0' }}>
                       {installOpenShiftOwned
-                        ? `Recap for ${operationRecap.label}. Fix anything marked missing, then use Continue to Install OpenShift below. Bootstrap does not install OpenShift, and this does not start an installation.`
+                        ? `Recap for ${operationRecap.label}. Use Continue to Installation when the review is ready. Bootstrap does not install OpenShift.`
                         : focused
                         ? `Recap for ${operationRecap.label}. Fix anything marked missing, then use Continue to Bootstrap below. This does not start Bootstrap yet.`
                         : 'Validate the effective automation payload. Continue to Bootstrap (below) opens Bootstrap Execution — it does not start a generate-only run.'}
@@ -28998,11 +29838,19 @@ ${vaultYaml}
                         {gitPatReentryNotice.message}
                       </div>
                     )}
+                    {installOpenShiftOwned ? (
+                      <div style={{ marginTop: '8px', fontSize: '13px', color: mutedTextColor }}>
+                        Installation readiness is summarized in the review below. Use Edit to change the form.
+                      </div>
+                    ) : (
                     <div style={{ marginTop: '10px' }}>
                       {operationRecap.lines.map((line, index) => (
                         <div key={`${index}-${line}`} style={{ fontSize: '13px', marginBottom: '2px' }}>{line}</div>
                       ))}
                     </div>
+                    )}
+                    {!installOpenShiftOwned && (
+                    <>
                     <div style={{ marginTop: '12px' }}>
                       <div style={{ fontWeight: 700, marginBottom: '6px' }}>Prerequisites</div>
                       {(operationRecap.checks || []).map(check => {
@@ -29125,6 +29973,8 @@ ${vaultYaml}
                         </div>
                       </div>
                     )}
+                    </>
+                    )}
                   </div>
                 )}
 
@@ -29159,6 +30009,25 @@ ${vaultYaml}
                     );
                   }
                   return <ReviewExecutionPlan view={planView} />;
+                })()}
+
+                {!installOpenShiftOwned && reviewOrigin && SCOPE_CHOICE_ACTIONS.includes(preferredOperation) && (() => {
+                  // Scope is chosen here, next to the plan, never in a dialog. The focused
+                  // operation is the default; the others are explicit. Choosing only changes what
+                  // the server is asked to review (see RunScopeSelector).
+                  const unrelated = unrelatedSelectedComponents(data, preferredOperation);
+                  if (!unrelated.length) return null;
+                  const current = isRunScopeCurrent(runScope, { data, action: preferredOperation });
+                  return (
+                    <RunScopeSelector
+                      operationLabel={operationLabel(preferredOperation)}
+                      unrelated={unrelated}
+                      mode={runScope?.mode || null}
+                      stale={Boolean(runScope) && !current}
+                      mutedTextColor={mutedTextColor}
+                      onChange={(mode) => setRunScope(createRunScope({ action: preferredOperation, mode, data }))}
+                    />
+                  );
                 })()}
 
                 {!installOpenShiftOwned && (() => {
@@ -29286,13 +30155,54 @@ ${vaultYaml}
                 )}
 
                 {installOpenShiftOwned && (
-                  <InstallOpenShiftScopeNotice
-                    scope={installOpenShiftScope}
-                    onSwitchToBootstrap={switchToFullBootstrap}
-                    idPrefix="install-step5"
-                  />
+                  <>
+                    <InstallOpenShiftScopeNotice
+                      scope={installOpenShiftScope}
+                      onSwitchToBootstrap={switchToFullBootstrap}
+                      idPrefix="install-step5"
+                    />
+                    <div style={{ marginTop: '16px' }}>
+                      <InstallOpenShiftReview
+                        getBody={agentInstallerRequest}
+                        disconnected={disconnectedState(data).value}
+                        media={installMedia}
+                        onMediaChange={setInstallMedia}
+                        mutedTextColor={mutedTextColor}
+                        borderColor={borderColor}
+                        onContinue={({ fingerprint, media }) => {
+                          setInstallIsoFingerprint(fingerprint || '');
+                          if (media) setInstallMedia(media);
+                          goInit('execution');
+                        }}
+                      />
+                    </div>
+                    <details style={{ marginTop: '14px' }} data-testid="install-openshift-step5-legacy">
+                      <summary style={{ cursor: 'pointer', fontSize: '13px' }}>Advanced: wizard readiness and operation recap detail</summary>
+                      <div style={{ marginTop: '10px' }}>
+                        <div style={{ fontWeight: 700, marginBottom: '8px' }}>Wizard readiness</div>
+                        {readinessIssues.length === 0 ? (
+                          <p style={{ color: mutedTextColor, fontSize: '13px', margin: 0 }}>No wizard blockers found.</p>
+                        ) : (
+                          <ul style={{ margin: 0, paddingLeft: '18px' }}>
+                            {readinessIssues.map(issue => (
+                              <li key={issue.id} style={{ marginBottom: '4px' }}>
+                                <button
+                                  type="button"
+                                  onClick={() => jumpReadiness(issue)}
+                                  style={{ border: 'none', background: 'transparent', color: '#c9190b', cursor: 'pointer', padding: 0, textAlign: 'left' }}
+                                >
+                                  {issue.message}{issue.step && issue.step !== 'operation' ? ` (${issue.step})` : ''}
+                                </button>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </div>
+                    </details>
+                  </>
                 )}
 
+                {!installOpenShiftOwned && (
                 <div style={{ marginTop: '18px' }}>
                   <div style={{ fontWeight: 700, marginBottom: '8px' }}>
                     {focused ? 'Validation' : 'Generation readiness'}
@@ -29318,11 +30228,12 @@ ${vaultYaml}
                   )}
                   {focused && !canContinue && (
                     <p style={{ color: '#c9190b', fontSize: '13px', margin: '8px 0 0' }}>
-                      {installOpenShiftOwned ? 'Continue to Install OpenShift' : 'Continue to Bootstrap'} (below) stays disabled until these are resolved.
+                      Continue to Bootstrap (below) stays disabled until these are resolved.
                       Use Edit {operationRecap.label} above to return to the form.
                     </p>
                   )}
                 </div>
+                )}
 
                 {!focused && (
                 <details style={{ marginTop: '18px' }}>
@@ -29360,6 +30271,7 @@ ${vaultYaml}
               }} isDisabled={initStep === 'setup'}>
                 Previous
               </Button>
+              {!(initStep === 'review' && installOpenShiftOwned) && (
               <Button
                 variant="primary"
                 isDisabled={
@@ -29383,7 +30295,7 @@ ${vaultYaml}
                     rwxEvidence: storageClassLookup.rwxEvidence,
                     aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
                   })
-                    ? `Fix missing prerequisites in Review & Validate before continuing to ${installOpenShiftOwned ? 'Install OpenShift' : 'Bootstrap'}.`
+                    ? 'Fix missing prerequisites in Review & Validate before continuing to Bootstrap.'
                     : undefined)
                 }
                 onClick={() => {
@@ -29398,61 +30310,29 @@ ${vaultYaml}
                       rwxEvidence: storageClassLookup.rwxEvidence,
                       aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
                     })) return;
-                    // Step 6. For Install OpenShift this is the agent installer panel (prepare and
-                    // check only); for everything else it is the Bootstrap console. Starts nothing.
                     goInit('execution');
                     return;
                   }
                   const index = initOrder.indexOf(initStep);
                   if (index >= 0 && index < initOrder.length - 1) {
-                    // Entering Step 5 by the wizard path is not a Quick Action trip.
                     setReviewOrigin(null);
                     setRunScope(null);
                     goInit(initOrder[index + 1]);
                   }
                 }}
               >
-                {initStep === 'review' && installOpenShiftOwned
-                  ? 'Continue to Install OpenShift'
-                  : <>{initStep === 'review' ? 'Continue to Bootstrap' : 'Next'}</>}
+                {initStep === 'review' ? 'Continue to Bootstrap' : 'Next'}
               </Button>
+              )}
             </div>
           )}
           </div>
 
-          {initStep === 'execution' && !quickAction && !supportWorkspace && installOpenShiftOwned && (
+          {initStep === 'execution' && !quickAction && !supportWorkspace && (
           <Card
             style={{ ...cardStyle, paddingTop: 0 }}
             className="ado-console-card is-workspace"
-            data-testid="install-openshift-step6"
-          >
-            <CardBody style={{ paddingTop: 12 }}>
-              <div className="ado-console-toolbar" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '10px', flexWrap: 'wrap', marginBottom: 8 }}>
-                <Title headingLevel="h2" style={{ margin: 0 }}>Install OpenShift</Title>
-                <Button variant="secondary" onClick={() => goInit('review')}>Previous</Button>
-              </div>
-              <InstallOpenShiftScopeNotice
-                scope={installOpenShiftScope}
-                onSwitchToBootstrap={switchToFullBootstrap}
-                idPrefix="install-step6"
-              />
-              <InstallOpenShiftOperations
-                idPrefix="install-ops"
-                getBody={agentInstallerRequest}
-                disconnected={disconnectedState(data).value}
-                clusterName={agentInstallerConfig().cluster_name}
-                autoValidate
-                mutedTextColor={mutedTextColor}
-                borderColor={borderColor}
-              />
-            </CardBody>
-          </Card>
-          )}
-
-          {initStep === 'execution' && !quickAction && !supportWorkspace && !installOpenShiftOwned && (
-          <Card
-            style={{ ...cardStyle, paddingTop: 0 }}
-            className="ado-console-card is-workspace"
+            data-testid={installOpenShiftOwned ? 'install-openshift-step6' : 'bootstrap-console-step6'}
           >
             <CardBody style={{ paddingTop: 12 }}>
               {installAapMode && aapInstallVerify && (() => {
@@ -29979,6 +30859,7 @@ ${vaultYaml}
                 <Button variant="secondary" onClick={() => goInit('review')}>Previous</Button>
 
                 <div className="ado-console-actions" style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
+                  {!installOpenShiftOwned && (
                   <label
                     className="ado-simulation-toggle"
                     htmlFor="ado-simulation-mode"
@@ -30002,7 +30883,28 @@ ${vaultYaml}
                     />
                     Simulation
                   </label>
-                  {(() => {
+                  )}
+                  {installOpenShiftOwned ? (() => {
+                    const primary = installConsoleSnapshot?.primary || {
+                      phase: INSTALL_PRIMARY.idle,
+                      label: 'Generate ISO',
+                      disabled: true,
+                      title: 'Preparing installation readiness…'
+                    };
+                    return (
+                      <Button
+                        id="assistant-run-bootstrap"
+                        variant="primary"
+                        data-testid="install-openshift-primary"
+                        onClick={() => installConsoleActionsRef.current?.runPrimary?.(primary.phase)}
+                        isDisabled={Boolean(primary.disabled)}
+                        title={primary.title || ''}
+                        style={{ borderRadius: '18px', fontWeight: 600 }}
+                      >
+                        {primary.label}
+                      </Button>
+                    );
+                  })() : (() => {
                     const generateOnlyResult = lastBootstrapResult?.mode === 'generate_only'
                       || lastBootstrapResult?.mode === 'simulation'
                       || lastBootstrapResult?.simulation === true;
@@ -30053,8 +30955,8 @@ ${vaultYaml}
                         id="assistant-run-bootstrap"
                         variant="primary"
                         onClick={onPrimary}
-                        isDisabled={primary.disabled || Boolean(focusedPrimaryBlock)}
-                        title={focusedPrimaryBlock || primary.title}
+                        isDisabled={primary.disabled || Boolean(focusedPrimaryBlock) || legacyRunHistory}
+                        title={legacyRunHistory ? 'You are viewing a previous run. Go back to the current configuration to run it.' : (focusedPrimaryBlock || primary.title)}
                         style={{ borderRadius: '18px', fontWeight: 600 }}
                       >
                         {primary.label}
@@ -30062,6 +30964,7 @@ ${vaultYaml}
                     );
                   })()}
 
+                  {!installOpenShiftOwned && (
                   <Button
                     id="assistant-workflow-preview"
                     variant="secondary"
@@ -30070,7 +30973,9 @@ ${vaultYaml}
                   >
                     Workflow preview
                   </Button>
+                  )}
 
+                  {!installOpenShiftOwned && (
                   <select
                     value={data.ansible.verbosity}
                     onChange={e => set('ansible.verbosity', Number(e.target.value))}
@@ -30082,6 +30987,7 @@ ${vaultYaml}
                       </option>
                     ))}
                   </select>
+                  )}
 
                   <Dropdown
                     isOpen={actionsOpen}
@@ -30096,7 +31002,31 @@ ${vaultYaml}
                     )}
                   >
                     <DropdownList>
-                      {(bootstrapStatus === 'complete' || playbooksExecutedOnce) && !simulationMode && (
+                      {installOpenShiftOwned && installConsoleSnapshot?.job?.iso?.ready && (
+                        <DropdownItem
+                          onClick={() => installConsoleActionsRef.current?.downloadIso?.()}
+                          description="Download the generated Agent ISO from the installation workspace."
+                        >
+                          Download ISO
+                        </DropdownItem>
+                      )}
+                      {installOpenShiftOwned && installConsoleSnapshot?.job?.monitor?.status === 'complete' && (
+                        <DropdownItem
+                          onClick={() => installConsoleActionsRef.current?.downloadKubeconfig?.()}
+                          description="Download the generated kubeconfig for this installation workspace."
+                        >
+                          Download kubeconfig
+                        </DropdownItem>
+                      )}
+                      {installOpenShiftOwned && installConsoleSnapshot?.job?.monitor?.status === 'complete' && (
+                        <DropdownItem
+                          onClick={() => installConsoleActionsRef.current?.downloadKubeadminPassword?.()}
+                          description="Download the kubeadmin password file from this installation workspace."
+                        >
+                          Download kubeadmin password
+                        </DropdownItem>
+                      )}
+                      {!installOpenShiftOwned && (bootstrapStatus === 'complete' || playbooksExecutedOnce) && !simulationMode && (
                         <DropdownItem
                           onClick={() => runBootstrapInsideContainer()}
                           isDisabled={bootstrapRunStartBlocked({
@@ -30115,6 +31045,7 @@ ${vaultYaml}
                           }).bootstrapAgainLabel}
                         </DropdownItem>
                       )}
+                      {!installOpenShiftOwned && (
                       <DropdownItem
                         onClick={runEncryptAndPushJson}
                         isDisabled={simulationMode}
@@ -30126,6 +31057,7 @@ ${vaultYaml}
                       >
                         Upload encrypted JSON to Git
                       </DropdownItem>
+                      )}
                       <DropdownItem
                         onClick={downloadJson}
                         description="Primary full backup. Includes Git PAT and other credentials after confirmation. Filename ends with -secrets.json."
@@ -30144,28 +31076,36 @@ ${vaultYaml}
                       >
                         Download Encrypted JSON
                       </DropdownItem>
+                      {!installOpenShiftOwned && (
                       <DropdownItem
                         onClick={downloadExecutionResult}
                         description="Redacted execution result sharing the same basename as the log/JSON for this run."
                       >
                         Download execution result
                       </DropdownItem>
+                      )}
                       <DropdownItem onClick={resetOutput}>Reset form</DropdownItem>
+                      {!installOpenShiftOwned && (
                       <DropdownItem isDisabled description="Destructive workspace cleanup — confirmations unchanged.">
                         Advanced Actions
                       </DropdownItem>
+                      )}
+                      {!installOpenShiftOwned && (
                       <DropdownItem
                         onClick={() => flushPodWorkspace({ wipeCollections: false })}
                         description="Stop ansible if running; clear /workspace/bootstrap-sample and local playbook plan. Form stays. No image rebuild."
                       >
                         Flush pod workspace
                       </DropdownItem>
+                      )}
+                      {!installOpenShiftOwned && (
                       <DropdownItem
                         onClick={() => flushPodWorkspace({ wipeCollections: true })}
                         description="Same as flush, and also wipe /workspace/collections (slower next bootstrap)."
                       >
                         Flush workspace + collections
                       </DropdownItem>
+                      )}
                     </DropdownList>
                   </Dropdown>
 
@@ -30193,7 +31133,7 @@ ${vaultYaml}
                     </Button>
                   </Tooltip>
 
-                  <Tooltip content={activeTab === 'events' ? `Download ${debugTabLabel(debugTab).toLowerCase()} log` : 'Download Ansible run log'}>
+                  <Tooltip content={installOpenShiftOwned ? 'Download installation log' : (activeTab === 'events' ? `Download ${debugTabLabel(debugTab).toLowerCase()} log` : 'Download Ansible run log')}>
                     <Button variant="plain" aria-label="Download log" onClick={downloadLog} style={{ fontSize: '18px' }}>
                       ⇩
                     </Button>
@@ -30201,7 +31141,7 @@ ${vaultYaml}
                 </div>
               </div>
 
-              {(() => {
+{!installOpenShiftOwned && (() => {
                 const generateOnlyResult = lastBootstrapResult?.mode === 'generate_only'
                   || lastBootstrapResult?.mode === 'simulation'
                   || lastBootstrapResult?.simulation === true;
@@ -30219,27 +31159,9 @@ ${vaultYaml}
                   && Array.isArray(consoleComponentPlan.steps)
                   && consoleComponentPlan.steps.length > 0
                 );
-                let plannedPayload = data;
-                try {
-                  plannedPayload = buildPreflightPayload();
-                } catch {
-                  plannedPayload = data;
-                }
+                const plannedPayload = step6Planned.payload;
                 // A focused run lists the operations the server reviewed, never the saved selection.
-                const plannedSummary = focusedKind !== 'legacy'
-                  ? (executionSummaryModel.planVisible
-                    ? buildReviewedPlannedAutomation({
-                      preview: focusedReview.preview,
-                      data: plannedPayload,
-                      operationLabelText: executionSummaryModel.operation
-                    })
-                    : null)
-                  : buildPlannedAutomationSummary({
-                    data: plannedPayload,
-                    preferredOperation,
-                    bootstrapStatus: consoleBootstrapStatus,
-                    bootstrapConfigStale
-                  });
+                const plannedSummary = step6Planned.summary;
                 const showPlanned = shouldShowPlannedAutomation({
                   summary: plannedSummary,
                   bootstrapStatus: consoleBootstrapStatus,
@@ -30300,7 +31222,7 @@ ${vaultYaml}
                 onViewRunHistory={() => setSupportWorkspace('run-history')}
               />
 
-              {workflowRows.length > 0 && (
+              {!installOpenShiftOwned && workflowRows.length > 0 && (
                 <section className={`ado-workflow-panel${workflowPanelOpen ? ' is-open' : ''}`}>
                   <button
                     type="button"
@@ -30384,7 +31306,7 @@ ${vaultYaml}
                       ))}
                     </ol>
                   )}
-                  {consoleFailureSummary && !bootstrapConfigStale && (
+                  {consoleFailureSummary && !staleOrHidden && (
                     <div
                       className="ado-console-failure-summary"
                       style={{
@@ -30409,14 +31331,52 @@ ${vaultYaml}
                       {consoleFailureSummary.failedTask && (
                         <div>Failed task: {consoleFailureSummary.failedTask}</div>
                       )}
+                      {consoleFailureSummary.errorReporterTask && (
+                        <div data-testid="failure-reporter">
+                          Reported by: {consoleFailureSummary.errorReporterTask} (error reporter
+                          {consoleFailureSummary.failedTask ? '' : '; originating task not identified'})
+                        </div>
+                      )}
                       {consoleFailureSummary.failureReason && (
-                        <div>Failure: {consoleFailureSummary.failureReason}</div>
+                        <div data-testid="failure-reason" style={{ overflowWrap: 'anywhere' }}>
+                          Failure: {consoleFailureSummary.failureReason}
+                        </div>
                       )}
                       {consoleFailureSummary.exitCode != null && (
                         <div>Exit code: {consoleFailureSummary.exitCode}</div>
                       )}
                       {consoleFailureSummary.note && (
                         <div style={{ marginTop: 4 }}>{consoleFailureSummary.note}</div>
+                      )}
+                      {(consoleFailureSummary.diagnosticOutput || consoleFailureSummary.tracebackTail) && (
+                        <details data-testid="failure-diagnostics" style={{ marginTop: 6 }}>
+                          <summary style={{ cursor: 'pointer' }}>
+                            Failure diagnostics (redacted)
+                            {consoleFailureSummary.diagnosticTruncated ? ' — end of long output' : ''}
+                          </summary>
+                          {consoleFailureSummary.tracebackTail && (
+                            <>
+                              <div style={{ marginTop: 6, fontWeight: 600 }}>End of the Python traceback</div>
+                              <pre
+                                data-testid="failure-traceback-tail"
+                                style={{ margin: '4px 0 0', maxHeight: 220, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12 }}
+                              >
+                                {consoleFailureSummary.tracebackTail}
+                              </pre>
+                            </>
+                          )}
+                          {consoleFailureSummary.diagnosticOutput && (
+                            <>
+                              <div style={{ marginTop: 6, fontWeight: 600 }}>Complete failure output</div>
+                              <pre
+                                data-testid="failure-diagnostic-output"
+                                style={{ margin: '4px 0 0', maxHeight: 320, overflow: 'auto', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 12 }}
+                              >
+                                {consoleFailureSummary.diagnosticOutput}
+                              </pre>
+                            </>
+                          )}
+                        </details>
                       )}
                       <div style={{ marginTop: 8, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
                         <Button
@@ -30430,6 +31390,18 @@ ${vaultYaml}
                         >
                           Copy failure summary
                         </Button>
+                        {(consoleFailureSummary.diagnosticOutput || consoleFailureSummary.censored) && (
+                          <Button
+                            variant="secondary"
+                            data-testid="failure-download"
+                            onClick={() => downloadFile(
+                              `ado-failure-diagnostics-${consoleFailureSummary.runId || 'run'}.txt`,
+                              formatFailureDiagnosticsText(consoleFailureSummary)
+                            )}
+                          >
+                            Download diagnostics
+                          </Button>
+                        )}
                         <Button
                           variant="secondary"
                           onClick={() => {
@@ -30659,59 +31631,52 @@ ${vaultYaml}
                 );
               })()}
 
-              {bootstrapConfigStale && !priorRunIsHistory && (
-                <div
-                  role="status"
-                  data-testid="bootstrap-config-stale"
-                  style={{
-                    margin: '8px 0 10px',
-                    padding: '10px 12px',
-                    borderRadius: 6,
-                    border: '1px solid #f0ab00',
-                    background: isDark ? '#2c2416' : '#fdf7e7',
-                    color: textColor
-                  }}
-                >
-                  <div style={{ fontWeight: 700, marginBottom: 4 }}>{BOOTSTRAP_CONFIG_CHANGED_TITLE}</div>
-                  <p style={{ margin: 0, fontSize: 13 }}>{BOOTSTRAP_CONFIG_CHANGED_BODY}</p>
-                  {(() => {
-                    let changes = [];
-                    try {
-                      changes = describeFingerprintChanges({
-                        runFingerprint: bootstrapRunMeta?.fingerprint || lastBootstrapResult?.fingerprint,
-                        formData: buildPreflightPayload()
-                      });
-                    } catch {
-                      changes = [];
-                    }
-                    if (!changes.length) {
-                      return (
-                        <p data-testid="bootstrap-config-stale-diff" style={{ margin: '6px 0 0', fontSize: 12, color: mutedTextColor }}>
-                          The run record has no field list to compare. Starting a new run records one.
-                        </p>
-                      );
-                    }
-                    return (
-                      <ul data-testid="bootstrap-config-stale-diff" style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12, color: mutedTextColor }}>
-                        {changes.map((change) => (
-                          <li key={change.key}>
-                            <strong>{change.label}</strong>: was {change.was}, now {change.now}
-                          </li>
-                        ))}
-                      </ul>
-                    );
-                  })()}
-                  <p style={{ margin: '6px 0 0', fontSize: 12, color: mutedTextColor }}>
-                    Submitted run
-                    {bootstrapRunMeta?.runId || lastBootstrapResult?.runId
-                      ? `: ${bootstrapRunMeta?.runId || lastBootstrapResult?.runId}`
-                      : ''}
-                    {' · '}status: {consoleBootstrapStatus}
-                    . Generated playbooks from that run stay bound to its fingerprint;
-                    start a new Bootstrap only when you intend a new installation.
-                  </p>
-                </div>
-              )}
+              {(() => {
+                // The earlier run is saved separately; the default is the current draft. The old
+                // field-by-field comparison is optional, behind "View changes", in words.
+                const showNotice = runView.mode !== RUN_VIEW.current
+                  && !(focusedKind !== 'legacy' && priorRunIsHistory);
+                if (!showNotice) return null;
+                let formNow = data;
+                try {
+                  formNow = buildPreflightPayload();
+                } catch {
+                  formNow = data;
+                }
+                const runFingerprint = bootstrapRunMeta?.fingerprint || lastBootstrapResult?.fingerprint || null;
+                const comparison = describeRunComparison({
+                  runFingerprint,
+                  runStatus: runView.status,
+                  formData: formNow,
+                  currentOperation: executionSummaryModel.operation
+                });
+                let changes = [];
+                try {
+                  changes = readableChanges(describeFingerprintChanges({ runFingerprint, formData: formNow }));
+                } catch {
+                  changes = [];
+                }
+                // Parts of the draft the run fingerprint does not cover (AAP, Git, ...) are named
+                // too, without their values.
+                const named = new Set(changes.map(change => change.label));
+                changes = [...changes, ...draftEditChanges(draftEditedParts).filter(change => !named.has(change.label))];
+                return (
+                  <PriorRunNotice
+                    mode={runView.mode}
+                    comparison={comparison}
+                    changes={changes}
+                    runId={runView.runId}
+                    onViewPrevious={() => setViewingPriorRun(true)}
+                    onBackToDraft={() => setViewingPriorRun(false)}
+                    onReview={() => goInit('review')}
+                    textColor={textColor}
+                    mutedTextColor={mutedTextColor}
+                    borderColor={borderColor}
+                    isDark={isDark}
+                  />
+                );
+              })()}
+
               {simulationMode && (
                 <p role="status" style={{ margin: '4px 0 6px', fontSize: 13, color: mutedTextColor }}>
                   Simulation Mode — No changes will be made to Git, AAP, or your cluster.
@@ -30732,9 +31697,31 @@ ${vaultYaml}
                   {bootstrapStallWarning}
                 </p>
               )}
+              {!installOpenShiftOwned && (
               <div style={{ marginBottom: 4 }}>
                 {renderAnsibleExtraArgsCollapsible()}
               </div>
+              )}
+
+              {installOpenShiftOwned && (
+                <div style={{ marginBottom: 10 }} data-testid="install-openshift-console-body">
+                  <InstallOpenShiftScopeNotice
+                    scope={installOpenShiftScope}
+                    onSwitchToBootstrap={switchToFullBootstrap}
+                    idPrefix="install-step6"
+                  />
+                  <InstallIsoConsole
+                    getBody={agentInstallerRequest}
+                    disconnected={disconnectedState(data).value}
+                    media={installMedia}
+                    fingerprint={installIsoFingerprint}
+                    clusterName={agentInstallerConfig().cluster_name}
+                    mutedTextColor={mutedTextColor}
+                    borderColor={borderColor}
+                    onSnapshot={handleInstallConsoleSnapshot}
+                  />
+                </div>
+              )}
 
               <div className="ado-console-body">
               {logsConsoleExpanded ? (
@@ -30758,7 +31745,7 @@ ${vaultYaml}
                     <div className="ado-logs-console-toolbar-main">
                       <Tabs activeKey={activeTab} onSelect={(_, key) => setActiveTab(key)}>
                         <Tab eventKey="logs" title="Logs" />
-                        <Tab eventKey="events" title="Events / Debug" />
+                        <Tab eventKey="events" title={installOpenShiftOwned ? 'Events' : 'Events / Debug'} />
                       </Tabs>
                       <div className="ado-logs-console-toolbar-actions">
                         <Tooltip content={logsConsoleExpanded ? 'Restore embedded logs console' : 'Expand logs console'}>
@@ -30795,12 +31782,12 @@ ${vaultYaml}
                       <div style={{ marginTop: '4px' }}>
                         <Tabs activeKey={debugTab} onSelect={(_, key) => openDebugTab(key)}>
                           <Tab eventKey="events" title="Events" />
-                          <Tab eventKey="summary" title="Summary" />
-                          <Tab eventKey="preflight" title="Preflight JSON" />
-                          <Tab eventKey="extraVars" title="Extra Vars" />
-                          <Tab eventKey="tree" title="Repo Tree" />
-                          <Tab eventKey="configs" title="Generated Configs" />
-                          <Tab eventKey="runtime" title="Runtime" />
+                          {!installOpenShiftOwned && <Tab eventKey="summary" title="Summary" />}
+                          {!installOpenShiftOwned && <Tab eventKey="preflight" title="Preflight JSON" />}
+                          {!installOpenShiftOwned && <Tab eventKey="extraVars" title="Extra Vars" />}
+                          {!installOpenShiftOwned && <Tab eventKey="tree" title="Repo Tree" />}
+                          {!installOpenShiftOwned && <Tab eventKey="configs" title="Generated Configs" />}
+                          {!installOpenShiftOwned && <Tab eventKey="runtime" title="Runtime" />}
                           <Tab eventKey="terminal" title="Pod Terminal" />
                         </Tabs>
                         {debugTabHelp[debugTab] && (

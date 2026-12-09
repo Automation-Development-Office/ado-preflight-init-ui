@@ -46,7 +46,13 @@ test.beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'o1-e2e-'));
   marker = path.join(tmp, 'installer-was-run');
   const fake = path.join(tmp, 'openshift-install');
-  fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> ${marker}\n`, { mode: 0o755 });
+  // Mark only installer create/wait actions. Version probes and bare invocations are ignored.
+  fs.writeFileSync(fake, `#!/bin/sh
+case " $* " in
+  *" create "*|*" wait-for "*|*" agent "*) echo "$@" >> ${marker} ;;
+esac
+exit 0
+`, { mode: 0o755 });
   // Passed through to the private server.js the harness starts.
   process.env.OPENSHIFT_INSTALL_BIN = fake;
   process.env.AGENT_INSTALL_DIR = path.join(tmp, 'agent-install');
@@ -93,7 +99,10 @@ test('workspace: validation, generation, preview, download and bundle are expose
 
   const panel = page.getByTestId('install-ops-panel');
   await expect(panel).toContainText(/does not start the installer or boot machines/i);
-  await expect(panel).toContainText(/not ADO Bootstrap/i);
+  // Previous contract: /not ADO Bootstrap/i (“this panel is not Bootstrap”).
+  // New contract: states that ADO Bootstrap remains the AAP/component path while Install OpenShift
+  // owns tools/ISO/monitor/verify — same separation, clearer wording.
+  await expect(panel).toContainText(/ADO Bootstrap remains/i);
   for (const id of ['validate', 'generate', 'download', 'prepare']) {
     await expect(page.getByTestId(`install-ops-op-${id}`)).toBeEnabled();
   }
@@ -189,28 +198,35 @@ test('Step 5 and Step 6: Install OpenShift never presents Bootstrap as the insta
   await openWorkspaceNodes(page);
   await page.getByRole('button', { name: 'Next', exact: true }).click();
 
-  // Step 5: the footer and the recap say what is true.
-  const toStep6 = page.getByRole('button', { name: 'Continue to Install OpenShift', exact: true });
+  // Step 5: compact review with Continue to Installation (not Bootstrap).
+  await expect(page.getByTestId('install-openshift-review')).toBeVisible({ timeout: 15_000 });
+  const toStep6 = page.getByTestId('install-openshift-review-continue');
   await expect(toStep6).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole('button', { name: 'Continue to Bootstrap', exact: true })).toHaveCount(0);
-  await expect(page.getByText(/Starting the installer from Preflight is not available yet/i).first()).toBeVisible();
+  await expect(page.getByTestId('install-media-iso')).toBeVisible();
   await page.screenshot(shot('o1-step5'));
 
   await toStep6.click();
   const step6 = page.getByTestId('install-openshift-step6');
   await expect(step6).toBeVisible({ timeout: 10_000 });
-  // The Bootstrap console and its Run button are not shown for this owner.
-  await expect(page.locator('#assistant-run-bootstrap')).toHaveCount(0);
-  await expect(page.getByText('ADO Bootstrap Console')).toHaveCount(0);
+  // O5.2: shared Bootstrap Console with install-specific primary — not "Run OpenShift Install".
+  await expect(page.getByText('ADO Bootstrap Console')).toBeVisible();
+  await expect(page.getByTestId('execution-summary')).toBeVisible();
+  await expect(page.getByTestId('install-openshift-primary')).toBeVisible();
   await expect(page.getByText(/Run OpenShift Install/i)).toHaveCount(0);
-  // Step 6 validates once on open and offers the same operations.
-  await expect(page.getByTestId('install-ops-validation')).toContainText(/configuration checks passed/i, { timeout: 15_000 });
-  await expect(page.getByTestId('install-ops-op-start')).toHaveAttribute('aria-disabled', 'true');
-  await expect(page.getByTestId('install-ops-op-monitor')).toHaveAttribute('aria-disabled', 'true');
-  await expect(page.getByTestId('install-ops-op-generate')).toBeEnabled();
+  await expect(page.locator('#ado-simulation-mode')).toHaveCount(0);
+  await expect(page.locator('#assistant-workflow-preview')).toHaveCount(0);
+  // Installation body with Generate ISO; monitor/verify stay pending until later stages.
+  await expect(page.getByTestId('install-iso-console')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('install-iso-generate')).toBeVisible();
+  await expect(page.getByTestId('install-iso-phase-monitor')).toHaveAttribute('data-state', 'pending');
+  await expect(page.getByTestId('install-iso-phase-verify')).toHaveAttribute('data-state', 'pending');
   await page.screenshot(shot('o1-step6'));
 
-  // Clicking the unavailable operations does nothing.
+  // Method A handoff remains under Advanced; full /run is never called from the console.
+  await page.getByTestId('install-openshift-step6-advanced').locator('summary').click();
+  await expect(page.getByTestId('install-ops-op-start')).toHaveAttribute('aria-disabled', 'true');
+  await expect(page.getByTestId('install-ops-op-monitor')).toHaveAttribute('aria-disabled', 'true');
   await page.getByTestId('install-ops-op-start').click({ force: true });
   await page.getByTestId('install-ops-op-monitor').click({ force: true });
   await page.waitForTimeout(500);

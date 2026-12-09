@@ -542,6 +542,18 @@ body > .pf-v6-c-menu:has(.ado-masthead-dropdown-list) .pf-v6-c-menu__item-descri
   background: #32363c;
 }
 
+/* Operation context (selected Quick Action while a wizard step is the nav destination). */
+.ado-tool-link.is-context {
+  border-left: 3px solid #0066cc;
+  background: transparent;
+  font-weight: 600;
+  color: inherit;
+}
+.ado-init-app.is-dark .ado-tool-link.is-context {
+  border-left-color: #73bcf7;
+}
+
+
 .ado-step-marker {
   position: relative;
   width: 26px;
@@ -3835,4 +3847,158 @@ input[aria-invalid='true'],
 .ado-init-app.is-dark .ado-docs-section.is-doc-target,
 .ado-init-app.is-dark .ado-docs-callout.is-doc-target {
   outline-color: #2b9af3;
+}
+
+/* Node inventory (Install OpenShift > Nodes): one compact row per node, editor under its row. */
+.ado-node-inventory {
+  margin-top: 4px;
+  /* Which columns are shown follows this element's own width: see data-density in AgentNodeInventory. */
+  min-width: 0;
+}
+
+.ado-node-inventory-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.ado-node-table {
+  width: 100%;
+  /* Fixed layout: the table can never be wider than its container, whatever a cell contains. */
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 14px;
+  border: 1px solid var(--ado-inv-border, #d2d2d2);
+  border-radius: 6px;
+}
+
+.ado-node-table th {
+  text-align: left;
+  font-weight: 600;
+  font-size: 12px;
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--ado-inv-border, #d2d2d2);
+  background: rgba(127, 127, 127, 0.08);
+  white-space: nowrap;
+}
+
+.ado-node-table td {
+  padding: 6px 10px;
+  vertical-align: middle;
+}
+
+.ado-node-table tbody + tbody > tr:first-child > td {
+  border-top: 1px solid var(--ado-inv-border, #d2d2d2);
+}
+
+.ado-node-table .ado-col-select {
+  padding-right: 0;
+}
+
+/* Column widths live on <col> (fixed layout). The Hostname column takes the remaining width. */
+.ado-node-table .ado-c-select { width: 36px; }
+.ado-node-table .ado-c-role { width: 104px; }
+.ado-node-table .ado-c-network { width: 112px; }
+.ado-node-table .ado-c-interfaces { width: 170px; }
+.ado-node-table .ado-c-status { width: 152px; }
+.ado-node-table .ado-c-actions { width: 236px; }
+
+/* Long names, messages and addresses wrap inside their cell instead of widening the table. */
+.ado-node-table .ado-col-host,
+.ado-node-table .ado-col-role,
+.ado-node-table .ado-col-network,
+.ado-node-table .ado-col-interfaces {
+  overflow-wrap: anywhere;
+}
+
+/* Edit / Clone / Remove / menu stay visible: one line, wrapping to two when space is short. */
+.ado-node-table .ado-col-actions {
+  text-align: right;
+}
+
+.ado-node-meta {
+  font-size: 12px;
+  color: var(--ado-inv-muted, #6a6e73);
+}
+
+.ado-node-row.is-selected {
+  background: rgba(0, 102, 204, 0.08);
+  box-shadow: inset 3px 0 0 #0066cc;
+}
+
+.ado-node-name {
+  font-weight: 600;
+}
+
+.ado-node-issue {
+  font-size: 12px;
+  color: #b98412;
+  max-width: 100%;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ado-init-app.is-dark .ado-node-issue {
+  color: #f4c145;
+}
+
+.ado-node-detail > td {
+  padding: 0 12px 12px 42px;
+}
+
+.ado-node-editor {
+  border-left: 3px solid #0066cc;
+  padding: 10px 0 0 14px;
+  /* The editor's form grid must shrink with the inventory, never push it wider. */
+  min-width: 0;
+  max-width: 100%;
+}
+
+.ado-node-editor input,
+.ado-node-editor select,
+.ado-node-editor textarea,
+.ado-node-editor .pf-v6-c-form-control {
+  max-width: 100%;
+  min-width: 0;
+}
+
+.ado-node-detail > td {
+  overflow-wrap: anywhere;
+}
+
+.ado-node-errors {
+  margin: 0 0 8px;
+  padding-left: 18px;
+  font-size: 13px;
+  color: #c9190b;
+}
+
+.ado-node-detail-note {
+  font-size: 13px;
+  margin: 6px 0;
+}
+
+.ado-visually-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+/* Tight inventory (under ~520px): shorter action and status columns; the actions wrap, never clip. */
+.ado-node-inventory[data-density="tight"] .ado-node-table .ado-c-actions {
+  width: 132px;
+}
+
+.ado-node-inventory[data-density="tight"] .ado-node-table .ado-c-status {
+  width: 124px;
+}
+
+.ado-node-inventory[data-density="tight"] .ado-node-detail > td {
+  padding-left: 12px;
 }

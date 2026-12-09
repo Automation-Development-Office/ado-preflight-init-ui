@@ -150,7 +150,7 @@ test('bundle: the Airgap handoff imageset is the same document the preview build
 test('bundle: an unsupported release or architecture is refused by the endpoints with a reason', async () => {
   const old = await post('/api/openshift-agent/validate', { ...DISCONNECTED, openshift_version: '4.16.1', disconnected: true });
   assert.equal(old.json.valid, false);
-  assert.match(old.json.errors.join(' '), /4\.18 to 4\.20/);
+  assert.match(old.json.errors.join(' '), /older than the releases Preflight generates installation files for \(4\.18, 4\.19, 4\.20, 4\.21, 4\.22 and 5\.0\)/);
   const arch = await post('/api/openshift-agent/generate?mask=1', { ...DISCONNECTED, architecture: 'riscv' });
   assert.equal(arch.status, 400);
   assert.ok(!arch.text.includes(PULL_SECRET_AUTH));

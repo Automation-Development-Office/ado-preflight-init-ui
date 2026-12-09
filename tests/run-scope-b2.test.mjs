@@ -480,7 +480,7 @@ test('App.jsx gates both run handlers and the Step 5/6 buttons (C4: server revie
   assert.ok(bootstrap.slice(0, 3000).includes('runGate({'), 'runBootstrapInsideContainer gated first');
   const playbooks = app.slice(app.indexOf('const runSelectedPlaybooks = async'));
   assert.ok(playbooks.slice(0, 400).includes('scopedGate.blocked'), 'runSelectedPlaybooks gated first');
-  assert.match(app, /isDisabled=\{primary\.disabled \|\| Boolean\(focusedPrimaryBlock\)\}/);
+  assert.match(app, /isDisabled=\{primary\.disabled \|\| Boolean\(focusedPrimaryBlock\) \|\| legacyRunHistory\}/);
   assert.match(app, /focusedKind !== 'legacy' && !focusedGate\.canRun\) \|\| !operationReviewCanContinue/);
   assert.match(app, /if \(focusedKind !== 'legacy' && !focusedGate\.canRun\) return;/);
 });
@@ -500,19 +500,24 @@ test('App.jsx keeps runScope session-only: no storage, no wizardData, no export'
   assert.ok(resets.length >= 2, 'stash cleared on import and on reset');
 });
 
-test('App.jsx wires the scope question, the preview and the origin return', () => {
+test('App.jsx wires the Step 5 scope selector, the preview and the origin return', () => {
   const app = read('src/App.jsx');
-  assert.match(app, /data-testid="run-scope-choice"/);
-  assert.match(app, /runScopeMode: 'quick-only'/);
-  assert.match(app, /runScopeMode: 'quick-plus-selected'/);
-  assert.match(app, /runScopeMode: 'wizard'/);
+  // The scope is chosen next to the plan in Step 5, not in a dialog.
+  assert.equal(/data-testid="run-scope-choice"/.test(app), false);
+  assert.match(app, /<RunScopeSelector/);
+  assert.match(app, /resolveScopeOnSave\(/);
+  const selector = read('src/RunScopeSelector.jsx');
+  assert.match(selector, /mode: 'quick-only'/);
+  assert.match(selector, /mode: 'quick-plus-selected'/);
+  assert.match(selector, /mode: 'wizard'/);
   assert.match(app, /<RunPlanPreview/);
   assert.match(app, /previousFromReview\(\{ reviewOrigin, initOrder, initStep \}\)/);
   assert.match(app, /isReturnToOrigin\(\{ reviewOrigin, action, initStep \}\)/);
   assert.match(app, /captureReviewOrigin\(\{/);
-  // Opening a Quick Action never asks; only Continue/Save does.
+  // Neither opening a Quick Action nor saving one asks anything.
   const open = app.slice(app.indexOf('const openQuickAction = '), app.indexOf('const closeQuickAction = '));
   assert.equal(/setScopeChoice|runScopeChoiceNeeded/.test(open), false);
+  assert.equal(/setScopeChoice|scopeChoice/.test(app), false);
 });
 
 test('App.jsx does not decide the scope from UI-only exclusions in the payload', () => {

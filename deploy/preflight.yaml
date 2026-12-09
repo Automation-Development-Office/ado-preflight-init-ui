@@ -61,6 +61,15 @@ spec:
               value: "8080"
             - name: ADO_PREFLIGHT_TERMINAL_ENABLED
               value: "${ADO_PREFLIGHT_TERMINAL_ENABLED:-true}"
+            # Run History (sanitized logs, redacted config, result, metadata) lives on the
+            # workspace PVC so it survives pod replacement. Group access lets a later pod with a
+            # different arbitrary UID (same group 0) still read it.
+            - name: ADO_PREFLIGHT_HISTORY_ROOT
+              value: /workspace/history
+            - name: ADO_PREFLIGHT_HISTORY_PERSISTENT
+              value: "true"
+            - name: ADO_PREFLIGHT_HISTORY_GROUP_ACCESS
+              value: "true"
           volumeMounts:
             - name: workspace
               mountPath: /workspace

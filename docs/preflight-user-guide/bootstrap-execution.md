@@ -15,6 +15,7 @@ Step 6 starts with one **Execution Summary** card above **Workflow Progress**. I
 
 - For a reviewed run, the list comes from the server's review. A component that is saved but not part of the run (for example OpenShift Virt VM under **Configure AAP only**) appears under **Saved, not in this run**, not in **Planned Automation**.
 - Run ID and elapsed time belong to the current run only. An earlier run is shown under **Previous run**, below the logs.
+- After you change the configuration or import another file, Step 6 shows the new draft. A finished earlier run appears as one short note (**Previous run** versus **Current configuration**: environment, operation, status), with **View changes** in words and **View previous run** (read-only, with **Back to current configuration**). Nothing runs until you press Run.
 - **Planned Automation** is a plain list of what is in the run, with **Options**, **Preview** and **Explain**.
 
 ## Simulation Mode
@@ -93,13 +94,17 @@ Starts local playbook execution in the pod and streams logs into the console. Th
 Sidebar **Run History** workspace — searchable, filterable jobs table of retained Bootstrap and playbook runs, with a detail workspace (Details, Logs, Events, Configuration, Artifacts, Playbook Executions).
 
 ### What does it do?
-Reads `GET /api/history/runs` and related endpoints. Data lives under `/var/lib/ado-preflight/history` (Podman volume). Secrets are redacted before persistence. Explain Failure seeds the Assistant for failed runs.
+Reads `GET /api/history/runs` and related endpoints. Data lives under `/var/lib/ado-preflight/history` in the container, backed by a host directory when `restart_pod.sh` started it (default `~/.local/state/ado-preflight-init/history`; set `ADO_PREFLIGHT_HISTORY_DIR` to change it, or `none` to keep history inside the container only). The header under **Run History** says whether history is saved outside the container and survives a rebuild. Secrets are redacted before persistence. Explain Failure seeds the Assistant for failed runs.
 
 ### When should I use it?
 After a run finishes, to compare earlier runs, download logs, or inspect redacted config. While a run is in progress, prefer Step 6 for the live stream; the history row updates as buffers are flushed.
 
 ### What does it change?
 Nothing during browse — read-only archive. Changing **Keep N runs** updates retention and may prune oldest **completed** runs (never deletes `running`).
+
+## Reading a failed run
+
+If Bootstrap fails, Step 6 shows **Failed playbook**, **Failed task**, **Failure** and **Exit code**. Some roles report an error through a helper task (for example `handle_error | Show error and stop execution` in `infra.aap_configuration`). Step 6 then shows **Reported by: <task> (error reporter)**, and **Failure** is the underlying exception rather than the start of the `fatal:` line. A task is named as the **Failed task** only when the log proves it (an async job id in the failure that an earlier task started). A failed result that merely sits shortly before the reporter is shown as context, labelled as not confirmed; otherwise the card says the originating task is not identified. Open **Failure diagnostics (redacted)** for the end of the Python traceback and the complete failure output; **Copy failure summary** and **Download diagnostics** carry the same redacted text. Output hidden by Ansible `no_log` is never reconstructed.
 
 ## Run History archive
 <!-- help-id: feature.run_history_archive -->
@@ -108,4 +113,4 @@ Nothing during browse — read-only archive. Changing **Keep N runs** updates re
 Persistent filesystem archive (default **10** runs; configurable **5 / 10 / 25 / 50**) on the Preflight history volume.
 
 ### What does it do?
-Stores per-run `metadata.json`, `config.redacted.json`, `bootstrap.log`, `events.jsonl`, `result.json`, `generated-playbooks.json`, and nested `playbook-executions/<id>/`. Survives container recreation when the volume is remounted. After restart, orphaned `running` rows are marked **interrupted** from real state — success is never fabricated.
+Stores per-run `metadata.json`, `config.redacted.json`, `bootstrap.log`, `events.jsonl`, `result.json`, `generated-playbooks.json`, and nested `playbook-executions/<id>/`. Survives container recreation when the host directory is mounted (the default for `restart_pod.sh`). After a restart or replacement, a run that was still `running` is marked **interrupted** with its last persisted log — success is never fabricated. A corrupt or missing index is rebuilt from the saved run folders at startup and the screen says so. Working directories, vault files and the kubeconfig are never stored in history.

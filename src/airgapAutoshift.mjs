@@ -7,9 +7,10 @@
  * reproduces only what can be decided from the form and from conventions that script
  * documents, and says plainly what it cannot decide.
  *
- * It does not introduce a second mirroring engine. It builds the same kind of
- * ImageSetConfiguration the existing Airgap Architect companion builds and adds the
- * parts the companion cannot represent (`additionalImages`). It never runs oc-mirror.
+ * It does not introduce a second mirroring engine. The ImageSetConfiguration is always
+ * written by Preflight's builder (src/imagesetBuilder.mjs). The Airgap Architect companion
+ * can only propose additions (src/companionImageset.mjs); it never writes the file.
+ * This module never runs oc-mirror.
  *
  * Three states are kept apart on purpose:
  *   Generated  the configuration and instructions exist as text   (this module)
@@ -28,6 +29,7 @@ import {
   urlHasCredentials
 } from './openshiftInstallMethods.mjs';
 import { parseLabelLines } from './autoshiftValues.mjs';
+import { resolveTargetRelease } from './targetRelease.mjs';
 import {
   parseImageContentSources,
   splitRegistryReference,
@@ -41,9 +43,10 @@ import {
   AIRGAP_STATEMENT,
   buildImageSetDocument as buildImageSetDocumentFromRelease,
   imageSetHeader,
-  releaseRange
+  releaseRange,
+  resolveMirrorRelease
 } from './imagesetBuilder.mjs';
-import { ARCHITECTURES, DEFAULT_ARCHITECTURE } from './openshiftReleaseMatrix.mjs';
+import { ARCHITECTURES, DEFAULT_ARCHITECTURE, parseRelease } from './openshiftReleaseMatrix.mjs';
 
 // One builder writes every ImageSetConfiguration (src/imagesetBuilder.mjs). These two names
 // stay exported from here because callers and tests import them from this module.
@@ -133,7 +136,7 @@ export const COMPANION_GAPS = [
   {
     id: 'additional-images',
     label: 'additionalImages',
-    detail: 'The companion always writes additionalImages: []. AutoShift OCI charts, the console plugin and operator extra images are added by Preflight after the companion returns.'
+    detail: 'The companion always writes additionalImages: []. AutoShift OCI charts, the console plugin and operator extra images are written by Preflight; the companion imageset is never used as the file.'
   },
   {
     id: 'operator-channels',
@@ -207,12 +210,22 @@ export function buildAutoshiftAirgapMap(source) {
   const cfg = normalizeAutoshift(agent.autoshift);
   const autoshift = method !== INSTALL_METHOD_AGENT;
 
-  const patch = text(cfg.openshift_patch_version);
-  const formVersion = text(agent.openshift_version);
+  // The one release selector, with an earlier Option C patch honoured (src/targetRelease.mjs).
+  // A conflict or a minor-only selection gives no exact release, and the selector value is used.
+  const patch = resolveTargetRelease(agent).exact;
+  // Only a release is carried into the plan. Anything else typed into the field, a secret pasted
+  // by mistake for one, is left out and the plan says no release is selected.
+  const formVersion = parseRelease(agent.openshift_version) ? text(agent.openshift_version) : '';
   // AutoShift-managed provisioning pins a patch release. Otherwise X.Y.Z is exact and X.Y is a range.
   const requested = method === 'autoshift' && patch ? patch : formVersion;
-  const range = releaseRange(requested);
-  const version = range ? range.min : requested;
+  // The same resolver the Install OpenShift preview uses. A minor is NOT a range: it has no
+  // executable mirror plan until a release (or a bounded range) is supplied (O2.1).
+  const resolved = resolveMirrorRelease({
+    version: requested,
+    versionMax: method === 'autoshift' && patch ? '' : agent.openshift_version_max,
+    architecture: text(agent.architecture)
+  });
+  const version = requested;
   const minor = majorMinor(version);
 
   const result = {
@@ -234,9 +247,11 @@ export function buildAutoshiftAirgapMap(source) {
     openshift: {
       version,
       channel: minor ? `stable-${minor}` : '',
-      minVersion: range ? range.min : version,
-      maxVersion: range ? range.max : version,
-      rangeKind: range ? range.kind : 'unknown',
+      minVersion: resolved.minVersion,
+      maxVersion: resolved.maxVersion,
+      rangeKind: resolved.rangeKind,
+      executable: resolved.executable,
+      notExecutable: resolved.notExecutable,
       architecture: ARCHITECTURES.includes(text(agent.architecture)) ? text(agent.architecture) : DEFAULT_ARCHITECTURE
     },
     operators: [],
@@ -263,9 +278,10 @@ export function buildAutoshiftAirgapMap(source) {
   }
   parsed.errors.forEach((message) => result.errors.push(message));
 
+  resolved.errors.forEach((message) => result.errors.push(message));
   if (!minor) {
-    result.errors.push('OpenShift version is missing, so the release channel cannot be mapped.');
-  } else {
+    if (!resolved.errors.length) result.errors.push('OpenShift version is missing, so the release channel cannot be mapped.');
+  } else if (resolved.executable) {
     const exact = result.openshift.rangeKind === 'exact';
     result.artifacts.push({
       kind: 'platform',
@@ -273,12 +289,24 @@ export function buildAutoshiftAirgapMap(source) {
         ? `OpenShift ${version} (${result.openshift.channel})`
         : `OpenShift ${result.openshift.minVersion} to ${result.openshift.maxVersion} (${result.openshift.channel})`,
       origin: 'form',
-      representedBy: 'companion',
-      status: exact ? 'confirmed' : 'inferred',
+      representedBy: 'preflight',
+      status: 'confirmed',
       statusReason: exact
         ? 'The release you entered, mirrored exactly.'
-        : `You entered ${minor}. The upstream generator mirrors every patch of a minor as ${minor}.0 to ${minor}.999. Enter ${minor}.Z to mirror one release.`
+        : 'The bounded range you entered, mirrored as written.'
     });
+    resolved.warnings.forEach((message) => result.warnings.push(message));
+  } else if (resolved.notExecutable) {
+    result.artifacts.push({
+      kind: 'platform',
+      name: `OpenShift ${minor} (${result.openshift.channel})`,
+      origin: 'form',
+      representedBy: 'none',
+      status: 'incomplete',
+      statusReason: resolved.notExecutable.message
+    });
+    result.warnings.push(resolved.notExecutable.message);
+    if (state.value) result.errors.push(resolved.notExecutable.message);
   }
 
   if (!autoshift) {
@@ -418,7 +446,7 @@ export function buildAutoshiftAirgapMap(source) {
       kind: 'catalog',
       name: catalog,
       origin: 'upstream generator convention',
-      representedBy: 'companion',
+      representedBy: 'preflight',
       status: 'inferred',
       statusReason: `Index tag follows the OpenShift minor (v${minor}), as the upstream generator writes it. It is not read from your mirror source.`
     });
@@ -426,7 +454,7 @@ export function buildAutoshiftAirgapMap(source) {
       kind: 'operator',
       name: `${entry.name}${entry.channels.length ? ` (${entry.channels.join(', ')})` : ''}`,
       origin: entry.origin === 'dependency' ? 'AutoShift known dependency' : 'labels you entered',
-      representedBy: 'companion',
+      representedBy: 'preflight',
       status: entry.status,
       statusReason: entry.statusReason
     }));
@@ -558,7 +586,7 @@ function finishMap(map) {
     finished.registry = { ...finished.registry, host: '', mappings: [] };
   }
   finished.assessment = assess(finished);
-  finished.imagesetValidation = finished.autoshift && !finished.errors.length
+  finished.imagesetValidation = finished.autoshift && !finished.errors.length && finished.openshift.executable
     ? validateImageSetConfiguration(buildImageSetDocument(finished))
     : null;
   return finished;
@@ -596,22 +624,6 @@ export function renderAutoshiftImageSet(map, { name = 'ado-preflight-autoshift' 
     variant: 'autoshift',
     autoshiftCommit: AUTOSHIFT_SCHEMA_REVISION.commit
   }));
-}
-
-/**
- * The companion returns its own ImageSetConfiguration text. It cannot write
- * additionalImages, so replace its single empty list. Returns null when the text has
- * no such list, so the caller reports it instead of guessing.
- */
-export function mergeAdditionalImages(imagesetYaml, images) {
-  const body = String(imagesetYaml ?? '');
-  const list = (images || []).map((image) => image.name).filter(Boolean);
-  if (!list.length) return body;
-  const matches = body.match(/^([ \t]*)additionalImages:[ \t]*\[\][ \t]*$/gm) || [];
-  if (matches.length !== 1) return null;
-  return body.replace(/^([ \t]*)additionalImages:[ \t]*\[\][ \t]*$/m, (_, indent) => (
-    [`${indent}additionalImages:`, ...list.map((name) => `${indent}  - name: ${name}`)].join('\n')
-  ));
 }
 
 /**

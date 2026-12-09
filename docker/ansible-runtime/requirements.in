@@ -1,0 +1,7 @@
+# Direct Python dependencies of the Preflight Ansible runtime. The fully pinned, hash-locked
+# resolution is requirements.txt (generated from this file; see docker/ansible-runtime/README.md).
+ansible-core==2.21.7
+# Python modules the bundled collections import on the control node.
+kubernetes
+jsonpatch
+requests-oauthlib

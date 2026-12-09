@@ -1,0 +1,3 @@
+# cryptography 51.x prints a DSA CryptographyDeprecationWarning from ansible-core 2.20/2.21 on every
+# ansible command. Stay on 50.x until ansible-core stops importing the deprecated DSA symbols.
+cryptography<51

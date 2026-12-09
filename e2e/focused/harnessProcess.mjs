@@ -35,6 +35,7 @@ import { previewRunScope, verifyRunScopeReview } from '../../src/runScopeContrac
 import { acceptAtBoundary, prepareExecution, serializePersistedPayload } from '../../src/executionAcceptance.mjs';
 import { preparePayloadForExecution } from '../../src/preflightSecrets.mjs';
 import { resolveRunPlan } from '../../src/runPlan.mjs';
+import { bootstrapExecutionFingerprintDigest } from '../../src/bootstrapConfigIdentity.mjs';
 
 const fns = loadServerFunctions(['pruneInactiveComponentApps', 'normalizePreflightPayload']);
 const normalizeSelection = (copy) => fns.pruneInactiveComponentApps(copy);
@@ -59,6 +60,7 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
   const engine = {
     busy: false,
     runId: null,
+    fingerprintDigest: null,
     outcome: 'idle',
     exitCode: null,
     accepted: [],
@@ -116,6 +118,8 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       return sendJson(res, accepted.status, accepted.body);
     }
     engine.runId = `harness-run-${engine.accepted.length + 1}`;
+    // Like the real server: the digest of the configuration this run was started with.
+    engine.fingerprintDigest = bootstrapExecutionFingerprintDigest(plain(body));
     engine.exitCode = null;
     const persisted = serializePersistedPayload(data);
     const replayed = normalizePayload(normalizePayload(JSON.parse(persisted)));
@@ -132,7 +136,7 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       aapGalaxy: plan.included.some((op) => op.id === 'aap.galaxy_setup'),
       components: plan.included.filter((op) => op.kind === 'component' || op.kind === 'component-option').map((op) => op.id).sort()
     });
-    return sendJson(res, 202, { status: 'started', runId: engine.runId, startedAt: Date.now(), mode: 'bootstrap', fingerprintDigest: null });
+    return sendJson(res, 202, { status: 'started', runId: engine.runId, startedAt: Date.now(), mode: 'bootstrap', fingerprintDigest: engine.fingerprintDigest });
   }
 
   function proxy(req, res, raw) {
@@ -170,7 +174,7 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       return sendJson(res, 200, { ok: true });
     }
     if (route === 'POST /__harness/reset') {
-      Object.assign(engine, { busy: false, runId: null, outcome: 'idle', exitCode: null, accepted: [], refused: [], requests: [], dropNext: false, previews: 0, verifies: 0, lastToken: null });
+      Object.assign(engine, { busy: false, runId: null, fingerprintDigest: null, outcome: 'idle', exitCode: null, accepted: [], refused: [], requests: [], dropNext: false, previews: 0, verifies: 0, lastToken: null });
       tokens = createReviewTokenService({ ttlSeconds });
       return sendJson(res, 200, { ok: true });
     }
@@ -203,9 +207,9 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       }
       if (route === 'POST /api/bootstrap') return handleBootstrap(req, res, raw);
       if (route === 'GET /api/bootstrap/result') {
-        if (engine.outcome === 'running') return sendJson(res, 202, { status: 'running', runId: engine.runId, startedAt: Date.now(), mode: 'bootstrap' });
+        if (engine.outcome === 'running') return sendJson(res, 202, { status: 'running', runId: engine.runId, startedAt: Date.now(), mode: 'bootstrap', fingerprintDigest: engine.fingerprintDigest });
         if (engine.outcome === 'complete' || engine.outcome === 'failed') {
-          return sendJson(res, 200, { status: engine.outcome, exitCode: engine.exitCode, runId: engine.runId, mode: 'bootstrap' });
+          return sendJson(res, 200, { status: engine.outcome, exitCode: engine.exitCode, runId: engine.runId, mode: 'bootstrap', fingerprintDigest: engine.fingerprintDigest });
         }
         if (engine.outcome === 'lost') return sendJson(res, 404, { status: 'idle' });
         return sendJson(res, 404, { status: 'idle' });

@@ -248,6 +248,21 @@ export function buildAirgapMapResponse(parts, secrets = []) {
       'imageset-config.yaml': imagesetConfigYaml,
       'FIELD_MANUAL.md': fieldManual
     },
+    // O2.1: whether Preflight has an executable release, and the planning-only file when it
+    // does not. The planning file is never an imageset; it says so in its first line.
+    releasePlan: parts.releasePlan
+      ? {
+          executable: parts.releasePlan.executable === true,
+          rangeKind: scrubMessageForMapResponse(parts.releasePlan.rangeKind || 'unknown'),
+          channel: scrubMessageForMapResponse(parts.releasePlan.channel || ''),
+          minVersion: scrubMessageForMapResponse(parts.releasePlan.minVersion || ''),
+          maxVersion: scrubMessageForMapResponse(parts.releasePlan.maxVersion || ''),
+          notExecutable: parts.releasePlan.notExecutable ? deepScrub(parts.releasePlan.notExecutable) : null,
+          planningYaml: releasableFile('imageset-planning.yaml', parts.releasePlan.planningYaml, warnings)
+        }
+      : null,
+    // O2.1: what the companion proposed, what Preflight kept, what it added, what conflicted.
+    companionReview: parts.companionReview ? deepScrub(parts.companionReview) : null,
     remote,
     remoteDiffSummary: parts.remoteDiffSummary ? deepScrub(parts.remoteDiffSummary) : null,
     withheld: [...AIRGAP_WITHHELD_FIELDS]

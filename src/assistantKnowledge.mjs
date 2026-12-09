@@ -4,6 +4,7 @@ import {
   buildContextualAssistantAnswer,
   sessionRetrievalNeedles
 } from './assistantSessionContext.mjs';
+import { buildRunHistoryAnswer } from './assistantRunHistory.mjs';
 import { plainInline, slugifyHeading } from './docSlug.mjs';
 
 const STOP = new Set([
@@ -289,8 +290,13 @@ export function expandNeedles(question) {
   const q = question.toLowerCase().replace(/contoller/g, 'controller');
   const words = q.match(/[a-z0-9_'.]+/g) || [];
   const needles = new Set(words.filter(word => word.length > 2 && !STOP.has(word)));
+  // A short term such as "pat" or "che" matches a whole word only. As a substring it fired inside
+  // "compatibility" and "check", and pulled the GitLab and Dev Spaces entries into unrelated answers.
+  const mentions = (term) => (term.length <= 3 && /^[a-z0-9]+$/.test(term)
+    ? new RegExp(`(^|[^a-z0-9])${term}($|[^a-z0-9])`).test(q)
+    : q.includes(term));
   SYNONYM_GROUPS.forEach(group => {
-    if (group.some(term => q.includes(term))) group.forEach(term => needles.add(term));
+    if (group.some(mentions)) group.forEach(term => needles.add(term));
   });
   return needles;
 }
@@ -525,6 +531,8 @@ function noneAnswer() {
   };
 }
 
+export const HISTORICAL_ISSUE_LABEL = 'Historical / documented issue';
+
 function fromEntry(entry, mode, extraDocs) {
   const formatted = formatEntry(entry, mode);
   const docs = [entry.doc, ...(extraDocs || []).filter(doc => doc.path !== entry.doc.path)];
@@ -533,7 +541,11 @@ function fromEntry(entry, mode, extraDocs) {
     topic: entry.meta.id || '',
     answer: formatted.answer,
     documents: docs.slice(0, 3),
-    commands: formatted.commands
+    commands: formatted.commands,
+    // A troubleshooting entry describes a problem that was found and fixed. It is not a record of
+    // a run in this session, and the panel says so.
+    label: HISTORICAL_ISSUE_LABEL,
+    historical: true
   };
 }
 
@@ -648,6 +660,11 @@ export function answerQuestion(question, documents, history, sessionContext = nu
     const fromArticle = answerAboutDocument(documentAsk, docs);
     if (fromArticle) return fromArticle;
   }
+
+  // A question about an earlier run is answered from Run History, never from documentation about a
+  // past defect. Zero retained runs says so.
+  const runHistoryAnswer = buildRunHistoryAnswer(asked, sessionContext);
+  if (runHistoryAnswer) return runHistoryAnswer;
 
   // Live selection + execution plan first — never confuse with generic Step 6 docs.
   const contextual = buildContextualAssistantAnswer(asked, sessionContext, docs);

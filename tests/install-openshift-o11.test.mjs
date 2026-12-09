@@ -316,11 +316,10 @@ test('App.jsx: Step 5 for Install OpenShift hides the Bootstrap plan and the Boo
 });
 
 test('App.jsx: Continue only navigates, and Bootstrap and the installer Run are still refused for this owner', () => {
-  const footerStart = app.indexOf("// Step 6. For Install OpenShift this is the agent installer panel");
-  assert.ok(footerStart > 0);
-  const footer = app.slice(footerStart, footerStart + 300);
-  assert.match(footer, /goInit\('execution'\)/);
-  assert.doesNotMatch(footer, /fetch\(|runBootstrapInsideContainer/);
+  assert.match(app, /onContinue=\{\(\{ fingerprint, media \}\) => \{/);
+  assert.match(app, /goInit\('execution'\)/);
+  assert.match(app, /InstallIsoConsole/);
+  assert.doesNotMatch(app.slice(app.indexOf('InstallOpenShiftReview'), app.indexOf('InstallIsoConsole')), /runBootstrapInsideContainer|\/api\/bootstrap/);
   const handler = app.slice(app.indexOf('const runBootstrapInsideContainer = async'), app.indexOf('const runDeployToOpenShift = async'));
   const guard = handler.indexOf('installOpenShiftOwned');
   assert.ok(guard > 0 && guard < handler.indexOf('setBootstrapStatus('), 'the owner is refused before any status or request');
@@ -328,7 +327,11 @@ test('App.jsx: Continue only navigates, and Bootstrap and the installer Run are 
 });
 
 test('labels: Step 5 and Step 6 name Install OpenShift, never Bootstrap, for this owner', () => {
-  assert.match(app, /installOpenShiftOwned\s*\n?\s*\? 'Continue to Install OpenShift'/);
-  assert.match(app, /sub: installOpenShiftOwned \? 'Prepare and check the OpenShift installation files'/);
+  const review = read('../src/InstallOpenShiftReview.jsx');
+  assert.match(review, /Continue to Installation/);
+  assert.match(app, /InstallOpenShiftReview/);
+  assert.match(app, /install-iso-console|InstallIsoConsole/);
+  assert.match(app, /sub: installOpenShiftOwned \? 'Generate the bootable ISO and continue installation'/);
   assert.match(app, /\{initStep === 'review' \? 'Continue to Bootstrap' : 'Next'\}/);
+  assert.match(app, /ADO Bootstrap Console/);
 });

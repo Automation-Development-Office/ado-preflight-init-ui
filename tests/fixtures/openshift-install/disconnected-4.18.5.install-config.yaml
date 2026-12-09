@@ -33,7 +33,6 @@ platform:
 publish: "External"
 pullSecret: "{\"auths\":{\"cloud.openshift.com\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\",\"email\":\"fixture@example.test\"},\"registry.redhat.io\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\",\"email\":\"fixture@example.test\"},\"mirror.example.test:8443\":{\"auth\":\"Zml4dHVyZTpmaXh0dXJl\"}}}"
 sshKey: "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFAKEFIXTUREKEYFAKEFIXTUREKEYFAKEFIXTUREKEY fixture@example.test"
-additionalTrustBundlePolicy: "Always"
 additionalTrustBundle: |
   -----BEGIN CERTIFICATE-----
   MIIDSTCCAjGgAwIBAgIUWovcizanr+3psaP2q6sqPCeYpmswDQYJKoZIhvcNAQEL

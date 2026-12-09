@@ -288,6 +288,8 @@ test('Preflight Init source passes its own gate (reviewed fixtures listed in .cr
   const allow = parseAllowList(fs.readFileSync(path.join(root, ALLOW_FILE), 'utf8'));
   const findings = scanEntries(entries, read, { allow, profile: 'source' });
   assert.deepEqual(findings, []);
-  assert.ok(!entries.some(e => /(^|\/)\.?vault[_-]?pass/i.test(e.path)), 'no Vault password file is tracked');
+  // Same file names the gate itself refuses (FORBIDDEN_NAMES): a Vault password file, not any file
+  // whose name starts with "vaultPass" (src/vaultPasswordGenerator.mjs is source code).
+  assert.ok(!entries.some(e => /(^|\/)\.?vault[_-]?pass(word)?(\.[^/]*)?$/i.test(e.path)), 'no Vault password file is tracked');
   assert.ok(fs.readFileSync(path.join(root, '.gitignore'), 'utf8').split('\n').includes('.vault-pass'));
 });

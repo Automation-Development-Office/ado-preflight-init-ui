@@ -54,11 +54,13 @@ export const INSTALL_NOT_AVAILABLE_REASON = 'Not available yet. Starting the ins
 
 const STATUS_LABELS = Object.freeze({
   pass: 'Passed',
+  blocked: 'Blocked',
   fail: 'Failed',
   warn: 'Warning',
   not_checked: 'Not checked',
   unavailable: 'Not available',
-  info: 'Not used'
+  info: 'Not used',
+  pending: 'Needs action outside Preflight'
 });
 
 export function readinessStatusLabel(status) {

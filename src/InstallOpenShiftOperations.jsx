@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Alert, Button, Spinner, Tab, Tabs } from '@patternfly/react-core';
+import InstallHandoffPanels from './InstallHandoffPanels.jsx';
 import {
   INSTALL_NOT_AVAILABLE_REASON,
   INSTALL_OPERATIONS,
@@ -13,7 +14,8 @@ const DESTINATION_STATUS = {
   configured: { label: 'Configured', color: '#3e8635' },
   missing: { label: 'Missing', color: '#c9190b' },
   not_checked: { label: 'Not checked', color: '#6a6e73' },
-  pending: { label: 'Pending', color: '#6a6e73' }
+  pending: { label: 'Pending', color: '#6a6e73' },
+  needs_decision: { label: 'Decision needed', color: '#b98412' }
 };
 
 const STATUS_COLOR = {
@@ -56,10 +58,14 @@ export default function InstallOpenShiftOperations({
   const [bundle, setBundle] = useState(null);
   const [notice, setNotice] = useState('');
   const [prerequisites, setPrerequisites] = useState(null);
+  const [includeSecrets, setIncludeSecrets] = useState(false);
   const bodyKey = JSON.stringify(agentRequestBody(getBody(), disconnected));
   const ranAuto = useRef(false);
 
   const body = () => agentRequestBody(getBody(), disconnected);
+
+  // Credentials are an explicit choice for each download. A changed form does not keep a ticked box.
+  useEffect(() => { setIncludeSecrets(false); }, [bodyKey]);
 
   useEffect(() => {
     let cancelled = false;
@@ -109,7 +115,7 @@ export default function InstallOpenShiftOperations({
       const result = await post('/api/openshift-agent/generate?mask=1', body());
       setPreview({ ...result, key });
       setValidation({
-        valid: true, errors: [], warnings: result.warnings || [], readiness: result.readiness, key
+        valid: true, errors: [], warnings: result.warnings || [], readiness: result.readiness, handoff: result.handoff, key
       });
       setPreviewTab('install');
     } catch (err) {
@@ -135,6 +141,31 @@ export default function InstallOpenShiftOperations({
     } catch (err) {
       setValidation({ valid: false, errors: err.errors || [err.message], warnings: [], key: bodyKey });
     } finally {
+      setBusy('');
+    }
+  };
+
+  // O3: one ZIP built in memory from the same generate result. Credentials only when the box is ticked.
+  const downloadHandoff = async () => {
+    setBusy('handoff');
+    setNotice('');
+    const withCredentials = includeSecrets === true;
+    try {
+      const blob = await post('/api/openshift-agent/handoff-bundle', { ...body(), include_secrets: withCredentials }, { blob: true });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      const safeName = String(clusterName || 'openshift').replace(/[^A-Za-z0-9._-]/g, '-') || 'openshift';
+      link.download = `${safeName}-installation-handoff${withCredentials ? '-with-credentials' : '-no-credentials'}.zip`;
+      link.click();
+      URL.revokeObjectURL(url);
+      setNotice(withCredentials
+        ? 'Downloaded the handoff bundle WITH credentials. It holds your pull secret and SSH public key: store it like a password and delete it when the boot media is built. The box is cleared, so the next download is without credentials unless you tick it again. Nothing was started.'
+        : 'Downloaded the handoff bundle without credentials. Nothing was started.');
+    } catch (err) {
+      setValidation({ valid: false, errors: err.errors || [err.message], warnings: [], key: bodyKey });
+    } finally {
+      setIncludeSecrets(false);
       setBusy('');
     }
   };
@@ -166,6 +197,7 @@ export default function InstallOpenShiftOperations({
   const handlers = { validate, generate, download, prepare };
   const stale = Boolean(validation && validation.key !== bodyKey);
   const readiness = !stale ? (validation?.readiness || preview?.readiness) : null;
+  const handoff = !stale ? (validation?.handoff || preview?.handoff || null) : null;
   const previewStale = Boolean(preview && preview.key !== bodyKey);
   const artifacts = preview?.artifacts || null;
   const postInstallText = artifacts
@@ -175,7 +207,7 @@ export default function InstallOpenShiftOperations({
     install: preview?.installConfig,
     agent: preview?.agentConfig,
     kargs: preview?.kernelArgumentsPreview || Object.values(preview?.additionalManifests || {}).join('\n'),
-    imageset: artifacts?.imageset,
+    imageset: artifacts?.imageset || artifacts?.planning || (artifacts ? 'No executable imageset. Enter a full release, or a highest release to mirror, to produce one.' : undefined),
     postinstall: postInstallText || 'No post-install previews. Release repositories are an install-time setting. Add catalog or content mappings to see an ImageTagMirrorSet or ImageDigestMirrorSet preview.',
     manifest: artifacts?.manifest,
     transfer: artifacts?.transfer
@@ -193,7 +225,7 @@ export default function InstallOpenShiftOperations({
         title="Preflight prepares and checks the installation files. It does not start the installer or boot machines."
         data-testid={`${idPrefix}-notice`}
       >
-        Install OpenShift uses the agent installer, not ADO Bootstrap. Bootstrap configures AAP and components; it does not install OpenShift.
+        Install OpenShift prepares tools, generates the bootable ISO in Preflight, monitors installation after you boot the machines, and can verify the cluster. ADO Bootstrap remains the path for AAP and component configuration.
       </Alert>
 
       <div
@@ -260,13 +292,31 @@ export default function InstallOpenShiftOperations({
         </div>
       )}
 
+      {handoff && (
+        <InstallHandoffPanels
+          handoff={handoff}
+          busy={busy === 'handoff'}
+          includeSecrets={includeSecrets}
+          onIncludeSecrets={setIncludeSecrets}
+          onDownloadBundle={downloadHandoff}
+          idPrefix={idPrefix}
+          mutedTextColor={mutedTextColor}
+          borderColor={borderColor}
+        />
+      )}
+
       {readiness && (
-        <div data-testid={`${idPrefix}-readiness`} style={{ marginTop: '16px' }}>
-          <div style={{ fontWeight: 700, marginBottom: '6px' }}>
-            {`Readiness (${readiness.mode})`}
-          </div>
+        <details
+          open={!handoff}
+          data-testid={`${idPrefix}-all-checks`}
+          style={{ marginTop: '16px' }}
+        >
+          <summary style={{ cursor: 'pointer', fontWeight: 700 }}>
+            {handoff ? `All checks Preflight ran (${readiness.mode})` : `Readiness (${readiness.mode})`}
+          </summary>
+        <div data-testid={`${idPrefix}-readiness`} style={{ marginTop: '8px' }}>
           <div style={{ fontSize: '13px', color: mutedTextColor, marginBottom: '8px' }}>
-            Only what Preflight could check from here is marked Passed. Registry content is not verified and the installation is not ready to start.
+            {`Readiness (${readiness.mode}). `}Only what Preflight could check from here is marked Passed. Registry content is not verified and the installation is not ready to start.
           </div>
           {readiness.tiers.map((tier) => (
             <div
@@ -295,6 +345,7 @@ export default function InstallOpenShiftOperations({
             </div>
           ))}
         </div>
+        </details>
       )}
 
       {!readiness && prerequisites && (

@@ -72,13 +72,11 @@ async function toStep6(page) {
 }
 
 /**
- * "Configure AAP only" when the app asks; it does not ask when nothing but Configure AAP could run.
- * Either way the server reviews the plan.
+ * The app never asks what the run covers: the focused operation is the default, and the server
+ * reviews the plan. Step 5 only offers a selector when other components compete.
  */
 async function chooseQuickOnly(page) {
-  const choice = page.getByTestId('run-scope-quick-only');
-  await expect(choice.or(reviewStatus(page))).toBeVisible({ timeout: 15_000 });
-  if (await choice.isVisible().catch(() => false)) await choice.click();
+  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
   await expect(reviewStatus(page)).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
 }
 

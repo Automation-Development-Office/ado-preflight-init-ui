@@ -104,9 +104,12 @@ O2 is configuration, validation and artifact generation. It does not run `oc mir
 
 | Release | Status | Notes |
 |---|---|---|
-| Older than 4.18 | **Refused** with the supported range | The field rules were read for 4.18 to 4.20 only |
-| 4.18, 4.19, 4.20 | **Supported** | One profile each, with evidence ids. The three share one install-config shape for the fields Preflight writes |
-| Newer than 4.20 | **Unverified**, allowed with a warning | The 4.20 field set is used. Check the install-config parameters for that release |
+| Older than 4.18 | **Refused** with the validated list | The field rules were read for 4.18 to 5.0 only |
+| 4.18, 4.19, 4.20, 4.21, 4.22, 5.0 | **Validated** | One profile each, with evidence ids (retrieved 2026-12-07 for 4.21, 4.22 and 5.0). They share one install-config shape for the fields Preflight writes: Red Hat's parameter pages for 4.21, 4.22 and 5.0 were compared with 4.20 and none of those fields changed. "Validated" means the generated files were compared with Red Hat documentation. `openshift-install` and `oc-mirror` were not run |
+| Newer than 5.0, or a minor with no profile | **Unverified**, allowed with a warning | The nearest earlier profile is used. Check the install-config parameters for that release |
+| 5.0.0 on `s390x` | Validated, with a **warning** | Red Hat documents a known Agent-based Installer issue on IBM Z (RHEL KVM) in 5.0.0, resolved in 5.0.1 |
+| 5.0 on a non-`amd64` architecture | Validated, with a **note** | oc-mirror v2 for 5.0 deprecates `mirror.platform.architectures` in favour of `platforms`. Preflight still writes `architectures`, which is accepted. The two are mutually exclusive and `platforms` needs a registry that supports sparse manifests |
+| Which release is the default, which are listed | **The release catalog**, not this table | `docs/design/openshift-release-catalog.md`. The catalog lists releases and support dates. It can never make a release validated |
 | Not a release (`latest`, `abc`) | Refused | |
 
 | Architecture | Status |
@@ -138,19 +141,19 @@ Verified rules were read in the pages below. Unverified rules are Preflight choi
 | SNO | Single node sets `platform: none`, with no VIPs. O1 wrote `baremetal` with VIPs. Fixed. The rendezvous IP is still required | Verified |
 | Empty `platform` | Written as `{}` (the YAML writer wrote a bare key, which is null). `platform.none` needs `{}` | Local fix |
 | Architecture | `amd64`, `arm64`, `ppc64le`, `s390x`, one value for all pools | Verified |
-| `additionalTrustBundlePolicy` | Read by the installer from 4.18 (default `Proxyonly`, `Always` allowed). Preflight writes `Always` for a disconnected install with a bundle and nothing for a connected one, unless you choose | Parameter verified. The `Always` default is a Preflight choice (unverified) and is warned. The value spelling is unverified |
-| `imageContentSources` vs `imageDigestSources` | The Red Hat Agent-based Installer pages for 4.18 to 4.20 show `imageContentSources`, which stays the default. `imageDigestSources` is accepted by the installer (upstream), is refused together with the other, and is offered as an option with a warning | Default verified. Option unverified for the Agent-based Installer |
+| `additionalTrustBundlePolicy` | Read by the installer from 4.18 (default `Proxyonly`, `Always` allowed). Preflight writes it only when the form chooses a value (O2.1; before, a disconnected install with a bundle got `Always` automatically) | Parameter verified. Choosing `Always` for a case is a decision that is Preflight's to ask for and not to make. The value spelling is unverified |
+| `imageContentSources` vs `imageDigestSources` | The Red Hat Agent-based Installer pages for 4.18 to 5.0 show `imageContentSources`, which stays the default. `imageDigestSources` is accepted by the installer (upstream), is refused together with the other, and is offered as an option with a warning | Default verified. Option unverified for the Agent-based Installer |
 | Installer vs mirrored release | You may declare the installer version. Preflight compares. It does not run it | Unverified by design |
 
 ### 8.4 One imageset builder (`src/imagesetBuilder.mjs`)
 
 Before O2 three code paths wrote an `ImageSetConfiguration`: `buildBundleImageSet` (wrote `metadata` and `storageConfig` with `skipTLS: true`), `buildOcMirrorImagesetHint` with `imagesetHintToYaml`, and the AutoShift renderer. All three call the builder now. It writes oc-mirror `v2alpha1` only (`apiVersion`, `kind`, `archiveSize`, `mirror`), checks the result with `src/imagesetSchema.mjs` and returns no YAML when the release or architecture is invalid.
 
-* A minor version (`4.20`) stays a range (`4.20.0` to `4.20.999`) with a warning that it is a very large mirror. It is never turned into `4.20.0`. An exact release or a prerelease (`4.19.0-rc.2`) stays exact.
+* A minor version (`4.20`) is a planning value. O2 expanded it to `4.20.0` to `4.20.999`; **O2.1 removed that**: it asked oc-mirror for hundreds of releases, most of which do not exist. Section 9.1 has the replacement. An exact release or a prerelease (`4.19.0-rc.2`) stays exact.
 * `architectures` is written only for a non-amd64 cluster (amd64 is the oc-mirror default).
 * Catalogs, packages, channels and `defaultChannel` are kept. The AutoShift adapter feeds its operator list in unchanged.
 * The preview, the bundle, the airgap handoff and the manifest checksum all use this one result.
-* The Airgap companion is given `X.Y.0` for a minor, because it needs a full release. That is stated as a warning.
+* The Airgap companion is given `X.Y.0` for a minor, because it needs a full release. That is stated as a warning, and nothing the companion writes about the release is used (section 9.2).
 
 ### 8.5 Registry and mirror mappings (`src/registryMirrorConfig.mjs`)
 
@@ -206,4 +209,99 @@ bundle/
 * No operator selection on the Agent form. The imageset carries operators only from the AutoShift mapping.
 * No HTTP-side validation that a catalog tag exists, that a channel exists or that the payload supports the architecture.
 * The installer and `oc` binaries are not matched to the release (O5).
+
+## 9. O2.1: configuration safety before O3
+
+Three O2 choices were too confident. O2.1 changes them without redesigning O2. Nothing here runs oc-mirror, reads a registry or starts the installer.
+
+### 9.1 Release range safety (`src/imagesetBuilder.mjs`, `resolveMirrorRelease`)
+
+| Form | Kind | Executable imageset | What Preflight writes |
+|---|---|---|---|
+| `4.18.5` | exact | Yes | `minVersion` and `maxVersion` both `4.18.5` |
+| `4.18.5` with **Highest release to mirror** `4.18.8` | bounded | Yes | `4.18.5` to `4.18.8` as written. More than 10 releases is a warning with the count |
+| `4.18` | minor | **No** | A planning file that says `PLANNING ONLY`. No `minVersion`, no `maxVersion` |
+| a bad range (`4.18.8` to `4.18.5`, two minors, a minor as the lowest, a non-release as the highest) | invalid | No | An error and no file |
+
+* The new optional form field is `openshift_version_max` ("Highest release to mirror"). Empty means one exact release. It needs a full release in **OpenShift version** and the same minor version.
+* A minor has no executable plan. The message names what is missing (a full release) and how to supply it (enter `4.18.5`, or also set the highest release). Preflight never guesses a range.
+* **Saved configurations are kept, never rewritten.** A connected form that only names `4.18` still opens and validates, with a warning, a `release-plan` readiness row ("Not checked") and the planning file in place of the imageset. A disconnected form with a minor is blocked by the existing exact-release check. Export of the installation bundle is refused, because `infra.ado` requires `imageset-config.yaml` in the bundle. The manifest records `release.executable: false` and lists no staging file or oc-mirror command it did not write. An Option B (Agent plus AutoShift) form with a disconnected minor blocks the AutoShift preview for the same reason.
+* AutoShift Option C takes its release from the AutoShift patch version and is unchanged.
+
+### 9.2 Airgap companion ownership (`src/companionImageset.mjs`)
+
+`buildImageSet` stays the only writer of the imageset. Before O2.1 the map endpoint replaced the imageset with the companion's text, so the downloaded file could name a different release, architecture, catalog or channel than the form.
+
+1. The companion's `imageset-config.yaml` is read by a strict reader for block-style YAML. Flow collections, anchors, tags, block scalars, repeated keys and another API version make it **unreadable**, which is reported and ignored.
+2. It is compared with Preflight's validated selection. A different release, architecture, catalog or channel is a **conflict**. The form's value stays, the conflict is listed.
+3. What the companion adds (an operator package, an additional image) that passes name and reference checks is a **suggested addition**. A channel the form left open on purpose (AutoShift leaves the ACM channel open) is not filled in. A credential-shaped value discards the proposal.
+4. Additions are merged into the validated selection and the final file is regenerated by `buildImageSet` (Agent-Based) or `renderAutoshiftImageSet` (AutoShift, itself built on the same builder). The companion's text is never the file.
+5. The response carries `companionReview` (`status`, `conflicts`, `ignored`, `suggested`, `merged`, `notMerged`, `unsupportedTopLevel`, `authoritative: preflight`) and `releasePlan`. The Airgap result in the form lists them.
+
+With no executable release, nothing is merged and the companion's release is reported as a conflict. The AutoShift Method C execution restriction and the closed installer gate (`/api/openshift-agent/run` answers 409) are unchanged.
+
+### 9.3 Unverified compatibility defaults
+
+| Choice | O2 | O2.1 |
+|---|---|---|
+| `additionalTrustBundlePolicy: Always` | Written automatically for a disconnected install with a bundle | Written only when the form chooses it. Otherwise omitted, the installer default applies, and readiness shows **Decision needed**. The old automatic value is named in the warning so a saved configuration is not a surprise |
+| `imageDigestSources` | Opt-in, warned | Unchanged, and now also a `not_checked` readiness row and a manifest `mirror.unverified` entry |
+| IDMS and ITMS files | "Preview" | Labelled `PREVIEW, NOT VALIDATED` in the file; manifest `post_install.validated: false`, `api_version_status: unverified` |
+| Mirror repository paths | Taken as typed | `mirror-layout` is a `not_checked` readiness row and a manifest entry |
+| What local checks prove | Implied | The manifest `validation` block: scope "structure and local consistency only", what it proves, and what it does not (a registry holds the content, a release payload is usable, the cluster accepts the files) |
+
+The golden `disconnected-4.18.5.install-config.yaml` lost its `additionalTrustBundlePolicy: "Always"` line. Nothing else in it changed.
+
+### 9.4 Tests
+
+`tests/openshift-install-o21.test.mjs` (release resolver and builder, legacy saved forms through the real server, bounded range, bundle refusal, trust, mirror and manifest labels, the companion reader and review, and the real endpoint against a fake companion including AutoShift conflicts), the updated `tests/openshift-install-o2.test.mjs`, `tests/airgap-imageset-hardening.test.mjs`, `tests/airgap-map-endpoint-security.test.mjs`, and `e2e/focused/install-openshift-o2.spec.mjs` (the minor planning view and the bounded range).
+
+### 9.5 Compatibility gaps that remain
+
+* Whether `Always`, `imageDigestSources` or the preview API versions suit a particular cluster is still not checked. The form asks, and the files say so.
+* The strict YAML reader is deliberately narrow. A companion that starts writing flow style gets its proposal ignored (reported), not guessed.
+* Preflight does not check that a release or range exists in the update graph.
+* A saved Option B disconnected form that only names a minor now blocks the AutoShift preview until a release is entered.
+
+## 10. O3: installation readiness and handoff
+
+O3 adds no second installer engine. `src/installHandoff.mjs` is pure (it imports only `node:crypto` and `./yamlEmit.mjs`) and assembles what already exists: the `validateAgentInstaller` result, the O1 readiness and prerequisites, the O2 artifact builders in `src/installArtifacts.mjs`, and the generated install files. `server.js` gains `buildAgentInstallHandoff` and `buildAgentHandoffBundle`; the validate and generate responses gain an additive `handoff` key; `POST /api/openshift-agent/handoff-bundle` returns the ZIP. `POST /api/openshift-agent/run` is unchanged and still answers 409.
+
+### 10.1 Capabilities and states
+
+Capabilities: `cluster`, `nodes`, `disconnected` (disconnected installs only), `artifacts`, `iso`, `pxe`, `bundle`, `execution`. Dependencies: `artifacts` needs `cluster`, `nodes`, `disconnected`; `iso`, `pxe` and `bundle` need `artifacts`. A dependency in `needs_configuration` or `blocked` makes the dependent `blocked` with `blockedBy`.
+
+State from rows, worst first: any `blocked` row is `blocked`; else any `fail` is `needs_configuration`; else any `pending` is `needs_external_action`; else any `not_checked` is `not_verified`; else `ready`. `warn` and `info` rows never change a state (see 10.6 for what makes a row `blocked`). `execution` is always `blocked`. Row statuses: `blocked`, `fail`, `warn`, `pending`, `not_checked`, `pass`, `info`, `unavailable`. Artifact statuses: `generated`, `referenced`, `missing`, `pending_external`. `installationReady` is always false and `bootMediaCreated` is always false.
+
+### 10.2 Routing and extra checks
+
+`routeIssue` maps each validator message to a capability by pattern (node, then disconnected, else cluster). Extra checks read the raw request: a field the builder silently defaulted is a `fail`; a value equal to the form's lab example (`FORM_EXAMPLE_VALUES`, kept equal to the `App.jsx` defaults by a test) is a `warn`; machine, cluster, service and Podman networks must not overlap; the VIPs must differ from each other and from a node; the rendezvous IP must be a control plane node (a worker owner fails, all-static control planes with no owner fail, DHCP control planes are `not_checked`); disk hints must start with `/dev/`; BMC settings are format-checked and reported as information, because the Agent installer does not use them. DNS, DHCP, NTP, TCP 8090 and node power are always `not_checked`, and DNS lists the records expected.
+
+A validator defect found on the way: a static node whose address was the rendezvous IP reported "Duplicate IP", because the validator seeded its address set with the rendezvous IP. It now seeds only the VIPs and adds the error "Rendezvous IP must not be the API or ingress VIP".
+
+### 10.3 Bundle
+
+Files: `HANDOFF.md`, `READINESS.md`, `handoff-manifest.yaml` (kind `OpenShiftInstallationHandoff`, with sha256 of each file, no secret), `install-artifacts-manifest.yaml`, `config/install-config.yaml` (with credentials) or `config/install-config.redacted.yaml`, `config/agent-config.yaml`, `config/openshift/*`, `mirror/*` (disconnected), `trust/additional-trust-bundle.pem` and `credentials/*` (only with `include_secrets`), and `instructions/ISO.md`, `PXE.md`, `DISCONNECTED.md`. A form that is invalid or not complete is refused with errors only. Nothing is written to the pod and no process starts. Existing export payload keys are unchanged.
+
+### 10.4 Tests
+
+`tests/openshift-install-o3.test.mjs`, `tests/openshift-install-o3-endpoints.test.mjs`, `e2e/focused/install-handoff.spec.mjs`.
+
+### 10.5 What O3 does not do
+
+It does not run `openshift-install` or `oc-mirror`, read a registry, resolve DNS, reach a BMC or node, or create an ISO or PXE file. Whether the installer binary matches the release is still declared, not verified.
+
+### 10.6 O3.1: precedence, the readiness contract and the credentials ZIP
+
+**Precedence.** `blocked > needs_configuration > needs_external_action > not_verified > ready`, exported as `STATE_PRECEDENCE` and `stateFromRows`. A row is `blocked` (not `fail`) when no edit of a value inside the current choice can fix it: a release older than the supported range, an architecture the installer does not accept, a topology other than `ha` or `sno`, a private key in the trust bundle. A capability also becomes `blocked` when a capability it depends on is `blocked` or `needs_configuration`; `blockedBy` lists those, and the new `ownState` is the state its own rows gave before that cascade. `execution` stays `blocked` until O5.
+
+**Contract.** `READINESS_CONTRACT` (version `READINESS_CONTRACT_VERSION`, also in `handoff.contractVersion` and `handoff-manifest.yaml` as `readiness_contract_version`) publishes the capability ids and order, the state ids and precedence, the row statuses and artifact statuses, the structural row ids of each capability, the codes of validator messages (`issueCodes`) and one dynamic pattern (`file-manifest-*`). Rules: ids are kebab-case; an id never contains an index, a node name or message text; several nodes with the same problem share one row (`count` says how many); a message without a code is reported as `<capability>-other-issue`, and a test fails if a known validator message lands there; an id may be added, but removing or renaming one needs a new version. Labels, details and summaries are display text and are not part of the contract. The manifest lists each capability's rows as `id` and `status` only, so a program such as the O4 ACM adapter reads the model without interpreting wording. Tests: `tests/openshift-install-o31.test.mjs`.
+
+**Credentials ZIP.**
+- Credentials are a per-request choice: only the JSON boolean `true` includes them (a string, a number or a saved value does not). The UI clears the box after every download and whenever the form changes.
+- The file is named `<cluster>-installation-handoff-with-credentials.zip` or `...-no-credentials.zip`, and the response carries `X-Preflight-Credentials: included|withheld`, `Cache-Control: no-store`, `Pragma: no-cache` and `X-Content-Type-Options: nosniff`.
+- No checksum is recorded for a file that holds a credential (`config/install-config.yaml`, `credentials/pull-secret.json`): the handoff manifest, the artifact inventory sent to the browser, and the O2 manifest and `TRANSFER.md` inside the ZIP leave it out (`sha256_withheld: true`), because a checksum would let anyone who can guess a low-entropy secret confirm the guess. The redacted copy that a withheld ZIP ships keeps its checksum, which is accurate. The checksum that `infra.ado` verifies in the on-disk bundle written by Prepare, and the one in the Step 6 preview manifest, are unchanged (`withholdInstallConfigChecksum` is off by default).
+- `HANDOFF.md` opens with a banner when credentials are included; the UI shows a warning while the box is ticked and a notice after the download.
+- Nothing is kept: no file, no cache, no log line. An unexpected exception returns fixed text, never its own message (a JSON parse error quotes its input), and a body that is not JSON gets the existing fixed answer. Tests: `tests/openshift-install-o31-endpoints.test.mjs` look for the credentials in the server's home, install and bundle directories and in the server log.
+- Preflight cannot protect the ZIP after it is downloaded. The banner and the UI say so.
 

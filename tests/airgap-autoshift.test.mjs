@@ -10,7 +10,6 @@ import {
   autoshiftOperatorsFromLabels,
   buildAutoshiftAirgapMap,
   companionOperatorSelection,
-  mergeAdditionalImages,
   renderAutoshiftImageSet
 } from '../src/airgapAutoshift.mjs';
 
@@ -30,7 +29,7 @@ function source(method, { autoshift = {}, agent = {}, mode = 'disconnected' } = 
       agent_installer: {
         install_method: method,
         cluster_name: 'edge-1',
-        openshift_version: '4.20',
+        openshift_version: '4.20.8',
         disconnected_registry: MIRRORS,
         autoshift: {
           git_repo_url: 'https://git.example.com/autoshiftv2.git',
@@ -162,21 +161,6 @@ test('the companion operator selection keeps channels as objects', () => {
   assert.deepEqual(acm.channels, [{ name: 'release-2.14' }]);
   const cnpg = selection[0].packages.find((pkg) => pkg.name === 'cloudnative-pg');
   assert.equal(cnpg.channels, undefined);
-});
-
-test('mergeAdditionalImages replaces the companion empty list and keeps its indentation', () => {
-  const companion = 'mirror:\n  additionalImages: []\n  helm: {}\n';
-  const merged = mergeAdditionalImages(companion, [{ name: 'a/b:1' }, { name: 'c/d:2' }]);
-  assert.match(merged, /  additionalImages:\n    - name: a\/b:1\n    - name: c\/d:2\n  helm: \{\}/);
-});
-
-test('mergeAdditionalImages refuses text it cannot extend instead of guessing', () => {
-  assert.equal(mergeAdditionalImages('mirror: {}', [{ name: 'a/b:1' }]), null);
-  assert.equal(
-    mergeAdditionalImages('additionalImages: []\nmore:\n  additionalImages: []\n', [{ name: 'a/b:1' }]),
-    null
-  );
-  assert.equal(mergeAdditionalImages('mirror: {}', []), 'mirror: {}');
 });
 
 // ---- Agent-Based regression -----------------------------------------------------------

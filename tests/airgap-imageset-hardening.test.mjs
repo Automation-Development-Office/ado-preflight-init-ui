@@ -28,20 +28,33 @@ const ACM_LABELS = [
 ];
 const labelsWith = (...extra) => [...extra].join('\n');
 
-function mapFor({ method = 'agent_autoshift', disconnected = true, version = '4.20', labels, autoshift = {} } = {}) {
+function mapFor({ method = 'agent_autoshift', disconnected = true, version = '4.20.8', versionMax = '', labels, autoshift = {} } = {}) {
   const source = fixtureSource(method, disconnected, { labels, ...autoshift });
   source.openshift.agent_installer.openshift_version = version;
+  if (versionMax) source.openshift.agent_installer.openshift_version_max = versionMax;
   return buildAutoshiftAirgapMap(source);
 }
 
 // ---- OpenShift release range ----------------------------------------------------------
 
-test('X.Y mirrors every patch of the minor, as the upstream generator does', () => {
-  assert.deepEqual(releaseRange('4.20'), { min: '4.20.0', max: '4.20.999', kind: 'minor' });
-  const map = mapFor({ version: '4.20', autoshift: { openshift_patch_version: '' } });
-  assert.equal(map.openshift.minVersion, '4.20.0');
-  assert.equal(map.openshift.maxVersion, '4.20.999');
+test('X.Y has no executable range: it is never expanded to X.Y.0 through X.Y.999 (O2.1)', () => {
+  assert.deepEqual(releaseRange('4.20'), { min: '', max: '', kind: 'minor' });
+  const map = mapFor({ version: '4.20', disconnected: false, autoshift: { openshift_patch_version: '' } });
+  assert.equal(map.openshift.minVersion, '');
+  assert.equal(map.openshift.maxVersion, '');
   assert.equal(map.openshift.rangeKind, 'minor');
+  assert.equal(map.openshift.executable, false);
+  assert.equal(map.imagesetValidation, null, 'a plan that is not executable is not structure-checked as an imageset');
+  assert.deepEqual(map.openshift.notExecutable.missing, ['a full release (4.20.Z)']);
+  assert.ok(!('4.20.999' in { [map.openshift.maxVersion]: 1 }));
+});
+
+test('an explicit bounded range is mirrored as written', () => {
+  const map = mapFor({ version: '4.20.5', versionMax: '4.20.8' });
+  assert.equal(map.openshift.minVersion, '4.20.5');
+  assert.equal(map.openshift.maxVersion, '4.20.8');
+  assert.equal(map.openshift.rangeKind, 'bounded');
+  assert.equal(map.openshift.executable, true);
 });
 
 test('X.Y.Z mirrors exactly that release', () => {
@@ -53,11 +66,20 @@ test('X.Y.Z mirrors exactly that release', () => {
   assert.equal(platform.status, 'confirmed');
 });
 
-test('a range is inferred, and says how to pin one release', () => {
-  const map = mapFor({ version: '4.20' });
+test('a minor is incomplete, and says what is missing and how to supply it', () => {
+  const map = mapFor({ version: '4.20', disconnected: false });
   const platform = map.artifacts.find((artifact) => artifact.kind === 'platform');
-  assert.equal(platform.status, 'inferred');
-  assert.match(platform.statusReason, /4\.20\.Z/);
+  assert.equal(platform.status, 'incomplete');
+  assert.match(platform.statusReason, /full release such as 4\.20\.5/);
+  assert.match(platform.statusReason, /Highest release to mirror/);
+  assert.ok(map.warnings.some((message) => /Highest release to mirror/.test(message)));
+  assert.deepEqual(map.errors, [], 'connected: a warning, not an error, so a saved form still opens');
+});
+
+test('a minor on a disconnected install is blocked with the same guidance', () => {
+  const map = mapFor({ version: '4.20', disconnected: true });
+  assert.ok(map.errors.some((message) => /Highest release to mirror/.test(message)));
+  assert.equal(map.openshift.executable, false);
 });
 
 test('Option C uses the AutoShift patch version exactly', () => {

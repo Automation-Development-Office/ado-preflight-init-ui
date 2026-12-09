@@ -22,6 +22,7 @@ import {
   EVIDENCE,
   RELEASE_PROFILES,
   SUPPORTED_RELEASE_RANGE,
+  VALIDATED_MINORS,
   selectReleaseProfile,
   validateReleaseSelection
 } from '../src/openshiftReleaseMatrix.mjs';
@@ -69,9 +70,10 @@ function snoOf(input) {
 
 // ---- 1. Release and architecture matrix --------------------------------------------------
 
-test('matrix: 4.18 to 4.20 are supported, the range is narrow, and every profile cites evidence', () => {
-  assert.deepEqual(RELEASE_PROFILES.map((profile) => profile.minor).sort(), ['4.18', '4.19', '4.20']);
-  assert.deepEqual(SUPPORTED_RELEASE_RANGE, { first: '4.18', last: '4.20' });
+test('matrix: 4.18 to 5.0 are validated, the range is bounded, and every profile cites evidence', () => {
+  assert.deepEqual(RELEASE_PROFILES.map((profile) => profile.minor), ['4.18', '4.19', '4.20', '4.21', '4.22', '5.0']);
+  assert.deepEqual([...VALIDATED_MINORS], ['4.18', '4.19', '4.20', '4.21', '4.22', '5.0']);
+  assert.deepEqual(SUPPORTED_RELEASE_RANGE, { first: '4.18', last: '5.0' });
   for (const profile of RELEASE_PROFILES) {
     assert.ok(profile.evidence?.length, `${profile.minor} names the documents it was read from`);
     profile.evidence.forEach((id) => assert.ok(EVIDENCE[id], `${profile.minor} evidence ${id} exists`));
@@ -84,35 +86,42 @@ test('matrix: 4.18 to 4.20 are supported, the range is narrow, and every profile
 });
 
 test('matrix: supported release and architecture pairs pass, others are rejected with a way forward', () => {
-  for (const version of ['4.18', '4.18.5', '4.19.2', '4.20.0', '4.20.1-rc.2']) {
+  for (const version of ['4.18', '4.18.5', '4.19.2', '4.20.0', '4.20.1-rc.2', '4.21', '4.22.12', '5.0', '5.0.3']) {
     const result = validateReleaseSelection({ version, architecture: 'amd64' });
     assert.deepEqual(result.errors, [], version);
     assert.equal(result.status, 'supported', version);
   }
   const old = validateReleaseSelection({ version: '4.17.3', architecture: 'amd64' });
   assert.equal(old.status, 'unsupported');
-  assert.match(old.errors.join(' '), /4\.18 to 4\.20/);
+  assert.match(old.errors.join(' '), /older than the releases Preflight generates installation files for \(4\.18, 4\.19, 4\.20, 4\.21, 4\.22 and 5\.0\)/);
   const bad = validateReleaseSelection({ version: 'latest', architecture: 'amd64' });
   assert.equal(bad.status, 'invalid');
-  assert.match(bad.errors.join(' '), /4\.18/);
+  assert.match(bad.errors.join(' '), /5\.0/);
   const arch = validateReleaseSelection({ version: '4.18.5', architecture: 'riscv' });
   assert.match(arch.errors.join(' '), /amd64, arm64, ppc64le, s390x/);
   assert.deepEqual(ARCHITECTURES.slice().sort(), ['amd64', 'arm64', 'ppc64le', 's390x']);
 });
 
 test('matrix: a newer minor is unverified and warned, never silently treated as supported', () => {
-  const result = validateReleaseSelection({ version: '4.21.0', architecture: 'amd64' });
+  // 5.1 and 4.23 are not generally available yet, and 6.0 is a future major: none has a profile.
+  const result = validateReleaseSelection({ version: '4.23.0', architecture: 'amd64' });
   assert.equal(result.status, 'unverified');
   assert.deepEqual(result.errors, []);
-  assert.match(result.warnings.join(' '), /4\.21/);
-  assert.equal(selectReleaseProfile('4.21').status, 'unverified');
+  assert.match(result.warnings.join(' '), /4\.23/);
+  assert.equal(selectReleaseProfile('4.23').status, 'unverified');
+  assert.equal(selectReleaseProfile('4.23').profile.minor, '4.22', 'a minor between two majors uses the nearest earlier profile');
+  assert.equal(selectReleaseProfile('5.1').status, 'unverified');
+  assert.equal(selectReleaseProfile('5.1').profile.minor, '5.0');
+  assert.equal(selectReleaseProfile('6.0').profile.minor, '5.0');
+  // The validated releases are not "unverified" any more.
+  for (const minor of ['4.21', '4.22', '5.0']) assert.equal(selectReleaseProfile(minor).status, 'supported', minor);
 });
 
 test('matrix: the architecture is not assumed to be amd64, and non-amd64 is flagged as not run here', () => {
   const arm = validateReleaseSelection({ version: '4.18.5', architecture: 'arm64' });
   assert.deepEqual(arm.errors, []);
   assert.match(arm.warnings.join(' '), /arm64/);
-  const generated = generate({ ...CONNECTED, architecture: 'arm64' }, { disconnected: false });
+  const generated = generate({ ...CONNECTED, openshift_version: '4.18.5', architecture: 'arm64' }, { disconnected: false });
   assert.equal(generated.valid, true, generated.errors?.join('\n'));
   const doc = yaml.load(generated.installConfig);
   assert.equal(doc.compute[0].architecture, 'arm64');
@@ -292,12 +301,17 @@ test('trust: an expired certificate is an error, evaluated against the clock the
   assert.equal(result.valid, false);
 });
 
-test('trust: the policy is written for 4.18 and later, automatic only when disconnected with a bundle', () => {
+test('trust: the policy is written only when the form chooses it. Always is never automatic (O2.1)', () => {
   const profile = RELEASE_PROFILES['4.18'];
   const auto = resolveTrustPolicy({ profile, disconnected: true, hasBundle: true, requested: '' });
-  assert.equal(auto.value, 'Always');
-  assert.equal(auto.source, 'release-default');
-  assert.match(auto.warnings.join(' '), /Preflight choice/);
+  assert.equal(auto.value, null);
+  assert.equal(auto.source, 'omitted');
+  assert.equal(auto.decisionNeeded, true);
+  assert.match(auto.warnings.join(' '), /does not choose Always for you/);
+  assert.match(auto.warnings.join(' '), /Earlier Preflight versions wrote Always/);
+  const always = resolveTrustPolicy({ profile, disconnected: true, hasBundle: true, requested: 'Always' });
+  assert.equal(always.value, 'Always');
+  assert.equal(always.source, 'form');
   const connected = resolveTrustPolicy({ profile, disconnected: false, hasBundle: true, requested: '' });
   assert.equal(connected.value, null);
   const chosen = resolveTrustPolicy({ profile, disconnected: true, hasBundle: true, requested: 'proxyonly' });
@@ -324,19 +338,23 @@ test('trust: a publicly trusted declaration is a warning, TLS verification is ne
 // ---- 5. One imageset implementation ----------------------------------------------------------
 
 test('imageset: a minor stays a range, an exact release stays exact, a prerelease is exact', () => {
-  assert.deepEqual(releaseRange('4.20'), { min: '4.20.0', max: '4.20.999', kind: 'minor' });
+  // O2.1: a minor is a planning value. It no longer expands to 4.20.0 through 4.20.999.
+  assert.deepEqual(releaseRange('4.20'), { min: '', max: '', kind: 'minor' });
   assert.deepEqual(releaseRange('4.18.5'), { min: '4.18.5', max: '4.18.5', kind: 'exact' });
   const pre = buildImageSet({ version: '4.19.0-rc.2', architecture: 'amd64' });
   assert.equal(pre.release.minVersion, '4.19.0-rc.2');
   assert.equal(pre.release.maxVersion, '4.19.0-rc.2');
   assert.equal(pre.release.rangeKind, 'exact');
   const minor = buildImageSet({ version: '4.20', architecture: 'amd64' });
-  assert.match(minor.warnings.join(' '), /every patch release/);
-  assert.match(minor.yaml, /maxVersion: '4\.20\.999'/);
+  assert.equal(minor.ok, false);
+  assert.equal(minor.executable, false);
+  assert.equal(minor.yaml, '', 'no executable imageset');
+  assert.match(minor.planningYaml, /PLANNING ONLY/);
+  assert.match(minor.warnings.join(' '), /minor version/);
 });
 
 test('imageset: the document is valid oc-mirror v2alpha1 and has no metadata or storageConfig', () => {
-  for (const version of ['4.18', '4.18.5', '4.19.2', '4.20.1']) {
+  for (const version of ['4.18.5', '4.19.2', '4.20.1']) {
     const built = buildImageSet({ version, architecture: 'amd64', clusterName: 'edge-1' });
     assert.equal(built.ok, true, version);
     const doc = yaml.load(built.yaml);
@@ -388,7 +406,7 @@ test('imageset: the AutoShift mapping uses the same builder and keeps its operat
       agent_installer: {
         install_method: 'agent_autoshift',
         cluster_name: 'edge-1',
-        openshift_version: '4.18',
+        openshift_version: '4.18.5',
         architecture: 'amd64',
         autoshift: {
           git_repo_url: 'https://git.example.com/autoshiftv2.git',
@@ -401,8 +419,8 @@ test('imageset: the AutoShift mapping uses the same builder and keeps its operat
   const doc = yaml.load(text);
   assert.equal(doc.apiVersion, 'mirror.openshift.io/v2alpha1');
   assert.ok(!('metadata' in doc));
-  assert.equal(doc.mirror.platform.channels[0].minVersion, '4.18.0');
-  assert.equal(doc.mirror.platform.channels[0].maxVersion, '4.18.999');
+  assert.equal(doc.mirror.platform.channels[0].minVersion, '4.18.5');
+  assert.equal(doc.mirror.platform.channels[0].maxVersion, '4.18.5');
   assert.deepEqual(validateImageSetConfiguration(doc).issues, []);
   const names = (doc.mirror.operators || []).flatMap((entry) => entry.packages.map((pkg) => pkg.name));
   assert.ok(names.includes('advanced-cluster-management'));

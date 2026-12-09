@@ -661,11 +661,15 @@ test('C0 refinement: the key changes when the list the user would approve change
   assert.notEqual(shown, alreadyDone);
 });
 
-test('C0 refinement: the confirmation offers the two outcomes by name and the save re-checks consent', () => {
+test('C0 refinement (superseded by the no-popup save): the save syncs only this session\'s selection edits and announces them with Undo', () => {
   const source = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
   const code = source.split('\n').filter((line) => !/^\s*(\/\/|\*|\/\*)/.test(line)).join('\n');
-  assert.match(code, /Save configuration only: preserve Step 4 selections/);
-  assert.match(code, /Apply selection changes: update only the items listed above/);
-  assert.match(code, /confirmedSelectionKey: selectionChangesKey\(selectionConfirm\.changes\)/);
-  assert.match(code, /options\.confirmedSelectionKey !== selectionChangesKey\(wouldChange\)/);
+  // The question is gone. The two outcomes it offered are now one deliberate save plus Undo.
+  assert.equal(/Save configuration only: preserve Step 4 selections/.test(code), false);
+  assert.equal(/data-testid="selection-change-confirm"/.test(code), false);
+  assert.match(code, /data-testid="selection-sync-toast"/);
+  assert.match(code, /data-testid="selection-sync-undo"/);
+  assert.match(code, /selectionChanges\(wizardData, draft, \{ base: quickBaseRef\.current \}\)/);
+  // 'hold' (configuration only) is still a supported decision for callers that need it.
+  assert.match(code, /selectionDecision === 'hold' \? 'hold' : 'apply'/);
 });

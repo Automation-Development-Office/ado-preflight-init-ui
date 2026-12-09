@@ -23,15 +23,48 @@ USER 0
 
 # sshpass: password SSH from the pod to standalone RHEL AAP install hosts
 # (ansible.builtin + aap_setup_* with aap_setup_ssh_password).
-RUN dnf install -y git python3 python3-pip skopeo gcc-c++ make python3-devel tar sshpass && \
+#
+# The system Python (python3 = 3.9) stays untouched: dnf and the build tools use it. Ansible runs in
+# its own virtual environment on Python 3.12 (python3.12 and python3.12-pip come from UBI9 AppStream);
+# see the "Ansible control-node runtime" block below.
+RUN dnf install -y git python3 python3-pip python3.12 python3.12-pip skopeo gcc-c++ make python3-devel tar sshpass && \
     curl -fsSL https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/stable/openshift-client-linux.tar.gz \
       | tar -xz -C /usr/local/bin oc kubectl && \
     curl -fsSL -o /usr/local/bin/helm \
       https://mirror.openshift.com/pub/openshift-v4/clients/helm/latest/helm-linux-amd64 && \
     chmod 0755 /usr/local/bin/helm && \
     helm version --short && \
-    pip3 install ansible-core kubernetes jsonpatch requests-oauthlib && \
     dnf clean all
+
+# --- Ansible control-node runtime -------------------------------------------------------------
+# One dedicated virtual environment holds ansible-core and the Python modules the bundled
+# collections import (kubernetes, jsonpatch, requests-oauthlib). Everything is pinned and hash-locked
+# in docker/ansible-runtime/requirements.txt (see docker/ansible-runtime/README.md for how it was
+# chosen and how to refresh it). Wheels only: nothing is compiled during the build.
+#
+# Connected build : pip downloads the locked wheels from PyPI, or from PIP_INDEX_URL when set
+#                   (an internal mirror such as Nexus or Artifactory).
+# Disconnected    : --build-arg ANSIBLE_PIP_OFFLINE=true installs only from vendor/ansible-wheels,
+#                   filled once on a connected host by scripts/prepare-ansible-wheelhouse.sh.
+ARG ANSIBLE_PIP_OFFLINE=false
+ARG PIP_INDEX_URL=
+ARG PIP_TRUSTED_HOST=
+ENV ANSIBLE_VENV=/opt/ansible-venv
+
+COPY docker/ansible-runtime/requirements.txt /opt/ansible-runtime/requirements.txt
+COPY vendor/ansible-wheels /opt/ansible-wheels
+RUN set -eux; \
+    python3.12 -m venv "${ANSIBLE_VENV}"; \
+    pip_args="--require-hashes --no-deps --only-binary=:all: --disable-pip-version-check --find-links /opt/ansible-wheels"; \
+    if [ "${ANSIBLE_PIP_OFFLINE}" = "true" ]; then \
+      pip_args="${pip_args} --no-index"; \
+    else \
+      if [ -n "${PIP_INDEX_URL}" ]; then pip_args="${pip_args} --index-url ${PIP_INDEX_URL}"; fi; \
+      if [ -n "${PIP_TRUSTED_HOST}" ]; then pip_args="${pip_args} --trusted-host ${PIP_TRUSTED_HOST}"; fi; \
+    fi; \
+    "${ANSIBLE_VENV}/bin/pip" install ${pip_args} -r /opt/ansible-runtime/requirements.txt; \
+    "${ANSIBLE_VENV}/bin/pip" check; \
+    rm -rf /opt/ansible-wheels /root/.cache/pip
 
 WORKDIR /opt/app-root/src
 
@@ -41,6 +74,11 @@ COPY scripts/build-assistant-knowledge.py ./scripts/build-assistant-knowledge.py
 COPY public/assistant-knowledge.json ./public/assistant-knowledge.json
 RUN npm install -g npm@11 && hash -r && npm install --omit=dev
 
+# From here on, ansible*, python3 and everything the server spawns resolve to the venv first. This is
+# set after npm install so node-gyp keeps building with the system Python. ANSIBLE_COLLECTIONS_PATH,
+# TLS settings and every other Ansible setting are unchanged.
+ENV PATH="${ANSIBLE_VENV}/bin:${PATH}"
+
 COPY server.js ./
 COPY git-username.js git-tls.js git-providers.js collection-archive.js doc-paths.js verify-ssl.js log-redact.js simulation-workspace.js component-selection.js git-publish-review.js ./
 # Full src/ tree for every server.js dynamic import and transitive ESM dependency
@@ -49,6 +87,8 @@ COPY git-username.js git-tls.js git-providers.js collection-archive.js doc-paths
 COPY src ./src
 COPY scripts/check-server-modules.js ./scripts/check-server-modules.js
 COPY scripts/check-docs-fresh.mjs ./scripts/check-docs-fresh.mjs
+COPY scripts/verify-ansible-runtime.sh ./scripts/verify-ansible-runtime.sh
+COPY docker/ansible-runtime/requirements.txt ./docker/ansible-runtime/requirements.txt
 COPY deploy ./deploy
 COPY --from=build /opt/app-root/src/dist ./dist
 COPY examples ./examples
@@ -69,6 +109,7 @@ COPY docker/gateway_authenticator_maps_main.yml /opt/ado-ee/gateway_authenticato
 
 RUN set -eux; \
     node scripts/check-server-modules.js; \
+    bash scripts/verify-ansible-runtime.sh; \
     mkdir -p /workspace /var/lib/ado-preflight/history /opt/ado-collections/extracted /opt/ado-ee; \
     ado_archive="$(find /opt/ado-collections -maxdepth 1 -name 'infra-automation_development_office-*.tar.gz' | sort -V | tail -n 1)"; \
     if [ -n "$ado_archive" ]; then \

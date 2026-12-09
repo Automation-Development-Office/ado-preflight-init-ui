@@ -8,7 +8,7 @@
  *   mirror   the mirror configuration          src/registryMirrorConfig.mjs
  *   trust    the additionalTrustBundlePolicy   src/registryTrust.mjs
  *
- * Fields follow the Red Hat Agent-based Installer documentation for 4.18 to 4.20 (see
+ * Fields follow the Red Hat Agent-based Installer documentation for every validated release, 4.18 to 5.0 (see
  * COMPATIBILITY_RULES in openshiftReleaseMatrix.mjs for what each rests on):
  *
  *   single node     platform: none: {}              no VIPs

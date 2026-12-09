@@ -34,6 +34,8 @@
 
 import crypto from 'node:crypto';
 
+import { FIELD_STATE, keycloakTargetFromOidcUrl, normalizePublicKey } from './keycloakShared.mjs';
+
 import {
   KC_ERROR,
   KC_ERROR_MESSAGE,
@@ -41,15 +43,8 @@ import {
   isBlockedAddress
 } from './keycloakTransport.mjs';
 
-export const FIELD_STATE = Object.freeze({
-  discovered: 'discovered',
-  unverified: 'unverified',
-  ambiguous: 'ambiguous',
-  notDiscovered: 'not_discovered',
-  notChecked: 'not_checked',
-  denied: 'denied',
-  failed: 'failed'
-});
+// The field states, the saved-URL reader and the public key check are shared with the browser form.
+export { FIELD_STATE, keycloakTargetFromOidcUrl, normalizePublicKey };
 
 const REALM_PATTERN = /^[A-Za-z0-9._-]{1,128}$/;
 const MAX_JWKS_KEYS = 50;
@@ -57,6 +52,7 @@ const MAX_CLIENTS = 200;
 const MAX_GROUPS = 500;
 const MAX_SCOPES = 40;
 const MIN_RSA_BITS = 2048;
+const MIN_USABLE_RSA_BITS = 1024;
 
 const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
 const text = (value) => (typeof value === 'string' ? value.trim() : '');
@@ -138,63 +134,7 @@ export function normalizeKeycloakTarget({ url, realm } = {}, policy = { ports: [
   };
 }
 
-/**
- * From a saved Keycloak URL (authorization or token endpoint) back to the server address and
- * realm, so an existing configuration pre-fills the discovery form. Returns empty strings when
- * the address is not a Keycloak realm URL. Reads only; contacts nothing.
- */
-export function keycloakTargetFromOidcUrl(value) {
-  const raw = text(value);
-  if (!raw) return { url: '', realm: '' };
-  try {
-    const parsed = new URL(raw);
-    const match = /^(\/auth)?\/realms\/([^/]+)\//.exec(parsed.pathname);
-    if (!match) return { url: '', realm: '' };
-    return { url: `${parsed.origin}${match[1] || ''}`, realm: decodeURIComponent(match[2]) };
-  } catch {
-    return { url: '', realm: '' };
-  }
-}
-
 /* -------------------------------------------------------------- public key */
-
-/**
- * Check a realm public key as AAP stores it: the base64 of an RSA public key in X.509
- * SubjectPublicKeyInfo form, with or without the PEM header lines. Never throws.
- *
- * @returns {{ ok: true, base64: string, bits: number, fingerprint: string }
- *   | { ok: false, reason: string }}
- */
-export function normalizePublicKey(input) {
-  const raw = text(input);
-  if (!raw) return { ok: false, reason: 'empty' };
-  if (/-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(raw)) {
-    return { ok: false, reason: 'This is a private key. Never paste one here.' };
-  }
-  if (/-----BEGIN CERTIFICATE-----/.test(raw)) {
-    return { ok: false, reason: 'This is a certificate. AAP needs the realm public key, not the certificate.' };
-  }
-  const body = raw
-    .replace(/-----BEGIN [A-Z ]*PUBLIC KEY-----/g, '')
-    .replace(/-----END [A-Z ]*PUBLIC KEY-----/g, '')
-    .replace(/\s+/g, '');
-  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(body) || body.length < 100) {
-    return { ok: false, reason: 'This does not look like a base64 public key.' };
-  }
-  try {
-    const der = Buffer.from(body, 'base64');
-    const key = crypto.createPublicKey({ key: der, format: 'der', type: 'spki' });
-    if (key.asymmetricKeyType !== 'rsa') return { ok: false, reason: `The key is ${key.asymmetricKeyType}, not RSA.` };
-    return {
-      ok: true,
-      base64: der.toString('base64'),
-      bits: key.asymmetricKeyDetails?.modulusLength || 0,
-      fingerprint: crypto.createHash('sha256').update(der).digest('hex').slice(0, 16)
-    };
-  } catch {
-    return { ok: false, reason: 'This is not a valid RSA public key (X.509 SubjectPublicKeyInfo).' };
-  }
-}
 
 function keyFromJwk(jwk) {
   try {
@@ -225,7 +165,8 @@ export function readJwks(body) {
     const signing = summary.kty === 'RSA' && (!summary.use || summary.use === 'sig') && (!summary.alg || summary.alg === 'RS256');
     if (!signing) { others.push(summary); return; }
     const key = keyFromJwk(jwk);
-    if (!key) { unreadable += 1; return; }
+    // A modulus under 1024 bits is not a real signing key; a corrupt n value can still parse.
+    if (!key || key.bits < MIN_USABLE_RSA_BITS) { unreadable += 1; return; }
     candidates.push({ ...summary, ...key });
   });
   return { ok: true, candidates, others, unreadable, truncated: body.keys.length > MAX_JWKS_KEYS };

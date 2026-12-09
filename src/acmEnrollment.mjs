@@ -30,8 +30,8 @@ import {
   INSTALL_METHOD_AGENT,
   INSTALL_METHOD_AGENT_AUTOSHIFT,
   INSTALL_METHOD_AUTOSHIFT,
+  disconnectedState,
   installMethodOf,
-  isDisconnected,
   normalizeAutoshift
 } from './openshiftInstallMethods.mjs';
 import { coverageFromForm, profileInheritance, profileInheritanceMessages } from './autoshiftProfileDefaults.mjs';
@@ -302,7 +302,9 @@ export function enrollmentInputsFromForm(data = {}) {
   const method = installMethodOf(agent);
   const connection = resolveHubConnection(data);
   const target = deriveTargetApi({ clusterName: agent.cluster_name, baseDomain: agent.base_domain });
-  const disconnected = isDisconnected(agent);
+  // O4.4: the one answer to "is this installation disconnected?" (an explicit choice for this
+  // installation, else Step 1). Reading only `agent.disconnected` ignored Step 1.
+  const disconnected = disconnectedState(data).value;
   const importMethod = auto.enrollment_method === IMPORT_METHODS.MANUAL ? IMPORT_METHODS.MANUAL : IMPORT_METHODS.AUTO;
   return {
     installMethod: method,

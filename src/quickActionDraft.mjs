@@ -231,6 +231,44 @@ function applySelectionDelta(copy, changes) {
 }
 
 /**
+ * Text for the non-blocking confirmation after a Quick Action save. `changes` is what the save
+ * applied to Step 4 (see `selectionChanges`). Nothing here names a value, only a count.
+ */
+export function selectionSyncMessage(changes) {
+  const count = Array.isArray(changes) ? changes.length : 0;
+  if (count === 0) return 'Configuration saved.';
+  return `Configuration saved \u00b7 ${count} component selection${count === 1 ? '' : 's'} updated.`;
+}
+
+/**
+ * Undo ONLY the selection changes a save applied, on top of the current wizard data. Each item is
+ * put back one at a time, and only while it is still in the state the save left it in: an item the
+ * user changed in Step 4 since is not touched. Configuration and every other selection stay.
+ *
+ * @returns {{ data: object, reverted: object[], skipped: object[] }}
+ */
+export function revertSelectionChanges(wizard, changes) {
+  const copy = JSON.parse(JSON.stringify(wizard || {}));
+  const current = selectionItems(copy);
+  const reverted = [];
+  const skipped = [];
+  const inverse = [];
+  (Array.isArray(changes) ? changes : []).forEach((change) => {
+    const key = `${change.kind}:${change.group}/${change.id}`;
+    const present = current.has(key);
+    const stillAsSaved = change.change === 'added' ? present : !present;
+    if (!stillAsSaved) {
+      skipped.push(change);
+      return;
+    }
+    reverted.push(change);
+    inverse.push({ ...change, change: change.change === 'added' ? 'removed' : 'added' });
+  });
+  applySelectionDelta(copy, inverse);
+  return { data: copy, reverted, skipped };
+}
+
+/**
  * Apply a Quick Action draft to the saved configuration.
  *
  * The Step 4 selection is never changed as a side effect. `selection: 'hold'` (default) keeps

@@ -139,7 +139,10 @@ export function describeFingerprintChanges({ runFingerprint, formData } = {}) {
       key,
       label: FINGERPRINT_LABELS[key] || key,
       was: describeFingerprintValue(key, was),
-      now: describeFingerprintValue(key, now)
+      now: describeFingerprintValue(key, now),
+      // Raw (non-secret) values for readable summaries. The strings above are for diagnostics.
+      wasValue: was,
+      nowValue: now
     });
   });
   return changes;

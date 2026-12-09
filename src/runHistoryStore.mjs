@@ -1,10 +1,21 @@
 /**
- * Run History — filesystem store inside the Preflight container (no PostgreSQL,
- * no host volume required). Survives browser refresh and container restart;
- * resets when the container is removed/recreated.
+ * Run History — filesystem store (no PostgreSQL).
  *
  * Default root: /var/lib/ado-preflight/history (image-owned, UID 1001 writable).
  * Optional override: ADO_PREFLIGHT_HISTORY_ROOT. Fallback: /workspace/history.
+ *
+ * Persistence: by itself this directory lives on the container filesystem and is lost when the
+ * container is replaced. restart_pod.sh bind-mounts a host directory over it (and OpenShift
+ * points ADO_PREFLIGHT_HISTORY_ROOT at the workspace PVC) and sets
+ * ADO_PREFLIGHT_HISTORY_PERSISTENT=true so the UI can tell the operator which case applies.
+ * Only this tree is persisted: sanitized logs, redacted config, result and metadata. Working
+ * directories, generated repos, vault files and kubeconfigs are never copied into it.
+ *
+ * Integrity: every write is a temp file + fsync + rename. A corrupt or missing index is rebuilt
+ * from runs/<id>/metadata.json (the corrupt file is kept as index.json.corrupt-<time>). A run that
+ * was "running" when its server process ended is marked interrupted, never complete. Server
+ * ownership is decided by a per-process boot id, not the PID (a container's server is always
+ * PID 1, so a PID comparison cannot tell a new container from the old one).
  *
  * Layout:
  *   history/
@@ -20,6 +31,7 @@
  *       playbook-executions/<execution-id>/...
  */
 
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { scrubPreflightPayload } from './preflightSecrets.mjs';
@@ -31,29 +43,91 @@ export const HISTORY_DIRNAME = 'history';
 
 const SECRET_META_KEYS = /password|token|secret|oauth|vault|private_key|kubeconfig|pull_secret/i;
 
+/** Unique per server process. A new container (or restart) always gets a new value. */
+export const PROCESS_BOOT_ID = crypto.randomUUID();
+
+const SAFE_RUN_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+const TERMINAL_STATUSES = new Set(['complete', 'failed', 'interrupted', 'cancelled']);
+const KEEP_CORRUPT_INDEXES = 3;
+const STRAY_DIR_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+
+/** Run ids become directory names. Reject anything that could leave the runs directory. */
+export function isSafeRunId(runId) {
+  return typeof runId === 'string' && SAFE_RUN_ID.test(runId) && !runId.includes('..');
+}
+
+function groupAccessEnabled(env = process.env) {
+  return /^(1|true|yes)$/i.test(String(env.ADO_PREFLIGHT_HISTORY_GROUP_ACCESS || ''));
+}
+
+// Default is owner-only. With a host bind mount the container user and the host user are different
+// numeric IDs that share a group, so restart_pod.sh sets ADO_PREFLIGHT_HISTORY_GROUP_ACCESS=true
+// and the tree becomes group read/write. Contents are already redacted.
+function dirMode() {
+  return groupAccessEnabled() ? 0o770 : 0o700;
+}
+
+function fileMode() {
+  return groupAccessEnabled() ? 0o660 : 0o600;
+}
+
 function ensureDir(dir) {
-  fs.mkdirSync(dir, { recursive: true });
-}
-
-function writeJson(filePath, value) {
-  ensureDir(path.dirname(filePath));
-  const tmp = `${filePath}.tmp`;
-  fs.writeFileSync(tmp, `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
-  fs.renameSync(tmp, filePath);
-}
-
-function readJson(filePath, fallback = null) {
+  fs.mkdirSync(dir, { recursive: true, mode: dirMode() });
   try {
-    if (!fs.existsSync(filePath)) return fallback;
-    return JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    fs.chmodSync(dir, dirMode());
   } catch {
-    return fallback;
+    /* a bind-mount root owned by another user cannot be chmod'ed; its mode is set by the host */
   }
 }
 
-function writeText(filePath, text) {
+function writeFileAtomic(filePath, data) {
   ensureDir(path.dirname(filePath));
-  fs.writeFileSync(filePath, String(text || ''), { mode: 0o600 });
+  const tmp = `${filePath}.${process.pid}.tmp`;
+  const fd = fs.openSync(tmp, 'w', fileMode());
+  try {
+    fs.writeSync(fd, data);
+    try {
+      fs.fsyncSync(fd);
+    } catch {
+      /* fsync is best-effort on exotic filesystems */
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+  try {
+    fs.chmodSync(tmp, fileMode());
+  } catch {
+    /* best effort */
+  }
+  fs.renameSync(tmp, filePath);
+}
+
+function writeJson(filePath, value) {
+  writeFileAtomic(filePath, `${JSON.stringify(value, null, 2)}\n`);
+}
+
+/** @returns {{state:'missing'|'ok'|'corrupt', value:any}} */
+function readJsonState(filePath) {
+  let raw;
+  try {
+    raw = fs.readFileSync(filePath, 'utf8');
+  } catch (err) {
+    return { state: err?.code === 'ENOENT' ? 'missing' : 'corrupt', value: null };
+  }
+  try {
+    return { state: 'ok', value: JSON.parse(raw) };
+  } catch {
+    return { state: 'corrupt', value: null };
+  }
+}
+
+function readJson(filePath, fallback = null) {
+  const r = readJsonState(filePath);
+  return r.state === 'ok' ? r.value : fallback;
+}
+
+function writeText(filePath, text) {
+  writeFileAtomic(filePath, String(text || ''));
 }
 
 function readText(filePath) {
@@ -63,6 +137,32 @@ function readText(filePath) {
   } catch {
     return '';
   }
+}
+
+/**
+ * Copy of a result object with every string leaf passed through `redact`. Run logs are redacted
+ * as they are produced, but result fields such as `error` carry raw exception text (for example a
+ * git clone failure that echoes a remote URL), so the durable copy is redacted too. Keys and
+ * non-string values are kept as they are.
+ */
+export function redactResultStrings(value, redact, depth = 0) {
+  if (typeof redact !== 'function' || depth > 12) return value;
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map((v) => redactResultStrings(v, redact, depth + 1));
+  if (value && typeof value === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(value)) out[k] = redactResultStrings(v, redact, depth + 1);
+    return out;
+  }
+  return value;
+}
+
+function safeResult(result) {
+  const safe = { ...result };
+  delete safe.gitToken;
+  delete safe.oauth_token;
+  delete safe.vault_password;
+  return safe;
 }
 
 function stripSecretsFromMeta(meta = {}) {
@@ -77,8 +177,11 @@ function stripSecretsFromMeta(meta = {}) {
 }
 
 /**
- * Resolve writable history root on the container filesystem.
+ * Resolve writable history root. Remembers which candidate won so the UI can report whether the
+ * configured location was usable or a container-local fallback took over.
  */
+const rootResolution = new Map();
+
 export function resolveHistoryRoot({
   env = process.env,
   workRoot = '/workspace',
@@ -90,6 +193,13 @@ export function resolveHistoryRoot({
     '/var/lib/ado-preflight/history',
     path.join(workRoot, HISTORY_DIRNAME)
   ].filter(Boolean);
+  const wanted = candidates[0];
+  const persistentRequested = /^(1|true|yes)$/i.test(String(env.ADO_PREFLIGHT_HISTORY_PERSISTENT || ''));
+
+  const done = (root, fellBack) => {
+    rootResolution.set(root, { wanted, fellBack, persistentRequested });
+    return root;
+  };
 
   for (const candidate of candidates) {
     try {
@@ -98,7 +208,7 @@ export function resolveHistoryRoot({
       const probe = path.join(candidate, '.write-probe');
       fs.writeFileSync(probe, 'ok');
       fs.unlinkSync(probe);
-      return candidate;
+      return done(candidate, candidate !== wanted);
     } catch {
       /* try next */
     }
@@ -106,7 +216,30 @@ export function resolveHistoryRoot({
   const fallback = path.join(workRoot, HISTORY_DIRNAME);
   ensureDir(fallback);
   ensureDir(path.join(fallback, 'runs'));
-  return fallback;
+  return done(fallback, true);
+}
+
+/**
+ * What the operator needs to know about where history lives.
+ * `persistence` is 'durable' only when the deployment declared a durable location
+ * (ADO_PREFLIGHT_HISTORY_PERSISTENT=true) AND that location is the one in use.
+ */
+export function describeHistoryStorage(historyRoot, { env = process.env } = {}) {
+  const info = rootResolution.get(historyRoot) || { wanted: historyRoot, fellBack: false, persistentRequested: false };
+  const declaredDurable = /^(1|true|yes)$/i.test(String(env.ADO_PREFLIGHT_HISTORY_PERSISTENT || ''));
+  let persistence = 'container-local';
+  let warning = '';
+  if (declaredDurable && !info.fellBack) {
+    persistence = 'durable';
+  } else if (declaredDurable && info.fellBack) {
+    warning = 'The configured durable history directory is not writable, so Preflight is using container-local '
+      + 'storage. Run History will be lost when the container is replaced. Check the history directory '
+      + 'ownership and permissions.';
+  } else {
+    warning = 'Run History is stored inside the container. It survives a browser refresh and a container '
+      + 'restart, but not a container rebuild or replacement.';
+  }
+  return { root: historyRoot, persistence, warning, groupAccess: groupAccessEnabled(env) };
 }
 
 export function historyRunsDir(historyRoot) {
@@ -114,7 +247,10 @@ export function historyRunsDir(historyRoot) {
 }
 
 export function historyRunDir(historyRoot, runId) {
-  return path.join(historyRunsDir(historyRoot), String(runId || 'unknown'));
+  if (!isSafeRunId(String(runId ?? ''))) {
+    throw new Error('Invalid run id');
+  }
+  return path.join(historyRunsDir(historyRoot), String(runId));
 }
 
 function settingsPath(historyRoot) {
@@ -143,8 +279,119 @@ export function saveHistorySettings(historyRoot, { retentionLimit } = {}) {
   return settings;
 }
 
+function emptyIndex() {
+  return { nextJobNumber: 1, runs: [] };
+}
+
+function validIndex(value) {
+  return Boolean(
+    value
+    && typeof value === 'object'
+    && Array.isArray(value.runs)
+    && value.runs.every((r) => r && typeof r === 'object' && isSafeRunId(r.runId))
+  );
+}
+
+function listRunDirNames(historyRoot) {
+  try {
+    return fs.readdirSync(historyRunsDir(historyRoot), { withFileTypes: true })
+      .filter((d) => d.isDirectory() && isSafeRunId(d.name))
+      .map((d) => d.name);
+  } catch {
+    return [];
+  }
+}
+
+function summaryFromMeta(meta) {
+  return {
+    runId: meta.runId,
+    jobNumber: meta.jobNumber || null,
+    kind: meta.kind || 'bootstrap',
+    title: meta.title || meta.runId,
+    environment: meta.environment || '',
+    status: meta.status || 'interrupted',
+    startedAt: meta.startedAt || null,
+    finishedAt: meta.finishedAt || null,
+    durationMs: meta.durationMs ?? null,
+    parentRunId: meta.parentRunId || null
+  };
+}
+
+function quarantineCorruptFile(filePath) {
+  const dest = `${filePath}.corrupt-${Date.now()}`;
+  try {
+    fs.renameSync(filePath, dest);
+  } catch {
+    return null;
+  }
+  // Keep a few for diagnosis, not an unbounded pile.
+  try {
+    const dir = path.dirname(filePath);
+    const base = path.basename(filePath);
+    const old = fs.readdirSync(dir)
+      .filter((n) => n.startsWith(`${base}.corrupt-`))
+      .sort();
+    for (const name of old.slice(0, Math.max(0, old.length - KEEP_CORRUPT_INDEXES))) {
+      fs.rmSync(path.join(dir, name), { force: true });
+    }
+  } catch {
+    /* best effort */
+  }
+  return dest;
+}
+
+/**
+ * Rebuild the index from runs/<id>/metadata.json. Unreadable run directories are skipped (and
+ * counted); they are never deleted here.
+ */
+function rebuildIndexFromRuns(historyRoot, { previousNext = 1, reason = 'rebuilt' } = {}) {
+  const runs = [];
+  let skipped = 0;
+  let maxJob = 0;
+  for (const name of listRunDirNames(historyRoot)) {
+    const meta = readJson(path.join(historyRunDir(historyRoot, name), 'metadata.json'), null);
+    if (!meta || typeof meta !== 'object') {
+      skipped += 1;
+      continue;
+    }
+    const summary = summaryFromMeta({ ...meta, runId: name });
+    maxJob = Math.max(maxJob, Number(summary.jobNumber) || 0);
+    runs.push(summary);
+  }
+  runs.sort((x, y) => Number(y.startedAt || 0) - Number(x.startedAt || 0));
+  return {
+    nextJobNumber: Math.max(Number(previousNext) || 1, maxJob + 1),
+    runs,
+    recovery: { at: Date.now(), reason, recovered: runs.length, skipped }
+  };
+}
+
+/** Per history root: the most recent index rebuild in this process (shown as a notice, never persisted). */
+const recoveryByRoot = new Map();
+
+function saveRebuiltIndex(historyRoot, rebuilt) {
+  const { recovery, ...persisted } = rebuilt;
+  recoveryByRoot.set(historyRoot, recovery);
+  saveIndex(historyRoot, persisted);
+  return persisted;
+}
+
 function loadIndex(historyRoot) {
-  return readJson(indexPath(historyRoot), { nextJobNumber: 1, runs: [] });
+  const file = indexPath(historyRoot);
+  const read = readJsonState(file);
+  if (read.state === 'ok' && validIndex(read.value)) {
+    const idx = read.value;
+    if (!Number.isFinite(Number(idx.nextJobNumber)) || Number(idx.nextJobNumber) < 1) idx.nextJobNumber = 1;
+    return idx;
+  }
+  if (read.state === 'missing') {
+    if (listRunDirNames(historyRoot).length === 0) return emptyIndex();
+    return saveRebuiltIndex(historyRoot, rebuildIndexFromRuns(historyRoot, { reason: 'index-missing' }));
+  }
+  // Present but unreadable or the wrong shape. Keep the evidence, then rebuild.
+  const previousNext = Number(read.value?.nextJobNumber) || 1;
+  quarantineCorruptFile(file);
+  return saveRebuiltIndex(historyRoot, rebuildIndexFromRuns(historyRoot, { previousNext, reason: 'index-corrupt' }));
 }
 
 function saveIndex(historyRoot, index) {
@@ -223,7 +470,8 @@ export function historyStartRun(historyRoot, snapshot = {}) {
     selectedComponents: snapshot.selectedComponents || [],
     selectedComponentApps: snapshot.selectedComponentApps || [],
     parentRunId: snapshot.parentRunId || null,
-    serverPid: process.pid
+    serverPid: process.pid,
+    serverBootId: PROCESS_BOOT_ID
   });
   writeJson(path.join(dir, 'metadata.json'), meta);
 
@@ -253,7 +501,7 @@ export function historyStartRun(historyRoot, snapshot = {}) {
  * Resolve a top-level run dir or a nested playbook-execution dir for runId.
  */
 export function historyResolveDir(historyRoot, runId) {
-  if (!runId) return null;
+  if (!isSafeRunId(runId)) return null;
   const top = historyRunDir(historyRoot, runId);
   if (fs.existsSync(path.join(top, 'metadata.json'))) {
     return { dir: top, nested: false, parentRunId: null, runId };
@@ -269,7 +517,7 @@ export function historyResolveDir(historyRoot, runId) {
 }
 
 export function historyAppendBuffers(historyRoot, runId, { logs = null, events = null } = {}) {
-  if (!runId) return;
+  if (!isSafeRunId(runId)) return;
   const resolved = historyResolveDir(historyRoot, runId);
   if (!resolved) return;
   const { dir, nested } = resolved;
@@ -287,29 +535,44 @@ export function historyAppendBuffers(historyRoot, runId, { logs = null, events =
   writeJson(path.join(dir, 'metadata.json'), meta);
 }
 
+/**
+ * Final status for a run. Success needs evidence: an explicit complete (or exit code 0) and no
+ * non-zero exit code. A missing or unknown status is "interrupted", never "complete".
+ */
+export function normalizeFinishStatus(status, result = null) {
+  const s = String(status ?? '').trim().toLowerCase();
+  const rawExit = result && typeof result === 'object' ? result.exitCode : undefined;
+  const exit = rawExit === null || rawExit === undefined || rawExit === '' ? null : Number(rawExit);
+  if (result?.orphanedAfterRestart === true || s === 'interrupted') return 'interrupted';
+  if (s === 'cancelled' || s === 'canceled') return 'cancelled';
+  if (s === 'failed' || s === 'error') return 'failed';
+  if (s === 'complete' || s === 'completed' || s === 'success' || s === '') {
+    if (exit !== null && Number.isFinite(exit) && exit !== 0) return 'failed';
+    if (s === '' && exit !== 0) return 'interrupted';
+    return 'complete';
+  }
+  return 'interrupted';
+}
+
 export function historyFinishRun(historyRoot, runId, {
-  status = 'complete',
+  status = null,
   result = null,
   logs = null,
   events = null,
   generatedPlaybooks = null,
   config = null
 } = {}) {
-  if (!runId) return null;
+  if (!isSafeRunId(runId)) return null;
   const dir = historyRunDir(historyRoot, runId);
   ensureDir(dir);
   const meta = readJson(path.join(dir, 'metadata.json'), { runId });
-  meta.status = status;
+  meta.status = normalizeFinishStatus(status, result);
   meta.finishedAt = Date.now();
   meta.updatedAt = meta.finishedAt;
   meta.durationMs = meta.startedAt ? Math.max(0, meta.finishedAt - Number(meta.startedAt)) : null;
   if (result && typeof result === 'object') {
     meta.exitCode = result.exitCode;
-    const safe = { ...result };
-    delete safe.gitToken;
-    delete safe.oauth_token;
-    delete safe.vault_password;
-    writeJson(path.join(dir, 'result.json'), safe);
+    writeJson(path.join(dir, 'result.json'), safeResult(result));
   }
   writeJson(path.join(dir, 'metadata.json'), stripSecretsFromMeta(meta));
   if (logs != null) writeText(path.join(dir, 'bootstrap.log'), logs);
@@ -343,8 +606,8 @@ export function historyFinishRun(historyRoot, runId, {
  * Record a playbook execution under a parent Bootstrap run.
  */
 export function historyStartExecution(historyRoot, parentRunId, snapshot = {}) {
-  const parentDir = historyRunDir(historyRoot, parentRunId);
-  if (!fs.existsSync(parentDir)) {
+  const parentDir = isSafeRunId(parentRunId) ? historyRunDir(historyRoot, parentRunId) : null;
+  if (!parentDir || !fs.existsSync(parentDir)) {
     // Parent missing — create a top-level playbook job instead.
     return historyStartRun(historyRoot, {
       ...snapshot,
@@ -353,7 +616,8 @@ export function historyStartExecution(historyRoot, parentRunId, snapshot = {}) {
       parentRunId: null
     });
   }
-  const executionId = snapshot.executionId || snapshot.runId || `exec-${Date.now().toString(36)}`;
+  const requestedExecutionId = snapshot.executionId || snapshot.runId || `exec-${Date.now().toString(36)}`;
+  const executionId = isSafeRunId(requestedExecutionId) ? requestedExecutionId : `exec-${Date.now().toString(36)}`;
   const dir = path.join(parentDir, 'playbook-executions', executionId);
   ensureDir(dir);
   const meta = stripSecretsFromMeta({
@@ -365,29 +629,31 @@ export function historyStartExecution(historyRoot, parentRunId, snapshot = {}) {
     startedAt: snapshot.startedAt || Date.now(),
     updatedAt: Date.now(),
     steps: snapshot.steps || [],
-    serverPid: process.pid
+    serverPid: process.pid,
+    serverBootId: PROCESS_BOOT_ID
   });
   writeJson(path.join(dir, 'metadata.json'), meta);
   return { runId: executionId, executionId, parentRunId, dir, meta, nested: true };
 }
 
 export function historyFinishExecution(historyRoot, parentRunId, executionId, {
-  status = 'complete',
+  status = null,
   result = null,
   logs = null,
   events = null
 } = {}) {
+  if (!isSafeRunId(parentRunId) || !isSafeRunId(executionId)) return null;
   const dir = path.join(historyRunDir(historyRoot, parentRunId), 'playbook-executions', executionId);
   if (!fs.existsSync(dir)) {
     return historyFinishRun(historyRoot, executionId, { status, result, logs, events });
   }
   const meta = readJson(path.join(dir, 'metadata.json'), { executionId, parentRunId });
-  meta.status = status;
+  meta.status = normalizeFinishStatus(status, result);
   meta.finishedAt = Date.now();
   meta.updatedAt = meta.finishedAt;
   meta.durationMs = meta.startedAt ? Math.max(0, meta.finishedAt - Number(meta.startedAt)) : null;
   writeJson(path.join(dir, 'metadata.json'), stripSecretsFromMeta(meta));
-  if (result) writeJson(path.join(dir, 'result.json'), result);
+  if (result && typeof result === 'object') writeJson(path.join(dir, 'result.json'), safeResult(result));
   if (logs != null) writeText(path.join(dir, 'execution.log'), logs);
   if (events != null) writeText(path.join(dir, 'events.jsonl'), events);
   return meta;
@@ -411,8 +677,11 @@ export function pruneHistory(historyRoot, { retentionLimit = null } = {}) {
   const keepIds = new Set([...active, ...keepFinished].map((r) => r.runId));
   const removed = [];
   for (const run of finished.slice(keepFinished.length)) {
-    const dir = historyRunDir(historyRoot, run.runId);
     try {
+      const dir = historyRunDir(historyRoot, run.runId);
+      const runsDir = path.resolve(historyRunsDir(historyRoot));
+      // Only ever delete a direct child of runs/. Never follow a path out of it.
+      if (path.dirname(path.resolve(dir)) !== runsDir) throw new Error('refusing to delete outside runs/');
       fs.rmSync(dir, { recursive: true, force: true });
       removed.push(run.runId);
     } catch {
@@ -425,48 +694,229 @@ export function pruneHistory(historyRoot, { retentionLimit = null } = {}) {
   return { retained: index.runs.length, removed, retentionLimit: limit };
 }
 
+const ORPHAN_MESSAGE =
+  'Interrupted — Preflight server restarted while this run was active. '
+  + 'Ansible may have been killed. History preserves the last persisted logs.';
+
+function ownedByThisProcess(meta) {
+  return Boolean(meta?.serverBootId) && meta.serverBootId === PROCESS_BOOT_ID;
+}
+
+/** A result.json that was written at finish time and proves the run ended on its own. */
+function resultProvesFinished(result) {
+  if (!result || typeof result !== 'object' || result.orphanedAfterRestart) return false;
+  const status = String(result.status || '').toLowerCase();
+  const exit = result.exitCode === null || result.exitCode === undefined ? null : Number(result.exitCode);
+  return (status === 'complete' || status === 'failed') && exit !== null && Number.isFinite(exit);
+}
+
+function interruptMeta(dir, meta) {
+  const result = readJson(path.join(dir, 'result.json'), null);
+  if (resultProvesFinished(result)) {
+    // The process ended after writing its result but before the metadata update.
+    meta.status = normalizeFinishStatus(result.status, result);
+    meta.exitCode = result.exitCode;
+  } else {
+    const next = result && typeof result === 'object' ? { ...result } : {
+      status: 'interrupted',
+      exitCode: null,
+      error: ORPHAN_MESSAGE
+    };
+    next.status = 'interrupted';
+    next.orphanedAfterRestart = true;
+    next.error = next.error || ORPHAN_MESSAGE;
+    // Step 6 matches a restored result to its run by id and configuration fingerprint.
+    next.runId = next.runId || meta.runId || meta.executionId || null;
+    if (meta.fingerprintDigest && !next.fingerprintDigest) next.fingerprintDigest = meta.fingerprintDigest;
+    writeJson(path.join(dir, 'result.json'), next);
+    meta.status = 'interrupted';
+  }
+  meta.finishedAt = Date.now();
+  meta.updatedAt = meta.finishedAt;
+  meta.durationMs = meta.startedAt ? Math.max(0, meta.finishedAt - Number(meta.startedAt)) : null;
+  writeJson(path.join(dir, 'metadata.json'), stripSecretsFromMeta(meta));
+  return meta;
+}
+
 /**
- * After server restart: mark orphaned running runs as interrupted (do not invent success).
+ * After a server restart or container replacement: any run still "running" that this process did
+ * not start is marked interrupted (do not invent success). Playbook executions nested under a
+ * parent run are handled the same way.
  */
 export function reconcileOrphanedHistory(historyRoot) {
   const index = loadIndex(historyRoot);
   let changed = 0;
   index.runs = (index.runs || []).map((summary) => {
-    if (summary.status !== 'running') return summary;
+    if (!isSafeRunId(summary.runId)) return summary;
     const dir = historyRunDir(historyRoot, summary.runId);
+
+    // Nested executions first (the parent may be finished while an execution is still marked running).
+    const execRoot = path.join(dir, 'playbook-executions');
+    try {
+      for (const name of fs.existsSync(execRoot) ? fs.readdirSync(execRoot) : []) {
+        if (!isSafeRunId(name)) continue;
+        const edir = path.join(execRoot, name);
+        const em = readJson(path.join(edir, 'metadata.json'), null);
+        if (em && em.status === 'running' && !ownedByThisProcess(em)) {
+          interruptMeta(edir, em);
+          changed += 1;
+        }
+      }
+    } catch {
+      /* unreadable executions directory: leave it */
+    }
+
+    if (summary.status !== 'running') return summary;
     const meta = readJson(path.join(dir, 'metadata.json'), null);
     if (!meta || meta.status !== 'running') {
       return { ...summary, status: meta?.status || 'interrupted' };
     }
-    if (meta.serverPid && meta.serverPid === process.pid) return summary;
-    const message =
-      'Interrupted — Preflight server restarted while this run was active. '
-      + 'Ansible may have been killed. History preserves the last persisted logs.';
-    const result = readJson(path.join(dir, 'result.json'), null) || {
-      status: 'interrupted',
-      exitCode: null,
-      error: message,
-      orphanedAfterRestart: true
-    };
-    result.status = 'interrupted';
-    result.orphanedAfterRestart = true;
-    result.error = result.error || message;
-    writeJson(path.join(dir, 'result.json'), result);
-    meta.status = 'interrupted';
-    meta.finishedAt = Date.now();
-    meta.updatedAt = meta.finishedAt;
-    meta.durationMs = meta.startedAt ? Math.max(0, meta.finishedAt - Number(meta.startedAt)) : null;
-    writeJson(path.join(dir, 'metadata.json'), stripSecretsFromMeta(meta));
+    if (ownedByThisProcess(meta)) return summary;
+    interruptMeta(dir, meta);
     changed += 1;
     return {
       ...summary,
-      status: 'interrupted',
+      status: meta.status,
       finishedAt: meta.finishedAt,
       durationMs: meta.durationMs
     };
   });
   if (changed) saveIndex(historyRoot, index);
   return { changed };
+}
+
+function removeStaleTemps(dir, depth = 0) {
+  let removed = 0;
+  if (depth > 4) return removed;
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true });
+  } catch {
+    return removed;
+  }
+  for (const entry of entries) {
+    const full = path.join(dir, entry.name);
+    if (entry.isDirectory()) {
+      removed += removeStaleTemps(full, depth + 1);
+    } else if (/\.tmp$/.test(entry.name)) {
+      try {
+        fs.rmSync(full, { force: true });
+        removed += 1;
+      } catch {
+        /* best effort */
+      }
+    }
+  }
+  return removed;
+}
+
+/**
+ * Startup integrity pass. Validates the index (rebuilding it when corrupt or missing), drops index
+ * entries whose run is gone, adopts run directories the index forgot, removes leftover temp files
+ * and old stray directories that never got metadata. Never deletes a run that has readable metadata.
+ */
+export function repairHistory(historyRoot) {
+  const recoveryBefore = recoveryByRoot.get(historyRoot);
+  const index = loadIndex(historyRoot);
+  const recovery = recoveryByRoot.get(historyRoot);
+  const rebuiltNow = Boolean(recovery && recovery !== recoveryBefore);
+  const report = {
+    rebuilt: rebuiltNow,
+    reason: rebuiltNow ? recovery.reason : null,
+    dropped: 0,
+    adopted: 0,
+    skipped: rebuiltNow ? (recovery.skipped || 0) : 0,
+    tempRemoved: 0,
+    strayRemoved: 0
+  };
+  const known = new Set();
+  const kept = [];
+  for (const run of index.runs || []) {
+    const meta = isSafeRunId(run.runId)
+      ? readJson(path.join(historyRunDir(historyRoot, run.runId), 'metadata.json'), null)
+      : null;
+    if (!meta) {
+      report.dropped += 1;
+      continue;
+    }
+    known.add(run.runId);
+    kept.push(run);
+  }
+  const strayCutoff = Date.now() - STRAY_DIR_MIN_AGE_MS;
+  for (const name of listRunDirNames(historyRoot)) {
+    if (known.has(name)) continue;
+    const dir = historyRunDir(historyRoot, name);
+    const meta = readJson(path.join(dir, 'metadata.json'), null);
+    if (meta && typeof meta === 'object') {
+      kept.unshift(summaryFromMeta({ ...meta, runId: name }));
+      known.add(name);
+      report.adopted += 1;
+      index.nextJobNumber = Math.max(Number(index.nextJobNumber) || 1, (Number(meta.jobNumber) || 0) + 1);
+      continue;
+    }
+    try {
+      if (fs.statSync(dir).mtimeMs < strayCutoff) {
+        fs.rmSync(dir, { recursive: true, force: true });
+        report.strayRemoved += 1;
+      } else {
+        report.skipped += 1;
+      }
+    } catch {
+      /* leave it */
+    }
+  }
+  report.tempRemoved = removeStaleTemps(historyRunsDir(historyRoot)) + removeStaleTemps(historyRoot, 4);
+  const changed = report.rebuilt || report.dropped || report.adopted;
+  if (changed) {
+    index.runs = kept.sort((x, y) => Number(y.startedAt || 0) - Number(x.startedAt || 0));
+    saveIndex(historyRoot, index);
+  }
+  return report;
+}
+
+/**
+ * Newest top-level Bootstrap run that is no longer running, for rebuilding Step 6 state after a
+ * container replacement when /workspace/runs (the working directory) is gone.
+ * Returns sanitized logs/events/result exactly as persisted.
+ */
+export function loadLatestFinishedBootstrapRun(historyRoot) {
+  const index = loadIndex(historyRoot);
+  const candidates = (index.runs || [])
+    .filter((r) => (r.kind || 'bootstrap') === 'bootstrap' && !r.parentRunId && TERMINAL_STATUSES.has(r.status))
+    .sort((a, b) => Number(b.startedAt || 0) - Number(a.startedAt || 0));
+  for (const candidate of candidates) {
+    const detail = getHistoryRun(historyRoot, candidate.runId);
+    if (!detail?.metadata) continue;
+    const meta = detail.metadata;
+    const result = detail.result && typeof detail.result === 'object' ? detail.result : null;
+    return {
+      runId: candidate.runId,
+      meta: {
+        runId: candidate.runId,
+        status: meta.status,
+        mode: meta.mode || 'bootstrap',
+        startedAt: meta.startedAt || null,
+        finishedAt: meta.finishedAt || null,
+        fingerprintDigest: meta.fingerprintDigest || null,
+        selectedComponents: meta.selectedComponents || [],
+        selectedComponentApps: meta.selectedComponentApps || [],
+        environment: meta.environment || '',
+        title: meta.title || ''
+      },
+      logs: detail.logs || '',
+      events: detail.events || '',
+      // The metadata status is authoritative (a reconciled run reads "interrupted" even if an
+      // older result.json said otherwise).
+      result: {
+        ...(result || { exitCode: meta.exitCode ?? null }),
+        status: meta.status,
+        runId: result?.runId || candidate.runId,
+        mode: result?.mode || meta.mode || 'bootstrap',
+        fingerprintDigest: result?.fingerprintDigest ?? meta.fingerprintDigest ?? null
+      }
+    };
+  }
+  return null;
 }
 
 /**
@@ -555,11 +1005,22 @@ export function listHistoryRuns(historyRoot, {
     total: runs.length,
     retained: (index.runs || []).length,
     retentionLimit: settings.retentionLimit,
-    historyRoot
+    historyRoot,
+    ...(recoveryByRoot.get(historyRoot)
+      ? (() => {
+        const rec = recoveryByRoot.get(historyRoot);
+        return {
+          notice: `Run History index was ${rec.reason === 'index-missing' ? 'missing' : 'unreadable'} `
+            + `and was rebuilt from ${rec.recovered} saved run(s)`
+            + `${rec.skipped ? `; ${rec.skipped} unreadable run folder(s) were skipped` : ''}.`
+        };
+      })()
+      : {})
   };
 }
 
 export function getHistoryRun(historyRoot, runId) {
+  if (!isSafeRunId(runId)) return null;
   const dir = historyRunDir(historyRoot, runId);
   if (!fs.existsSync(dir)) return null;
   const metadata = readJson(path.join(dir, 'metadata.json'), null);

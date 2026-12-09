@@ -384,7 +384,9 @@ test('AutoShift-managed bare metal needs a full version, BMC addresses and secre
     autoshift: { ...goodAutoshift, openshift_patch_version: '4.21.1' },
     nodes: nodes(3, { bmc: true })
   }));
-  assert.ok(mismatch.errors.some((error) => /does not match the 4\.20/.test(error)));
+  // O4.3: a legacy Option C value that disagrees with the selector is a conflict to resolve.
+  assert.ok(mismatch.errors.some((error) => /selector says 4\.20 but an earlier Option C setting says 4\.21\.1/.test(error)));
+  assert.ok(mismatch.missing.includes('OpenShift release conflict'));
 
   const good = validateInstallMethod(source({
     install_method: INSTALL_METHOD_AUTOSHIFT,

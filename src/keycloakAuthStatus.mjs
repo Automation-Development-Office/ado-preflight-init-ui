@@ -16,13 +16,24 @@
  * Plus `disabled` when the method is not switched on.
  *
  * AAP never returns the client secret, so a match never proves the secret. That is reported,
- * not hidden.
+ * not hidden: every result carries `secretConfirmed: false`, and an Applied result says so.
+ *
+ * "Applied" is claimed only when AAP answered and every setting it returned matches. When AAP
+ * cannot be read the status says "Applied status unknown" and why, and `appliedKnown` is false:
+ *   unauthorized  AAP rejected the credentials (HTTP 401).
+ *   forbidden     AAP refused this account the read (HTTP 403).
+ *   unavailable   AAP has no Gateway authenticators API (HTTP 404).
+ *   unreachable   No HTTP answer (network, timeout, certificate).
+ *   error         Any other HTTP answer.
+ *   unreadable    The answer was not an authenticator list.
+ *   unverifiable  AAP returned the authenticator but left out, or masked, a setting that
+ *                 would have to be compared, so a match cannot be claimed.
  *
  * The AAP read (GET only) is done by the server. This file builds the one path it may read,
  * and compares what came back with the form.
  */
 
-import { normalizePublicKey } from './keycloakDiscovery.mjs';
+import { normalizePublicKey } from './keycloakShared.mjs';
 
 export const AUTH_STATE = Object.freeze({
   disabled: 'disabled',
@@ -138,28 +149,49 @@ function remoteValue(configuration, name) {
   return configuration?.[name];
 }
 
+/** AAP masks write-only values as this. Not a value to compare. */
+const MASKED = '$encrypted$';
+const notReturned = (value) => value === undefined || value === null || value === MASKED;
+
 /**
  * Compare the AAP authenticator list (the body of GET /api/gateway/v1/authenticators/?slug=...)
  * with the form. Reports which settings differ by name only. No values.
  *
- * @returns {{ state: 'absent'|'matches'|'differs'|'unreadable', differences: string[], secretVerified: false }}
+ * A setting AAP did not return (missing, null or masked) is never a match. It is listed in
+ * `unverifiable`. A real difference outranks that: `differs` is certain, `matches` needs every
+ * compared setting to have been read.
+ *
+ * @returns {{ state: 'absent'|'matches'|'differs'|'unverifiable'|'unreadable', differences: string[], unverifiable: string[], secretVerified: false }}
  */
 export function compareAuthenticator(config, body) {
-  if (!body || typeof body !== 'object' || !Array.isArray(body.results)) {
-    return { state: 'unreadable', differences: [], secretVerified: false };
-  }
+  const result = (state, differences = [], unverifiable = []) => ({ state, differences, unverifiable, secretVerified: false });
+  if (!body || typeof body !== 'object' || !Array.isArray(body.results)) return result('unreadable');
   const wanted = desiredAuthenticator(config);
   const found = body.results.filter((entry) => entry && typeof entry === 'object' && entry.slug === wanted.slug);
-  if (!found.length) return { state: 'absent', differences: [], secretVerified: false };
+  if (!found.length) return result('absent');
 
   const entry = found[0];
   const differences = [];
-  if (entry.type && entry.type !== wanted.type) differences.push('Authenticator type');
-  if (entry.enabled !== true) differences.push('Enabled');
-  const configuration = entry.configuration && typeof entry.configuration === 'object' ? entry.configuration : {};
+  const unverifiable = [];
+  if (notReturned(entry.type)) unverifiable.push('Authenticator type');
+  else if (entry.type !== wanted.type) differences.push('Authenticator type');
+  if (typeof entry.enabled !== 'boolean') unverifiable.push('Enabled');
+  else if (entry.enabled !== true) differences.push('Enabled');
+
+  const configuration = entry.configuration && typeof entry.configuration === 'object' && !Array.isArray(entry.configuration)
+    ? entry.configuration
+    : null;
   COMPARED.forEach(([name, label]) => {
+    if (!configuration) {
+      unverifiable.push(label);
+      return;
+    }
     const remote = remoteValue(configuration, name);
     const local = wanted.configuration[name];
+    if (name !== 'VERIFY_SSL' && notReturned(remote)) {
+      unverifiable.push(label);
+      return;
+    }
     if (name === 'PUBLIC_KEY') {
       const a = normalizePublicKey(remote);
       const b = normalizePublicKey(local);
@@ -172,8 +204,21 @@ export function compareAuthenticator(config, body) {
     }
     if (text(remote) !== text(local)) differences.push(label);
   });
-  return { state: differences.length ? 'differs' : 'matches', differences, secretVerified: false };
+  if (differences.length) return result('differs', differences, unverifiable);
+  return unverifiable.length ? result('unverifiable', [], unverifiable) : result('matches');
 }
+
+/** Remote states that mean AAP was not read, or not read completely. Applied status is unknown. */
+const UNKNOWN_REMOTE = Object.freeze({
+  unauthorized: 'AAP rejected the credentials.',
+  forbidden: 'AAP does not let this account read authenticators.',
+  denied: 'AAP refused the credentials for reading authenticators.',
+  unavailable: 'This AAP has no Gateway authenticators API.',
+  unreachable: 'AAP could not be reached.',
+  error: 'AAP answered with an error.',
+  unreadable: 'AAP answered, but not with an authenticator list.',
+  unverifiable: 'AAP did not return every setting that has to be compared.'
+});
 
 /**
  * @param {object} args
@@ -181,16 +226,19 @@ export function compareAuthenticator(config, body) {
  * @param {object} [args.aap]       the form's aap block (for the General prerequisites)
  * @param {{ state: string, differences?: string[], message?: string, signature?: string }|null} [args.remote]
  *   the last AAP check, or null when none was made. Ignored when its signature no longer matches the form.
- * @returns {{ state: string, label: string, detail: string, missing: string[], errors: string[], notes: string[] }}
+ * @returns {{ state: string, label: string, detail: string, missing: string[], errors: string[], notes: string[], appliedKnown: boolean, secretConfirmed: false }}
+ *   `appliedKnown` is true only when AAP was read and gave a definite answer (applied, differs or absent).
  */
 export function deriveKeycloakAuthStatus({ config = {}, aap = {}, remote = null } = {}) {
   const notes = [];
+  const base = { appliedKnown: false, secretConfirmed: false };
   if (config.enabled !== true) {
-    return { state: AUTH_STATE.disabled, label: AUTH_STATE_LABEL.disabled, detail: 'Keycloak OIDC authentication is not switched on.', missing: [], errors: [], notes };
+    return { ...base, state: AUTH_STATE.disabled, label: AUTH_STATE_LABEL.disabled, detail: 'Keycloak OIDC authentication is not switched on.', missing: [], errors: [], notes };
   }
   const { missing, errors } = validateKeycloakOidc(config);
   const prerequisites = aapPrerequisites(aap);
   const make = (state, detail, extra = {}) => ({
+    ...base, ...(extra.known ? { appliedKnown: true } : {}),
     state, label: AUTH_STATE_LABEL[state], detail, missing: extra.missing || [], errors: extra.errors || [], notes
   });
 
@@ -203,14 +251,25 @@ export function deriveKeycloakAuthStatus({ config = {}, aap = {}, remote = null 
   const current = remote && remote.signature === authenticatorSignature(config) ? remote : null;
   if (current?.state === 'matches') {
     notes.push('AAP does not return the client secret, so the secret itself is not confirmed.');
-    return make(AUTH_STATE.applied, 'AAP has an authenticator with this slug and its settings match this form.');
+    return make(
+      AUTH_STATE.applied,
+      'AAP has an authenticator with this slug and every setting AAP returned matches this form. The client secret is not confirmed: AAP never returns it.',
+      { known: true }
+    );
   }
   if (current?.state === 'differs') {
-    return make(AUTH_STATE.needsAttention, `AAP has an authenticator with this slug that differs: ${(current.differences || []).join(', ') || 'settings'}. Apply to update it.`);
+    return make(AUTH_STATE.needsAttention, `AAP has an authenticator with this slug that differs: ${(current.differences || []).join(', ') || 'settings'}. Apply to update it.`, { known: true });
   }
   if (current?.state === 'absent') {
-    return make(AUTH_STATE.readyToApply, 'All required values are present. AAP has no authenticator with this slug yet.');
+    return make(AUTH_STATE.readyToApply, 'All required values are present. AAP has no authenticator with this slug yet.', { known: true });
   }
-  if (current && current.message) notes.push(`AAP was not checked: ${current.message}`);
-  return make(AUTH_STATE.readyToApply, 'All required values are present. Not applied: AAP has not been checked.');
+  if (current && UNKNOWN_REMOTE[current.state]) {
+    let reason = current.message || UNKNOWN_REMOTE[current.state];
+    if (current.state === 'unverifiable' && Array.isArray(current.unverifiable) && current.unverifiable.length) {
+      reason = `${UNKNOWN_REMOTE.unverifiable} Not returned: ${current.unverifiable.join(', ')}.`;
+    }
+    notes.push(`AAP was not checked successfully: ${reason}`);
+    return make(AUTH_STATE.readyToApply, `All required values are present. Applied status unknown: ${reason}`);
+  }
+  return make(AUTH_STATE.readyToApply, 'All required values are present. Applied status unknown: AAP has not been checked.');
 }

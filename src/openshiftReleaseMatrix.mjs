@@ -1,20 +1,30 @@
 /**
- * OpenShift release and CPU architecture matrix for the Agent-Based Installer (O2).
+ * OpenShift release and CPU architecture matrix for the Agent-Based Installer.
  *
  * One place says which OpenShift releases and architectures Preflight generates
  * installation files for, which fields each release uses, and what each claim rests on.
  * Nothing here reads a registry, runs openshift-install or runs oc-mirror. It is pure.
  *
- * Supported range (narrow on purpose): 4.18, 4.19, 4.20.
- *   below 4.18    refused. The field rules below were read for 4.18 to 4.20 only.
- *   4.21 or later accepted with a warning. It uses the newest verified field set
- *                 (4.20) and Preflight says it has not verified that release.
+ * The release catalog (openshiftReleaseCatalog.mjs) says which releases exist, which is the
+ * newest and what Red Hat's lifecycle says. THIS file says which of them Preflight has
+ * validated. A catalog refresh can add patch releases and a newer minor. It can never make a
+ * release validated: only a profile below does that.
+ *
+ * Validated range (from RELEASE_PROFILES): 4.18, 4.19, 4.20, 4.21, 4.22 and 5.0.
+ *   below 4.18    refused. The field rules below were read for 4.18 and later only.
+ *   a release newer than the newest profile, or between profiles with none of its own,
+ *                 accepted with a warning. It uses the nearest earlier verified field set and
+ *                 Preflight says it has not verified that release.
  *
  * Every rule carries `status`:
  *   verified    read in the Red Hat documentation, or in the upstream source, on the date
- *               in EVIDENCE_RETRIEVED. The evidence ids point at EVIDENCE.
+ *               in EVIDENCE_RETRIEVED (or the date on the evidence entry). The evidence ids
+ *               point at EVIDENCE.
  *   unverified  a choice Preflight makes that no source read for this phase confirms.
  *               It is shown as such. It is never presented as proven.
+ *
+ * "Validated" means the generated files were compared with the Red Hat documentation for that
+ * release. It does not mean openshift-install was run: Preflight never runs it.
  *
  * Golden YAML files are not evidence. They pin what Preflight writes. They do not show
  * that an installer accepts it.
@@ -22,6 +32,8 @@
 
 export const RELEASE_MATRIX_FORMAT = 1;
 export const EVIDENCE_RETRIEVED = '2026-11-27';
+/** The date the 4.21, 4.22 and 5.0 documentation, the lifecycle API and the mirror listings were read (entries marked retrieved). */
+export const RELEASE_EVIDENCE_RETRIEVED = '2026-12-07';
 
 const RH = 'https://docs.redhat.com/en/documentation/openshift_container_platform';
 const ABI = 'installing_an_on-premise_cluster_with_the_agent-based_installer';
@@ -72,6 +84,78 @@ export const EVIDENCE = Object.freeze({
     url: `${RH}/4.18/html/configuring_network_settings/configuring-a-custom-pki`,
     kind: 'red-hat-docs'
   },
+  'rh-421-abi-install': {
+    title: 'Agent-based Installer: installing a cluster with customizations (4.21)',
+    url: `${RH}/4.21/html/${ABI}/installing-with-agent-based-installer`,
+    kind: 'red-hat-docs',
+    retrieved: '2026-12-07'
+  },
+  'rh-421-abi-params': {
+    title: 'Agent-based Installer: installation configuration parameters (4.21)',
+    url: `${RH}/4.21/html/${ABI}/installation-config-parameters-agent`,
+    kind: 'red-hat-docs',
+    retrieved: '2026-12-07'
+  },
+  'rh-422-abi-install': {
+    title: 'Agent-based Installer: installing a cluster with customizations (4.22)',
+    url: `${RH}/4.22/html/${ABI}/installing-with-agent-based-installer`,
+    kind: 'red-hat-docs',
+    retrieved: '2026-12-07'
+  },
+  'rh-422-abi-params': {
+    title: 'Agent-based Installer: installation configuration parameters (4.22)',
+    url: `${RH}/4.22/html/${ABI}/installation-config-parameters-agent`,
+    kind: 'red-hat-docs',
+    retrieved: '2026-12-07'
+  },
+  'rh-50-abi-install': {
+    title: 'Agent-based Installer: installing a cluster with customizations (5.0)',
+    url: `${RH}/5.0/html/${ABI}/installing-with-agent-based-installer`,
+    kind: 'red-hat-docs',
+    retrieved: '2026-12-07'
+  },
+  'rh-50-abi-prepare': {
+    title: 'Agent-based Installer: preparing to install, requirements and validation checks (5.0)',
+    url: `${RH}/5.0/html/${ABI}/preparing-to-install-with-agent-based-installer`,
+    kind: 'red-hat-docs',
+    retrieved: '2026-12-07'
+  },
+  'rh-50-abi-params': {
+    title: 'Agent-based Installer: installation configuration parameters (5.0)',
+    url: `${RH}/5.0/html/${ABI}/installation-config-parameters-agent`,
+    kind: 'red-hat-docs',
+    retrieved: '2026-12-07'
+  },
+  'rh-422-ocmirror-v2': {
+    title: 'Disconnected environments: oc-mirror plugin v2 (4.22)',
+    url: `${RH}/4.22/html/disconnected_environments/about-installing-oc-mirror-v2`,
+    kind: 'red-hat-docs',
+    retrieved: '2026-12-07'
+  },
+  'rh-50-ocmirror': {
+    title: 'Disconnected environments: mirroring images by using oc-mirror plugin v2 (5.0)',
+    url: `${RH}/5.0/html/disconnected_environments/mirroring-images-by-using-oc-mirror-plugin`,
+    kind: 'red-hat-docs',
+    retrieved: '2026-12-07'
+  },
+  'rh-lifecycle-api': {
+    title: 'Red Hat product life cycles: OpenShift Container Platform (general availability and support dates)',
+    url: 'https://access.redhat.com/product-life-cycles/api/v1/products?name=OpenShift%20Container%20Platform%204',
+    kind: 'red-hat-api',
+    retrieved: '2026-12-07'
+  },
+  'rh-update-graph': {
+    title: 'OpenShift update graph (Cincinnati): the stable channel lists the releases Red Hat publishes',
+    url: 'https://api.openshift.com/api/upgrades_info/v1/graph?channel=stable-5.0&arch=amd64',
+    kind: 'red-hat-api',
+    retrieved: '2026-12-07'
+  },
+  'rh-mirror-clients': {
+    title: 'Red Hat mirror: OpenShift client tools by release (openshift-install, oc)',
+    url: 'https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/',
+    kind: 'red-hat-mirror',
+    retrieved: '2026-12-07'
+  },
   'upstream-installer-6235': {
     title: 'openshift/installer pull request 6235: add imageDigestSources, deprecate imageContentSources',
     url: 'https://github.com/openshift/installer/pull/6235',
@@ -84,7 +168,7 @@ export const EVIDENCE = Object.freeze({
   }
 });
 
-/** CPU architectures the install-config `architecture` field accepts (4.18 to 4.20 docs). */
+/** CPU architectures the install-config `architecture` field accepts (4.18 to 5.0 docs). */
 export const ARCHITECTURES = Object.freeze(['amd64', 'arm64', 'ppc64le', 's390x']);
 export const DEFAULT_ARCHITECTURE = 'amd64';
 
@@ -97,13 +181,13 @@ export const COMPATIBILITY_RULES = Object.freeze([
     id: 'sno-platform-none',
     status: 'verified',
     statement: 'A single-node cluster sets platform to none. A multi-node cluster may use baremetal, vsphere or none.',
-    evidence: ['rh-418-abi-install', 'rh-418-abi-prepare', 'rh-420-abi-install']
+    evidence: ['rh-418-abi-install', 'rh-418-abi-prepare', 'rh-420-abi-install', 'rh-422-abi-install', 'rh-50-abi-install', 'rh-50-abi-prepare']
   },
   {
     id: 'vips-plural-baremetal',
     status: 'verified',
     statement: 'The baremetal platform takes apiVIPs and ingressVIPs (lists). Both must be set for bare metal and vSphere.',
-    evidence: ['rh-418-abi-install', 'rh-418-abi-prepare', 'rh-419-abi-install', 'rh-420-abi-install']
+    evidence: ['rh-418-abi-install', 'rh-418-abi-prepare', 'rh-419-abi-install', 'rh-420-abi-install', 'rh-421-abi-install', 'rh-422-abi-install', 'rh-50-abi-install']
   },
   {
     id: 'vips-not-for-none',
@@ -115,7 +199,7 @@ export const COMPATIBILITY_RULES = Object.freeze([
     id: 'architecture-values',
     status: 'verified',
     statement: 'compute and controlPlane architecture accept amd64, arm64, ppc64le and s390x. All pools use the same value. Connected and disconnected installs are listed for all four.',
-    evidence: ['rh-418-abi-params', 'rh-418-abi-prepare', 'rh-420-abi-params']
+    evidence: ['rh-418-abi-params', 'rh-418-abi-prepare', 'rh-420-abi-params', 'rh-421-abi-params', 'rh-422-abi-params', 'rh-50-abi-params']
   },
   {
     id: 'architecture-single-payload',
@@ -132,13 +216,13 @@ export const COMPATIBILITY_RULES = Object.freeze([
   {
     id: 'mirror-key-imagecontentsources',
     status: 'verified',
-    statement: 'The Agent-based Installer documentation for 4.18, 4.19 and 4.20 writes the mirror configuration as install-config imageContentSources.',
-    evidence: ['rh-418-abi-install', 'rh-419-abi-install', 'rh-420-abi-install', 'rh-418-abi-params', 'rh-420-abi-params']
+    statement: 'The Agent-based Installer documentation for 4.18, 4.19, 4.20, 4.21, 4.22 and 5.0 writes the mirror configuration as install-config imageContentSources.',
+    evidence: ['rh-418-abi-install', 'rh-419-abi-install', 'rh-420-abi-install', 'rh-418-abi-params', 'rh-420-abi-params', 'rh-421-abi-install', 'rh-421-abi-params', 'rh-422-abi-install', 'rh-422-abi-params', 'rh-50-abi-install', 'rh-50-abi-params']
   },
   {
     id: 'mirror-key-imagedigestsources',
     status: 'unverified',
-    statement: 'The installer also accepts imageDigestSources and deprecates imageContentSources, and refuses both together (upstream pull request). The Red Hat Agent-based Installer pages read for this phase do not list imageDigestSources, so it is offered as an option and not made the default.',
+    statement: 'The installer also accepts imageDigestSources and deprecates imageContentSources, and refuses both together (upstream pull request). The Red Hat Agent-based Installer pages read for this phase (4.18 to 5.0) do not list imageDigestSources, so it is offered as an option and not made the default.',
     evidence: ['upstream-installer-6235']
   },
   {
@@ -150,7 +234,7 @@ export const COMPATIBILITY_RULES = Object.freeze([
   {
     id: 'trust-policy-default-always',
     status: 'unverified',
-    statement: 'For a disconnected install with a trust bundle, Preflight writes additionalTrustBundlePolicy Always so the registry CA reaches the cluster-wide trust store. Red Hat documents the parameter. The choice of Always as the default is Preflight\'s, and you can override it.',
+    statement: 'Whether a disconnected install with a trust bundle needs additionalTrustBundlePolicy Always depends on whether the cluster uses a proxy and on what must trust the mirror CA after installation. Nothing Preflight has read decides it, so Preflight does not choose Always for you: it leaves the field out (installer default Proxyonly) until you choose a value, and the readiness result says a decision is needed. Earlier Preflight versions wrote Always automatically.',
     evidence: ['rh-418-custom-pki']
   },
   {
@@ -202,6 +286,48 @@ export const COMPATIBILITY_RULES = Object.freeze([
     evidence: []
   },
   {
+    id: 'abi-field-set-421-to-50',
+    status: 'verified',
+    statement: 'The install-config and agent-config parameters Preflight writes (platform, apiVIPs, ingressVIPs, networking, imageContentSources, architecture, rendezvousIP, hosts, interfaces, rootDeviceHints, bonds) are listed the same way in the 4.20, 4.21, 4.22 and 5.0 Agent-based Installer pages. Compared page text on 2026-12-07: the differences were unrelated parameters (cloud platforms, vSphere zones, osImageStream, network observability, two-node fencing).',
+    evidence: ['rh-420-abi-params', 'rh-421-abi-params', 'rh-422-abi-params', 'rh-50-abi-params', 'rh-420-abi-install', 'rh-421-abi-install', 'rh-422-abi-install', 'rh-50-abi-install']
+  },
+  {
+    id: 'ocmirror-v2alpha1-421-50',
+    status: 'verified',
+    statement: 'The 4.21, 4.22 and 5.0 oc-mirror plugin v2 pages still describe ImageSetConfiguration v2alpha1 with mirror.platform.channels (minVersion, maxVersion), operators, additionalImages and helm, and still run as oc mirror --v2. storageConfig appears on the 5.0 page only in the v1-to-v2 migration section, where it must be removed.',
+    evidence: ['rh-422-ocmirror-v2', 'rh-50-ocmirror']
+  },
+  {
+    id: 'ocmirror-platforms-50',
+    status: 'verified',
+    statement: 'oc-mirror v2 2.0.0 (OpenShift 5.0) adds mirror.platform.platforms (os and architecture entries, sparse manifests). It replaces mirror.platform.architectures, which is deprecated but still accepted; the two are mutually exclusive, and platforms does not take the value multi. Sparse manifests need a target registry that supports them. Preflight keeps writing architectures (omitted for amd64) because it cannot tell whether your registry supports sparse manifests.',
+    evidence: ['rh-50-ocmirror']
+  },
+  {
+    id: 'ocmirror-download-console',
+    status: 'verified',
+    statement: 'The 4.22 and 5.0 documentation download the oc-mirror plugin from the Downloads page of the Red Hat Hybrid Cloud Console (OpenShift disconnected installation tools), and verify it with oc mirror --v2 --help. Preflight gives no direct oc-mirror archive link for 5.0 because the Red Hat mirror directory for 5.0 holds no oc-mirror archive.',
+    evidence: ['rh-422-ocmirror-v2', 'rh-50-ocmirror', 'rh-mirror-clients']
+  },
+  {
+    id: 'installer-download-mirror',
+    status: 'verified',
+    statement: 'Red Hat publishes openshift-install and oc per exact release at https://mirror.openshift.com/pub/openshift-v4/<arch>/clients/ocp/<release>/ (listing read 2026-12-07 for 5.0.3, the stable-4.22, stable-4.21 and stable-4.18 directories). A minor version resolves only through the stable-<minor> directory, which names whatever release is newest on the day of download.',
+    evidence: ['rh-mirror-clients']
+  },
+  {
+    id: 'release-catalog-source',
+    status: 'verified',
+    statement: 'General availability and support dates come from the Red Hat product life cycle API; the releases in a minor come from the stable channel of the OpenShift update graph. Both were read on 2026-12-07 for the bundled catalog. A refreshed catalog can add releases and a newer minor. It does not make a release validated.',
+    evidence: ['rh-lifecycle-api', 'rh-update-graph']
+  },
+  {
+    id: 'ibmz-kvm-50',
+    status: 'verified',
+    statement: 'OpenShift 5.0.0 has a known issue that affects Agent-based Installer deployments for IBM Z (s390x) clusters on RHEL KVM. It is resolved in 5.0.1; use 5.0.1 or later. On IBM Z the minimum memory is 24 GB RAM per host instead of 16 GB.',
+    evidence: ['rh-50-abi-install', 'rh-50-abi-prepare']
+  },
+  {
     id: 'installer-release-pairing',
     status: 'unverified',
     statement: 'The installer and the release are expected to be the same minor version. Preflight compares the installer version you declare. It does not run openshift-install to read it.',
@@ -223,16 +349,21 @@ const SHARED_INSTALL_CONFIG = Object.freeze({
   mirrorKeysAccepted: Object.freeze(['imageContentSources', 'imageDigestSources']),
   trustPolicyConfigurable: true,
   trustPolicyKey: 'additionalTrustBundlePolicy',
-  trustPolicyDefault: 'Proxyonly',
-  trustPolicyDisconnectedDefault: 'Always'
+  trustPolicyDefault: 'Proxyonly'
 });
 
+/**
+ * `support: 'supported'` means Preflight validated artifact generation for the release against
+ * Red Hat documentation (see the header). `cautions` are facts about a release that change what
+ * a person should do; they are shown as warnings when they apply. `notes` are for the contract
+ * page only.
+ */
 export const RELEASE_PROFILES = Object.freeze([
   {
     minor: '4.18',
     support: 'supported',
     evidence: ['rh-418-abi-install', 'rh-418-abi-prepare', 'rh-418-abi-params', 'rh-418-ocmirror-v2', 'rh-418-relnotes-installer'],
-    note: 'The release the lab runs. Every rule above was read in the 4.18 documentation.',
+    note: 'The release the lab ran first. Every rule above was read in the 4.18 documentation.',
     installConfig: SHARED_INSTALL_CONFIG
   },
   {
@@ -248,10 +379,60 @@ export const RELEASE_PROFILES = Object.freeze([
     evidence: ['rh-420-abi-install', 'rh-420-abi-params', 'rh-418-ocmirror-v2'],
     note: 'Agent-based Installer pages read for 4.20. The oc-mirror v2 and trust pages were read for 4.18 and applied to 4.20.',
     installConfig: SHARED_INSTALL_CONFIG
+  },
+  {
+    minor: '4.21',
+    support: 'supported',
+    evidence: ['rh-421-abi-install', 'rh-421-abi-params', 'rh-422-ocmirror-v2', 'rh-418-relnotes-installer'],
+    note: 'Agent-based Installer pages read for 4.21 on 2026-12-07 and compared with 4.20: no parameter Preflight writes changed. oc-mirror v2 read for 4.21 through the 4.22 page (same text).',
+    installConfig: SHARED_INSTALL_CONFIG
+  },
+  {
+    minor: '4.22',
+    support: 'supported',
+    evidence: ['rh-422-abi-install', 'rh-422-abi-params', 'rh-422-ocmirror-v2', 'rh-418-relnotes-installer'],
+    note: 'Agent-based Installer pages and oc-mirror v2 read for 4.22 on 2026-12-07. New in the pages: osImageStream (Technology Preview) and two-node clusters with fencing. Preflight writes neither.',
+    installConfig: SHARED_INSTALL_CONFIG
+  },
+  {
+    minor: '5.0',
+    support: 'supported',
+    evidence: ['rh-50-abi-install', 'rh-50-abi-prepare', 'rh-50-abi-params', 'rh-50-ocmirror', 'rh-418-relnotes-installer'],
+    note: 'Agent-based Installer pages and oc-mirror v2 read for 5.0 on 2026-12-07 and compared with 4.22: no parameter Preflight writes changed. RHEL CoreOS is 10.x; the node operating system stream is not a field Preflight writes.',
+    installConfig: SHARED_INSTALL_CONFIG,
+    cautions: Object.freeze([
+      {
+        id: 'ibmz-kvm-50',
+        appliesTo: { architecture: 's390x', versionMatches: /^5\.0(?:\.0)?$/ },
+        severity: 'warn',
+        text: 'OpenShift 5.0.0 has a known Agent-based Installer issue on IBM Z (s390x) clusters on RHEL KVM, resolved in 5.0.1. Use 5.0.1 or later. IBM Z hosts need at least 24 GB RAM.',
+        evidence: ['rh-50-abi-install', 'rh-50-abi-prepare']
+      },
+      {
+        id: 'ocmirror-architectures-deprecated-50',
+        appliesTo: { architectureNot: 'amd64' },
+        severity: 'info',
+        text: 'oc-mirror v2 for 5.0 deprecates mirror.platform.architectures in favour of platforms (sparse manifests, which need a target registry that supports them). Preflight still writes architectures; it is accepted.',
+        evidence: ['rh-50-ocmirror']
+      }
+    ])
   }
 ]);
 
-export const SUPPORTED_RELEASE_RANGE = Object.freeze({ first: '4.18', last: '4.20' });
+/** Minor versions Preflight has validated, oldest first. */
+export const VALIDATED_MINORS = Object.freeze(RELEASE_PROFILES.filter((p) => p.support === 'supported').map((p) => p.minor));
+
+/** { first, last } of the validated minors. Kept for callers that print a range. */
+export const SUPPORTED_RELEASE_RANGE = Object.freeze({
+  first: RELEASE_PROFILES[0].minor,
+  last: RELEASE_PROFILES[RELEASE_PROFILES.length - 1].minor
+});
+
+/** "4.18, 4.19, 4.20, 4.21, 4.22 and 5.0" for messages. Derived, never typed. */
+export function validatedReleaseList() {
+  const list = [...VALIDATED_MINORS];
+  return list.length > 1 ? `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}` : list.join('');
+}
 
 const VERSION = /^(\d+)\.(\d+)(?:\.(\d+)(?:-([0-9A-Za-z.]+))?)?$/;
 
@@ -283,49 +464,61 @@ function compareMinor(a, b) {
 
 /**
  * The profile that applies to a release.
+ *
+ *   supported    the minor has its own validated profile.
+ *   unverified   newer than a validated profile, or a minor with no profile between two that
+ *                have one (a minor Red Hat has not released, or one Preflight has not read). The
+ *                nearest earlier profile's fields are used and the message says so.
+ *   unsupported  older than the first validated minor.
+ *   invalid      not a version.
+ *
  * @returns {{ status: 'supported'|'unverified'|'unsupported'|'invalid', profile: object|null, release: object|null, message: string }}
  */
 export function selectReleaseProfile(version) {
   const release = parseRelease(version);
+  const example = `a minor version such as ${SUPPORTED_RELEASE_RANGE.last} or an exact release of it`;
   if (!release) {
     return {
       status: 'invalid',
       profile: null,
       release: null,
       message: text(version)
-        ? `OpenShift version "${text(version)}" is not a release. Use 4.18 or a full release such as 4.18.5.`
-        : 'OpenShift version is required. Use 4.18 or a full release such as 4.18.5.'
+        ? `OpenShift version "${text(version)}" is not a release. Use ${example}.`
+        : `OpenShift version is required. Use ${example}.`
     };
   }
   const first = parseRelease(SUPPORTED_RELEASE_RANGE.first);
-  const last = parseRelease(SUPPORTED_RELEASE_RANGE.last);
   if (compareMinor(release, first) < 0) {
     return {
       status: 'unsupported',
       profile: null,
       release,
-      message: `OpenShift ${release.minorKey} is older than the releases Preflight generates installation files for (${SUPPORTED_RELEASE_RANGE.first} to ${SUPPORTED_RELEASE_RANGE.last}). The field rules were read for those releases only.`
+      message: `OpenShift ${release.minorKey} is older than the releases Preflight generates installation files for (${validatedReleaseList()}). The field rules were read for those releases only.`
     };
   }
-  if (compareMinor(release, last) > 0) {
-    const newest = RELEASE_PROFILES[RELEASE_PROFILES.length - 1];
-    return {
-      status: 'unverified',
-      profile: newest,
-      release,
-      message: `OpenShift ${release.minorKey} is newer than the releases Preflight has verified (${SUPPORTED_RELEASE_RANGE.first} to ${SUPPORTED_RELEASE_RANGE.last}). The ${newest.minor} field set is used. Check the ${release.minorKey} install-config parameters before you install.`
-    };
-  }
-  const profile = RELEASE_PROFILES.find((entry) => entry.minor === release.minorKey) || null;
-  if (!profile) {
-    return {
-      status: 'unsupported',
-      profile: null,
-      release,
-      message: `OpenShift ${release.minorKey} has no field profile in Preflight (${SUPPORTED_RELEASE_RANGE.first} to ${SUPPORTED_RELEASE_RANGE.last}).`
-    };
-  }
-  return { status: 'supported', profile, release, message: '' };
+  const exact = RELEASE_PROFILES.find((entry) => entry.minor === release.minorKey);
+  if (exact) return { status: 'supported', profile: exact, release, message: '' };
+  // The newest profile that is not newer than this release.
+  const earlier = RELEASE_PROFILES
+    .filter((entry) => compareMinor(parseRelease(entry.minor), release) < 0)
+    .pop();
+  return {
+    status: 'unverified',
+    profile: earlier,
+    release,
+    message: `OpenShift ${release.minorKey} is not one of the releases Preflight has validated (${validatedReleaseList()}). The ${earlier.minor} field set is used. Check the ${release.minorKey} install-config parameters before you install.`
+  };
+}
+
+/** Cautions of a profile that apply to this release and architecture. */
+export function applicableCautions(profile, { release, architecture } = {}) {
+  return (profile?.cautions || []).filter((caution) => {
+    const rule = caution.appliesTo || {};
+    if (rule.architecture && rule.architecture !== architecture) return false;
+    if (rule.architectureNot && rule.architectureNot === architecture) return false;
+    if (rule.versionMatches && !rule.versionMatches.test(release?.raw || '')) return false;
+    return true;
+  });
 }
 
 /**
@@ -351,16 +544,16 @@ export function validateReleaseSelection({ version, architecture, installerVersi
 
   if (selected.status === 'invalid' || selected.status === 'unsupported') {
     errors.push(selected.message);
-    checks.push({ id: 'release-supported', label: 'OpenShift release is in the supported range', status: 'fail', detail: selected.message });
+    checks.push({ id: 'release-supported', label: 'OpenShift release is a validated release', status: 'fail', detail: selected.message });
   } else if (selected.status === 'unverified') {
     warnings.push(selected.message);
-    checks.push({ id: 'release-supported', label: 'OpenShift release is in the supported range', status: 'warn', detail: selected.message });
+    checks.push({ id: 'release-supported', label: 'OpenShift release is a validated release', status: 'warn', detail: selected.message });
   } else {
     checks.push({
       id: 'release-supported',
-      label: 'OpenShift release is in the supported range',
+      label: 'OpenShift release is a validated release',
       status: 'pass',
-      detail: `${selected.release.minorKey}: fields verified against Red Hat documentation (${selected.profile.evidence.length} sources).`
+      detail: `${selected.release.minorKey}: validated against Red Hat documentation (${selected.profile.evidence.length} sources). openshift-install was not run.`
     });
   }
 
@@ -376,13 +569,24 @@ export function validateReleaseSelection({ version, architecture, installerVersi
     checks.push({ id: 'architecture', label: 'CPU architecture', status: 'pass', detail: `${arch}. Whether the release payload supports it is not checked.` });
   }
 
+  const cautions = applicableCautions(selected.profile && selected.status !== 'unverified' ? selected.profile : null, { release: selected.release, architecture: arch });
+  cautions.forEach((caution) => {
+    if (caution.severity === 'warn') warnings.push(caution.text);
+    checks.push({
+      id: `release-caution-${caution.id}`,
+      label: 'OpenShift release note',
+      status: caution.severity === 'warn' ? 'warn' : 'info',
+      detail: caution.text
+    });
+  });
+
   const installer = { status: 'not_checked', detail: 'The installer version was not declared. Preflight does not run openshift-install to read it.' };
   const declared = text(installerVersion);
   if (declared) {
     const installerRelease = parseRelease(declared);
     if (!installerRelease) {
       installer.status = 'fail';
-      installer.detail = `Installer version "${declared}" is not a version. Use a value such as 4.18.5.`;
+      installer.detail = `Installer version "${declared}" is not a version. Use the release number of the installer you downloaded, for example ${SUPPORTED_RELEASE_RANGE.last}.1.`;
       errors.push(installer.detail);
     } else if (selected.release && installerRelease.minorKey !== selected.release.minorKey) {
       installer.status = 'fail';

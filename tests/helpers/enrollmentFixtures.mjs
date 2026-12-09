@@ -6,7 +6,7 @@ import { buildHubDiscovery, okProbe } from '../../src/hubDiscovery.mjs';
 import { buildEnrollmentFacts } from '../../src/acmEnrollment.mjs';
 
 export const CANARY = {
-  hubToken: 'sha256~CANARYHUBTOKEN0123456789abcdefghijklmnop',
+  hubToken: 'sha256~FAKECANARYHUBTOKEN0123456789abcdefghijklmnop',
   pullSecret: '{"auths":{"registry.example.com":{"auth":"Q0FOQVJZUFVMTFNFQ1JFVFZBTFVFMDEyMzQ1Njc4OQ=="}}}',
   sshKey: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICANARYSSHKEY0123456789abcdefghijklmnop canary@example',
   trustBundle: '-----BEGIN CERTIFICATE-----\nMIICANARYTRUSTBUNDLE0123456789\n-----END CERTIFICATE-----',

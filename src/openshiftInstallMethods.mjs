@@ -28,6 +28,8 @@
 
 import { parseImageContentSources } from './imageContentSources.mjs';
 import { scrubMessage, scrubMessages } from './secretGuard.mjs';
+import { resolveTargetRelease, targetReleaseFindings } from './targetRelease.mjs';
+import { optionCNodeLimitations } from './optionCNodeLimits.mjs';
 import { coverageFromForm, profileInheritance, profileInheritanceMessages } from './autoshiftProfileDefaults.mjs';
 
 export const INSTALL_METHOD_AGENT = 'agent';
@@ -311,7 +313,7 @@ function masterCount(nodes) {
  *   execution: { available: boolean, reason: string }
  * }}
  */
-export function validateInstallMethod(source) {
+export function validateInstallMethod(source, { compatibility = null } = {}) {
   const agent = source?.openshift?.agent_installer || {};
   const method = installMethodOf(agent);
   const disconnectedInfo = disconnectedState(source);
@@ -462,6 +464,16 @@ export function validateInstallMethod(source) {
   const hubVersionNote = `AutoShift needs a hub on OpenShift ${AUTOSHIFT_UPSTREAM.hubMinimumOpenShift} or later with GitOps and ACM. Preflight has not checked the hub.`;
   notes.push(hubVersionNote);
 
+  // Method compatibility (O4.2). `compatibility` is an assessment the caller built from the
+  // selected release and, when it was read, the hub's release. Only an authoritative
+  // "unsupported" blocks. "Not verified" never does, and the Agent-based Installer row is left to
+  // the release validator that already owns it. Without an assessment nothing changes here.
+  for (const item of Array.isArray(compatibility?.components) ? compatibility.components : []) {
+    if (item.applicable && item.status === 'unsupported' && item.id !== 'agent_installer_artifacts') {
+      add('Release compatibility', `${item.label} is unsupported for OpenShift ${item.evaluatedOpenShift || 'this release'}. ${item.limitation}`);
+    }
+  }
+
   if (method === INSTALL_METHOD_AGENT_AUTOSHIFT) {
     notes.push('AutoShift does not import a cluster that was installed elsewhere. The cluster must be imported into ACM first, and that step is not automated yet.');
     return {
@@ -481,14 +493,12 @@ export function validateInstallMethod(source) {
     add('Provisioning platform', `${platform.label} provisioning is not available in this build. ${platform.reason}`);
   }
 
-  const version = text(cfg.openshift_patch_version);
-  const formVersion = text(agent.openshift_version);
-  if (!/^\d+\.\d+\.\d+$/.test(version)) {
-    add('OpenShift version (x.y.z)',
-      'AutoShift provisioning needs the full OpenShift version, for example 4.20.8. The form version above is only major.minor.');
-  } else if (formVersion && !version.startsWith(`${formVersion}.`)) {
-    add('OpenShift version (x.y.z)', `OpenShift version ${version} does not match the ${formVersion} chosen above.`);
-  }
+  // One authoritative release (O4.3). The selector in Cluster details is the source. The Option C
+  // patch field is no longer shown; an earlier saved value is still honoured, and a value that
+  // disagrees with the selector is a conflict the person resolves. See src/targetRelease.mjs.
+  const release = targetReleaseFindings(resolveTargetRelease(agent));
+  release.errors.forEach((message, index) => add(release.missing[index] || 'OpenShift release', message));
+  warnings.push(...release.warnings);
 
   if (platform?.id === 'baremetal') {
     const nodes = Array.isArray(agent.nodes) ? agent.nodes : [];
@@ -501,6 +511,10 @@ export function validateInstallMethod(source) {
     if (noBmc.length) {
       add('Node BMC address',
         `Every node needs a BMC address for bare-metal provisioning. Missing on: ${noBmc.map(({ node, index }) => text(node?.hostname) || `node ${index + 1}`).join(', ')}.`);
+    }
+    // Node settings the pinned AutoShift schema cannot describe (O4.3). The nodes are not changed.
+    for (const limit of optionCNodeLimitations(agent)) {
+      add('Node inventory (AutoShift)', `${limit.title} on ${limit.nodes.join(', ')}: ${limit.detail} ${limit.fix}`);
     }
     const masters = masterCount(nodes);
     if (nodes.length && ![1, 3].includes(masters)) {

@@ -138,11 +138,21 @@ export function configurationFingerprint(data = {}) {
  * Does not require AAP credentials when Not using AAP.
  * Does not require Step 4 components yet.
  */
-export function wizardStep1Gaps(data = {}) {
+export function wizardStep1Gaps(data = {}, helpers = {}) {
   const gaps = [];
   if (!String(data.environment || '').trim()) gaps.push('Environment name');
   if (!String(data.domain || '').trim()) gaps.push('Domain');
-  if (!hasTargetPlatform(data) && data?.pre_installs?.install_aap !== true) {
+  const preferred = helpers.preferredOperation
+    || helpers.activeQuickOperation
+    || null;
+  // Install OpenShift / Install AAP do not require Bootstrap target platforms.
+  const installOnly = helpers.installOnly === true
+    || preferred === 'install-openshift'
+    || preferred === 'install-aap'
+    || data?.pre_installs?.install_aap === true
+    || data?.pre_installs?.openshift_agent_enabled === true
+    || data?.pre_installs?.openshift_agent === true;
+  if (!hasTargetPlatform(data) && !installOnly) {
     gaps.push('at least one target platform');
   }
   return gaps;
@@ -151,6 +161,18 @@ export function wizardStep1Gaps(data = {}) {
 /**
  * Component / profile gaps belong to Step 4–5 — never used to lock Step 4.
  */
+/**
+ * Is Configure Default Ingress Certificate requested? The option and the cert_manager flag are one
+ * intent (the same rule as component-selection.js defaultIngressRequested, which the server
+ * applies). A Quick Action draft can carry the flag before the option reaches Step 4, so Review
+ * must count either, or it reports "nothing selected" for an operation Step 6 already plans.
+ */
+export function defaultIngressIntent(data = {}) {
+  const opts = list(data?.component_options?.openshift);
+  return opts.includes('update_default_ingress')
+    || data?.component_config?.cert_manager?.update_default_ingress === true;
+}
+
 export function wizardStep4ComponentGaps(data = {}) {
   if (!hasTargetPlatform(data)) return [];
   const apps = TARGET_PLATFORMS.flatMap((g) => {
@@ -161,7 +183,8 @@ export function wizardStep4ComponentGaps(data = {}) {
     if (!selectedTargetPlatforms(data).includes(g)) return [];
     return list(data.component_options?.[g]);
   });
-  if (apps.length === 0 && opts.length === 0) {
+  const ingress = selectedTargetPlatforms(data).includes('openshift') && defaultIngressIntent(data);
+  if (apps.length === 0 && opts.length === 0 && !ingress) {
     return ['Select at least one component or platform option in Components & Profiles'];
   }
   return [];
@@ -388,7 +411,10 @@ export function wizardInitStepStatuses(data = {}, helpers = {}) {
     || focusedOp === 'install-aap'
     || focusedOp === 'install-openshift';
   const step4Accessible = isStep4Accessible(data, { installOnly });
-  const setupGaps = wizardStep1Gaps(data);
+  const setupGaps = wizardStep1Gaps(data, {
+    preferredOperation: focusedOp || preferredOperation,
+    installOnly
+  });
   const gitGaps = wizardGitConfigGaps(data, {
     ...helpers,
     preferredOperation: focusedOp || preferredOperation

@@ -451,11 +451,22 @@ test('App.jsx: Bootstrap refuses an Install OpenShift owner before it changes an
   assert.match(handler.slice(guard, guard + 600), /return;/);
 });
 
-test('App.jsx: the workspace and Step 6 render the panel; the Bootstrap console card is not shown for this owner', () => {
-  assert.equal((app.match(/<InstallOpenShiftOperations/g) || []).length, 2);
-  assert.match(app, /initStep === 'execution' && !quickAction && !supportWorkspace && installOpenShiftOwned/);
-  assert.match(app, /initStep === 'execution' && !quickAction && !supportWorkspace && !installOpenShiftOwned/);
+test('App.jsx: the workspace and Step 6 render the panel; Install OpenShift owns the shared console', () => {
+  // Previous contract (pre-O5.2): two separate Step 6 cards —
+  //   installOpenShiftOwned && (...)  and  !installOpenShiftOwned && (...)
+  //   plus a second <InstallOpenShiftOperations> in the install card.
+  // New contract (O5.2 shared Bootstrap Console): one Step 6 card with
+  //   data-testid={installOpenShiftOwned ? 'install-openshift-step6' : 'bootstrap-console-step6'}
+  // Equivalent functionality: workspace nodes still mount InstallOpenShiftOperations;
+  // Step 6 Advanced handoff lives inside InstallIsoConsole (single advanced block);
+  // Bootstrap run chrome stays gated by !installOpenShiftOwned inside the shared card.
+  assert.equal((app.match(/<InstallOpenShiftOperations/g) || []).length, 1);
+  assert.match(
+    app,
+    /data-testid=\{installOpenShiftOwned \? 'install-openshift-step6' : 'bootstrap-console-step6'\}/
+  );
   assert.match(app, /workspace && stage === 'nodes' && \(\s*<div[^>]*>\s*<InstallOpenShiftOperations/);
+  assert.match(app, /\{!installOpenShiftOwned && \([\s\S]*renderAnsibleExtraArgsCollapsible/);
 });
 
 test('App.jsx: every installer API call carries the connected/disconnected choice', () => {
@@ -463,7 +474,9 @@ test('App.jsx: every installer API call carries the connected/disconnected choic
   const fn = (name) => app.slice(app.indexOf(`const ${name} = async`), app.indexOf('};', app.indexOf(`const ${name} = async`)));
   assert.match(fn('callAgentInstallerApi'), /agentInstallerRequest\(\)/);
   assert.match(fn('exportInstallationBundle'), /agentInstallerRequest\(\)/);
-  assert.equal((app.match(/getBody=\{agentInstallerRequest\}/g) || []).length, 2);
+  // Previous contract: 4 getBody sites (workspace ops, Step 5 review, Step 6 ISO, Step 6 Advanced ops).
+  // New contract: workspace ops + Step 5 review + Step 6 InstallIsoConsole (Advanced is inside ISO console).
+  assert.equal((app.match(/getBody=\{agentInstallerRequest\}/g) || []).length, 3);
 });
 
 test('App.jsx: the old "Run OpenShift Install" wording is gone from the UI sources', () => {

@@ -19,10 +19,10 @@
     "enabled": true,
     "hostname": "https://127.0.0.1:9",
     "organization": "E2E",
-    "admin_password": "CANARY-e2e-admin-password",
-    "vault_password": "CANARY-e2e-vault-password",
+    "admin_password": "CANARY-fake-e2e-admin-password",
+    "vault_password": "CANARY-fake-e2e-vault-password",
     "galaxy_setup_enabled": true,
-    "galaxy_hub_token": "CANARY-e2e-galaxy-token",
+    "galaxy_hub_token": "CANARY-fake-e2e-galaxy-token",
     "galaxy_credentials": [
       {
         "id": "validated",
@@ -34,7 +34,7 @@
   },
   "openshift": {
     "api_host": "https://api.ocp.example.test:6443",
-    "token": "CANARY-e2e-ocp-token"
+    "token": "CANARY-fake-e2e-ocp-token"
   },
   "git": {
     "auto_push": false,

@@ -41,7 +41,7 @@ async function quickOnlyToReview(page) {
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await page.getByTestId('run-scope-quick-only').click();
+  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
 }
 
@@ -222,8 +222,7 @@ test('previous run history: shown below the logs, and the current summary does n
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  const choice = page.getByTestId('run-scope-quick-only');
-  if (await choice.isVisible().catch(() => false)) await choice.click();
+  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
   await toStep6(page);
 

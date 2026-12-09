@@ -14,6 +14,7 @@ import {
 import { buildBootstrapExecutionPlan, resolveLiveBootstrapFlags } from './bootstrapExecutionPlan.mjs';
 import { componentReadiness } from './componentReadiness.mjs';
 import { hasConfiguredSecret } from './preflightSecrets.mjs';
+import { currentExecutionLines, isPartOfCurrentExecution } from './assistantCurrentExecution.mjs';
 
 const SECRET_KEY_RE = /password|token|secret|private_key|ssh_key|pull_secret|kubeconfig|oauth|api_key|manifest|_base64|tls_crt|tls_key|ca_crt|ingress_tls|ingress_ca|pem/i;
 
@@ -171,7 +172,10 @@ export function buildAssistantSessionContext({
   lastBootstrapResult = null,
   simulationMode = false,
   generateOnly = false,
-  focusComponent = ''
+  focusComponent = '',
+  currentExecution = undefined,
+  preferredOperation = '',
+  installOpenShift = null
 } = {}) {
   const live = reconcileLiveComponentSelection(data);
   const apps = liveSelectedApps(live);
@@ -250,6 +254,19 @@ export function buildAssistantSessionContext({
     gitTokenSet: hasConfiguredSecret(live.git?.token),
     gitAutoPush: live.git?.auto_push === true,
     executionMode: mode,
+    preferredOperation: String(preferredOperation || '').trim(),
+    // Install OpenShift stage hint only — never kubeconfig contents or credentials.
+    installOpenShift: installOpenShift && typeof installOpenShift === 'object'
+      ? {
+        stage: String(installOpenShift.stage || '').slice(0, 80),
+        stateLabel: String(installOpenShift.stateLabel || '').slice(0, 80),
+        installationId: String(installOpenShift.installationId || '').slice(0, 80),
+        release: String(installOpenShift.release || '').slice(0, 40),
+        clusterName: String(installOpenShift.clusterName || '').slice(0, 80)
+      }
+      : null,
+    // What Step 6 presents (server-reviewed plan or Step 6 plan). Null for callers that have none.
+    ...(currentExecution !== undefined ? { currentExecution } : {}),
     executionPlanLines,
     bootstrapStatus: bootstrapStatus || 'idle',
     lastResultStatus: lastBootstrapResult?.status || '',
@@ -384,20 +401,41 @@ export function buildContextualAssistantAnswer(question, session, documents = []
     'Cluster/component playbooks run later via Controller JT/workflow (or local Run selected playbooks when Not using AAP) — Bootstrap itself scaffolds and optionally applies Controller objects.'
   ];
 
+  // The current execution is what Step 6 presents. It is never derived again from the saved selection.
+  const execution = session.currentExecution || null;
+  const hasExecutionContext = session.currentExecution !== undefined;
+  const implLines = [];
   if (impl) {
-    willDo.push(`ADO role: ${impl.role}`);
-    if (impl.playbook) willDo.push(`Bootstrap playbook seed: ${impl.playbook}`);
-    if (impl.jobTemplate) willDo.push(`Controller job template seed: ${impl.jobTemplate}`);
-    (impl.changes || []).forEach((line) => willDo.push(line));
+    implLines.push(`ADO role: ${impl.role}`);
+    if (impl.playbook) implLines.push(`Bootstrap playbook seed: ${impl.playbook}`);
+    if (impl.jobTemplate) implLines.push(`Controller job template seed: ${impl.jobTemplate}`);
+    (impl.changes || []).forEach((line) => implLines.push(line));
   } else if (focus) {
-    willDo.push(
+    implLines.push(
       `No curated implementation card for "${focus}" yet. Use the matched documentation sources below; do not invent role names.`
     );
   }
 
-  if (session.executionPlanLines?.length) {
-    willDo.push('Step 5 execution plan (live selection):');
-    session.executionPlanLines.slice(0, 12).forEach((line) => willDo.push(`- ${line}`));
+  if (hasExecutionContext) {
+    currentExecutionLines(execution).forEach((line) => willDo.push(line));
+    if (focus) {
+      const label = session.focusLabel || displayName(focus) || focus;
+      const inRun = isPartOfCurrentExecution(execution, focus);
+      willDo.push(
+        inRun === true
+          ? `Component information — ${label}: part of the current execution.`
+          : inRun === false
+            ? `Component information — ${label}: documentation only. It is not part of the current execution.`
+            : `Component information — ${label}: documentation only. Whether it is part of a run cannot be confirmed (current execution unavailable).`
+      );
+      implLines.forEach((line) => willDo.push(`  ${line}`));
+    }
+  } else {
+    implLines.forEach((line) => willDo.push(line));
+    if (session.executionPlanLines?.length) {
+      willDo.push('Step 5 execution plan (live selection):');
+      session.executionPlanLines.slice(0, 12).forEach((line) => willDo.push(`- ${line}`));
+    }
   }
 
   const howItWorks = [];

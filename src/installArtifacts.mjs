@@ -79,10 +79,21 @@ export function buildContentInventory(imageset) {
   };
 }
 
-function destinationRequirements({ config, mirror, trustAnalysis, disconnected }) {
+function destinationRequirements({ config, mirror, trustAnalysis, trustPolicy, disconnected, imageset }) {
   const rows = [];
   const add = (id, label, status, detail) => rows.push({ id, label, status, detail });
   const host = mirror.registries[0]?.host || '';
+
+  const release = imageset?.release || {};
+  if (imageset?.ok) {
+    add('release-plan', 'The mirror plan names the release to mirror', 'configured',
+      release.rangeKind === 'bounded'
+        ? `Bounded range ${release.minVersion} to ${release.maxVersion} on ${release.channel}. Preflight did not check that these releases exist.`
+        : `Exactly ${release.minVersion} on ${release.channel}. Preflight did not check that this release exists.`);
+  } else if (imageset?.notExecutable) {
+    add('release-plan', 'The mirror plan names the release to mirror', disconnected ? 'missing' : 'not_checked',
+      `${imageset.notExecutable.missing.join(', ')} missing. ${imageset.notExecutable.howToSupply}`);
+  }
 
   add('mirror-content', 'The release and operators are in the mirror registry', 'not_checked',
     host
@@ -127,8 +138,25 @@ function destinationRequirements({ config, mirror, trustAnalysis, disconnected }
       disconnected ? 'No mirror registry to cover.' : 'Not used: this installation is connected.');
   }
 
+  // Trust policy: a chosen value is a decision. Automatic with a bundle on a disconnected install is not.
+  if (trustPolicy?.decisionNeeded) {
+    add('trust-policy', 'additionalTrustBundlePolicy', 'needs_decision',
+      'Not written, so the installer default (Proxyonly) applies. Preflight does not choose Always for you. Choose Proxyonly or Always in the form once you know whether the cluster uses a proxy and what must trust the mirror CA.');
+  } else if (trustPolicy?.source === 'form' && trustPolicy.value) {
+    add('trust-policy', 'additionalTrustBundlePolicy', 'configured',
+      `You chose ${trustPolicy.value}. Preflight did not check that this suits your cluster.`);
+  }
+
+  // What the mirror configuration assumes and Preflight has not verified.
+  (mirror.unverified || []).forEach((item) => {
+    add(item.id, item.id === 'mirror-layout'
+      ? 'Mirror repository paths follow the oc-mirror layout'
+      : (item.id === 'mirror-key-imagedigestsources' ? 'imageDigestSources works with the Agent-based Installer' : 'Post-install mirror sets use the right API version'),
+    'not_checked', item.detail);
+  });
+
   add('post-install-resources', 'oc-mirror ImageDigestMirrorSet and ImageTagMirrorSet applied after install', 'pending',
-    'Apply the files oc-mirror wrote into working-dir/cluster-resources after the cluster is up. The previews in post-install/ are not those files.');
+    'Apply the files oc-mirror wrote into working-dir/cluster-resources after the cluster is up. The previews in post-install/ are previews, not validated, and are not those files.');
   return rows;
 }
 
@@ -157,8 +185,8 @@ function buildTransferText({ config, release, mirror, inventory, checksums, regi
       ? inventory.operators.map((entry) => `- Operators from ${entry.catalog}: ${entry.packages.join(', ') || 'whole catalog'}.`)
       : ['- No operator catalogs.']),
     ...(inventory?.additionalImages.length ? [`- ${inventory.additionalImages.length} additional image(s).`] : []),
-    ...(inventory?.release.range === 'minor'
-      ? ['', `This imageset mirrors every patch release of the minor version (${inventory.release.minVersion} to ${inventory.release.maxVersion}). That is very large. Set a full release such as ${inventory.release.minVersion.replace(/\.0$/, '.5')} to mirror one.`]
+    ...(inventory?.release.range === 'bounded'
+      ? ['', `This imageset names a bounded range (${inventory.release.minVersion} to ${inventory.release.maxVersion}). Preflight did not check that every release in it exists. oc-mirror reports the ones it cannot find.`]
       : []),
     '',
     '## Carry across the gap',
@@ -208,22 +236,32 @@ function buildTransferText({ config, release, mirror, inventory, checksums, regi
  * @param {string} [args.registryUrl]
  * @param {string} [args.registryMode]    existing | direct | offline
  * @param {string} [args.media]           iso | pxe
+ * @param {boolean} [args.withholdInstallConfigChecksum] leave the install-config.yaml checksum out
  */
 export function assembleInstallArtifacts({
   config, disconnected, selection, mirror, trustAnalysis, trustPolicy,
   installConfigYaml, agentConfigYaml, additionalManifests = {},
-  registryUrl = '', registryMode = 'existing', media = 'iso'
+  registryUrl = '', registryMode = 'existing', media = 'iso',
+  // The real install-config.yaml holds the pull secret. The O3 handoff bundle asks for no checksum
+  // of it. Everything else, including the on-disk bundle infra.ado verifies, is unchanged.
+  withholdInstallConfigChecksum = false
 }) {
   const errors = [];
   const warnings = [];
   const imageset = buildImageSet({
     version: config.openshift_version,
+    versionMax: config.openshift_version_max,
     architecture: selection.architecture,
     clusterName: config.cluster_name,
     variant: 'agent'
   });
   errors.push(...imageset.errors);
   warnings.push(...imageset.warnings);
+  // A minor-only form is a planning value. A disconnected install cannot stage without a release,
+  // so it blocks there. Elsewhere the form stays valid and the plan says what is missing.
+  if (imageset.notExecutable && disconnected) {
+    errors.push(`${imageset.notExecutable.message}`);
+  }
 
   const files = {};
   if (imageset.ok) files['imageset-config.yaml'] = imageset.yaml;
@@ -231,7 +269,7 @@ export function assembleInstallArtifacts({
   if (mirror.postInstall.itmsYaml) files[POST_INSTALL_FILES.itms] = mirror.postInstall.itmsYaml;
 
   const checksums = {
-    'install-config.yaml': sha256Text(installConfigYaml),
+    ...(withholdInstallConfigChecksum ? {} : { 'install-config.yaml': sha256Text(installConfigYaml) }),
     'agent-config.yaml': sha256Text(agentConfigYaml)
   };
   Object.entries(files).forEach(([name, content]) => { checksums[name] = sha256Text(content); });
@@ -251,9 +289,18 @@ export function assembleInstallArtifacts({
     checksums['TRANSFER.md'] = sha256Text(files['TRANSFER.md']);
   }
 
-  const requirements = destinationRequirements({ config, mirror, trustAnalysis, disconnected });
+  const requirements = destinationRequirements({ config, mirror, trustAnalysis, trustPolicy, disconnected, imageset });
   const verifiedRules = COMPATIBILITY_RULES.filter((rule) => rule.status === 'verified').map((rule) => rule.id);
   const unverifiedRules = COMPATIBILITY_RULES.filter((rule) => rule.status === 'unverified').map((rule) => rule.id);
+
+  // The unverified rules this configuration actually leans on. Not the whole list: a rule
+  // that does not apply here is not worth a warning.
+  const unverifiedInUse = [
+    ...(mirror.unverified || []).map((item) => item.id),
+    ...(trustPolicy.source === 'form' && trustPolicy.value ? ['trust-policy-spelling'] : []),
+    ...(trustPolicy.decisionNeeded ? ['trust-policy-default-always'] : []),
+    'architecture-payload-check'
+  ];
 
   const manifest = {
     apiVersion: 'ado.infra/v1',
@@ -282,6 +329,8 @@ export function assembleInstallArtifacts({
       min_version: imageset.release.minVersion,
       max_version: imageset.release.maxVersion,
       range: imageset.release.rangeKind,
+      executable: imageset.ok === true,
+      ...(imageset.notExecutable ? { not_executable_reason: imageset.notExecutable.message } : {}),
       architecture: release.architecture,
       support: selection.status,
       profile: selection.profile?.minor || '',
@@ -307,8 +356,11 @@ export function assembleInstallArtifacts({
         status: 'preview',
         image_digest_mirror_set: mirror.postInstall.idms ? mirror.postInstall.idms.spec.imageDigestMirrors.length : 0,
         image_tag_mirror_set: mirror.postInstall.itms ? mirror.postInstall.itms.spec.imageTagMirrors.length : 0,
-        note: 'oc-mirror writes the ones to apply. These are previews.'
-      }
+        validated: false,
+        api_version_status: 'unverified',
+        note: 'oc-mirror writes the ones to apply. These are previews and are not validated.'
+      },
+      unverified: (mirror.unverified || []).map((item) => item.id)
     },
     trust: {
       tls_verification: 'never disabled',
@@ -316,6 +368,7 @@ export function assembleInstallArtifacts({
       public_ca_declared: config.registry_trust_not_required === true && !text(config.additional_trust_bundle),
       policy: trustPolicy.value || 'installer default',
       policy_source: trustPolicy.source,
+      policy_decision_needed: trustPolicy.decisionNeeded === true,
       certificates: trustAnalysis.certificates.map((entry) => ({
         role: entry.role,
         not_after: entry.notAfter,
@@ -326,34 +379,45 @@ export function assembleInstallArtifacts({
       where: 'connected host',
       required: disconnected,
       preflight_runs: false,
-      files: ['imageset-config.yaml', 'TRANSFER.md'],
+      files: imageset.ok ? ['imageset-config.yaml', 'TRANSFER.md'] : [],
       content: inventory,
-      commands: {
-        mirror_to_disk: 'oc mirror -c imageset-config.yaml file://<workspace-directory> --v2'
-      }
+      commands: imageset.ok
+        ? { mirror_to_disk: 'oc mirror -c imageset-config.yaml file://<workspace-directory> --v2' }
+        : {}
     },
     destination: {
       where: 'disconnected side',
       preflight_runs: false,
       files: ['install-config.yaml', 'agent-config.yaml', 'manifests'],
-      commands: {
-        disk_to_mirror: `oc mirror -c imageset-config.yaml --from file://<workspace-directory> docker://${registry || '<mirror registry>'} --v2`
-      },
+      commands: imageset.ok
+        ? { disk_to_mirror: `oc mirror -c imageset-config.yaml --from file://<workspace-directory> docker://${registry || '<mirror registry>'} --v2` }
+        : {},
       requires: requirements.map((row) => ({ id: row.id, status: row.status, detail: row.detail }))
     },
     artifacts: {
       install_config: 'install-config.yaml',
       agent_config: 'agent-config.yaml',
-      imageset_config: 'imageset-config.yaml',
+      imageset_config: imageset.ok ? 'imageset-config.yaml' : '',
       manifests_dir: 'manifests',
       field_manual: 'FIELD_MANUAL.md',
-      transfer_instructions: 'TRANSFER.md',
+      transfer_instructions: imageset.ok ? 'TRANSFER.md' : '',
       post_install_dir: Object.keys(files).some((name) => name.startsWith('post-install/')) ? 'post-install' : ''
     },
     checksums,
+    validation: {
+      scope: 'structure and local consistency only',
+      proves: ['the generated YAML matches the field names Preflight read for the selected release'],
+      does_not_prove: [
+        'that a registry, repository path or release payload exists or is usable',
+        'that the mirrored content matches the imageset',
+        'that the nodes trust the registry certificate',
+        'that the installer accepts these files'
+      ]
+    },
     compatibility: {
       verified_rules: verifiedRules,
       unverified_rules: unverifiedRules,
+      unverified_in_use: unverifiedInUse,
       note: 'Verified rules were read in Red Hat documentation or upstream source. Unverified rules are Preflight choices. See docs/design/openshift-install-contract.md.'
     },
     generated_by: {
@@ -372,6 +436,7 @@ export function assembleInstallArtifacts({
     errors,
     warnings,
     imageset,
+    planning: imageset.planningYaml || '',
     inventory,
     files,
     checksums,

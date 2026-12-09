@@ -6,7 +6,7 @@ keywords: install openshift, agent installer, iso, pxe, install-config, disconne
 
 Sidebar **INSTALL → Install OpenShift**. Two stages in the workspace (Cluster, then Nodes), then Step 5 Review & Validate and Step 6. Isolated Quick Action draft until Apply to Wizard.
 
-**Preflight prepares and checks installation files here. It does not start the installer or boot machines, and Bootstrap does not install OpenShift.** See [Who installs what](#who-installs-what).
+**Preflight prepares installation tools, generates configuration and can create a bootable Agent ISO inside the pod. You download the ISO and boot the machines. Monitoring and cluster verification are not available yet. Bootstrap does not install OpenShift.** See [Who installs what](#who-installs-what).
 
 ## Install OpenShift workspace
 <!-- help-id: qa.install_openshift -->
@@ -15,18 +15,17 @@ Sidebar **INSTALL → Install OpenShift**. Two stages in the workspace (Cluster,
 Agent-based OpenShift install-config builder. It prepares and checks the files the Agent-Based Installer needs, for the **current preflight pod**.
 
 ### What does it do?
-Edits `openshift.agent_installer` and related fields, and offers these operations (Nodes stage, and again in Step 6). Every one runs on the server, uses `/api/openshift-agent/*`, and starts nothing:
+Edits `openshift.agent_installer` and related fields. Step 5 is a compact installation review. Step 6 is the Installation Console.
 
-| Operation | What it does |
+| Step 6 action | What it does |
 |---|---|
-| **Validate** | Checks the form. A disconnected install also checks the mirror configuration (below). Shows a tiered readiness report |
-| **Generate and preview** | Builds `install-config.yaml` and `agent-config.yaml` in memory and shows them. The pull secret, SSH key, trust bundle and proxy credentials are withheld from the preview |
-| **Download sanitized files** | A ZIP with hostnames, addresses, MACs, secrets and certificates replaced by placeholders. For review and support, not for installing |
-| **Prepare installation bundle** | Writes the real files, an `imageset-config.yaml` and a field manual to a bundle directory in this pod. `install-config.yaml` and `credentials/` hold the pull secret and are readable by the owner only |
-| **Start installation** | Not available yet (shown disabled, with the reason) |
-| **Monitor installation** | Not available yet (shown disabled, with the reason) |
+| **Generate ISO** | Runs the verified managed `openshift-install agent create image` inside Preflight and stores the ISO in a dedicated installation workspace |
+| **Download ISO** | Downloads the generated Agent ISO from that workspace |
+| **Cancel** | Stops an in-progress ISO generation |
+| **Remove installation workspace** | Deletes the installation id and its artifacts |
+| **Monitor / Verify** | Future phases (shown blocked) |
 
-Validate, Generate, Download and Prepare never run `openshift-install`, never write the install directory and never call Bootstrap. `POST /api/openshift-agent/run` answers `409 agent-install-execution-not-enabled` until a later phase enables it.
+Advanced on Step 6 still offers Method A validate, preview, sanitized download and handoff bundle. `POST /api/openshift-agent/run` remains `409 agent-install-execution-not-enabled` (full install / wait-for stays closed). ISO generation uses the separate `/api/openshift-agent/iso/*` endpoints.
 
 ### When should I use it?### When should I use it?
 Greenfield agent installs. Day-2 cluster options belong in **Configure OpenShift**.
@@ -35,7 +34,41 @@ Greenfield agent installs. Day-2 cluster options belong in **Configure OpenShift
 Shows a field diff. Does not silently change Install OpenShift flags or platform checkboxes.
 
 ### UI-only / deferred
-Starting the installer, ISO and PXE generation from the UI, and monitoring are not available in this phase. They need a version-matched `openshift-install`, a job record that survives a restart, and storage for boot images. Direct “install finished” claims are refused by the outcome helpers in `openshiftInstallerFlow.mjs`.
+PXE generation, BMC/Redfish automation, installation monitoring and cluster verification are not available in this phase. Full `POST /api/openshift-agent/run` stays closed. Direct “install finished” claims are refused by the outcome helpers in `openshiftInstallerFlow.mjs`.
+
+### Nodes: generate, clone, mirror, apply and bond
+
+The node list is a compact inventory built for five or twenty machines: one table row per node, every node collapsed. Each row shows a checkbox, hostname, role, network (DHCP, Static or Bond), the NICs, a status, and the actions **Edit**, **Clone**, **Remove** and a **more actions** menu holding **Mirror previous**. **Edit** opens that node's full editor directly under its row; **Collapse** closes it and keeps what you typed. Ticking a row never opens it. The table always fits its card: on a narrower inventory the Interfaces column is dropped first, then Role and Network move under the hostname, and the actions stay visible. Long names and messages wrap or end in an ellipsis, and nothing scrolls sideways.
+
+The toolbar above the table has three buttons: **Add node** (adds a node with default settings and a free hostname, and opens its editor; it copies nothing from another node. Use **Clone** to copy network and bond settings), **Generate nodes** and **Apply to selected**. The last two open their panel only when you click them. **Select all** and **Clear selection** are in the inventory, above the table.
+
+The quick path is: **Generate nodes**, set the network and bond on one node, **Apply to selected** to the rest, then type only each machine's own MAC address, static IP and disk.
+
+**Row status.** `Ready`, `Needs configuration` (a required value is not entered yet) or `Invalid` (a value was entered but is wrong, for example a bad MAC address, a duplicate hostname or an IP outside the machine network). The status is not a separate check. A moment after you stop typing, Preflight asks the installer's own validator about the node and network fields only (`POST /api/openshift-agent/validate-nodes`) and shows what it reports for each node. That request never carries the pull secret, SSH key, proxy URLs, trust bundle or any other credential; the server drops those even if a client sends them. Full validation, with every setting, stays behind **Validate**. `Checking` means the answer has not arrived yet; `Not checked` means the validation could not be reached.
+
+| Action | What it does | What it never copies |
+| --- | --- | --- |
+| Generate nodes | Adds control plane nodes and workers with free hostnames (`ocp-m1`, `ocp-w1`, from the patterns you set). Optionally starts from the first node's network, bond, DNS, labels and taints. | MAC addresses, IPs, disks |
+| Clone | New node from one node's reusable settings, with a free hostname. The source node is not changed. | Hostname, MAC addresses, static IP, disk |
+| Mirror previous | Shows which fields would change, then copies the previous node's reusable settings onto this one. Settings the previous node left empty are skipped. | The destination's hostname, MAC addresses, IP, disk, and its role |
+| Apply to selected | Tick nodes, choose a source node and the groups to copy (role, network mode, interface names, bond, prefix/gateway/DNS, labels and taints), preview, apply. A role change is refused when it would leave fewer than three control plane nodes (or break a single node cluster). | Hostname, MAC addresses, static IP, disk |
+| Edit / Collapse | Opens the node's editor under its row and closes it again. Nothing is lost. | |
+| Remove | Asks before removing the node. | |
+
+Reusable settings are the ones that can be the same on every machine: role, network mode, interface names, bond settings, prefix length, gateway, DNS servers, labels and taints. Everything that names one machine is unique and is typed per node.
+
+**Bonding.** Tick **Bond two NICs** on a node. The bond carries the address (DHCP or static), the two NICs carry none, and the default route leaves through the bond. Choose the bond name, mode and the two interfaces; the first NIC's MAC address is the card's MAC address and the second NIC has its own. Preflight writes this as NMState in `agent-config.yaml`, and validation checks the generated NMState against the form (two distinct ports, no address on a NIC, route through the bond).
+
+| Bond mode | Switch requirement |
+| --- | --- |
+| `active-backup` | None. The NICs may go to different switches. |
+| `802.3ad` (LACP) | The switch ports for both NICs must be one LACP port channel before the host boots. Preflight cannot check the switch. Without it the host can come up with no network. |
+| `balance-xor` | Usually a static port channel. |
+| `balance-tlb`, `balance-alb` | None. |
+
+`balance-rr` and `broadcast` are accepted when already saved, with a warning that Preflight has not verified them for the Agent-based Installer. Any other mode is an error.
+
+> Behaviour change: Add node now creates a node with defaults and inherits nothing from another node (Clone copies the reusable settings). Mirror previous no longer copies MAC addresses, the second MAC, the disk or a bumped static IP, and Clone no longer copies them or adds `-copy` to the hostname. Copying a MAC produced duplicate-MAC errors.
 
 ## Who installs what
 
@@ -43,11 +76,11 @@ Three different things are called "installing OpenShift". They are not the same 
 
 | | What it is | Who runs it | In Preflight today |
 |---|---|---|---|
-| **Day 1: agent installation** | The Agent-Based Installer (`openshift-install agent create ...`) turns `install-config.yaml` and `agent-config.yaml` into boot media and installs the cluster | `openshift-install` in the preflight pod, or you | Prepare and check the files. Starting it is not available yet |
+| **Day 1: agent installation** | The Agent-Based Installer (`openshift-install agent create ...`) turns `install-config.yaml` and `agent-config.yaml` into boot media and installs the cluster | `openshift-install` in the preflight pod, or you | Prepare tools, generate config and ISO in Preflight; you download the ISO and boot machines. Monitoring is not available yet |
 | **Day 2: AutoShift configuration (Method B)** | After the cluster exists and is imported into ACM, AutoShift configures it with ACM policies and GitOps | ACM and OpenShift GitOps on the hub | Generates values and a plan. Nothing runs |
 | **Hub-managed provisioning (Method C)** | The hub provisions the cluster with the Assisted Installer, BMC and SiteConfig | The ACM hub | Blocked at Step 5 |
 
-**ADO Bootstrap is none of these.** Bootstrap generates and applies AAP and component configuration (Controller objects, playbooks, vars). No role in `infra.ado` reads the Install OpenShift flag, so a Bootstrap run never installed OpenShift. Before this change the Step 6 button said "Run OpenShift Install" and started Bootstrap; Step 6 for Install OpenShift now shows the operations above instead, and the Bootstrap console is not shown for it. If you also have Components & Profiles work saved, Install OpenShift still does not run it and does not change it: Step 5 and Step 6 say so. Step 5 asks only for the installer settings, not for a Vault password or a target platform. To run Bootstrap for the saved components, choose **Switch to full Bootstrap**; that is a separate operation.
+**ADO Bootstrap is none of these.** Bootstrap generates and applies AAP and component configuration (Controller objects, playbooks, vars). No role in `infra.ado` reads the Install OpenShift flag, so a Bootstrap run never installed OpenShift. Step 6 for Install OpenShift is the Installation Console (Generate ISO), and the Bootstrap console is not shown for it. If you also have Components & Profiles work saved, Install OpenShift still does not run it and does not change it: Step 5 and Step 6 say so. Step 5 asks only for the installer settings, not for a Vault password or a target platform. To run Bootstrap for the saved components, choose **Switch to full Bootstrap**; that is a separate operation.
 
 ## Disconnected validation
 
@@ -65,7 +98,7 @@ The checkbox "My mirror registry certificate is signed by a publicly trusted CA"
 
 **Verified, not checked.** The readiness report has six tiers: configuration, local artifacts, registry and content, network and infrastructure, installer prerequisites, and execution. Only what Preflight could check from here is **Passed**. Mirror reachability, certificate acceptance, mirrored content, DNS, NTP and node access are **Not checked** (they need network access, and Preflight does not run `oc mirror` or read your registry). `installationReady` and `registryContentVerified` are always false in this phase. A connected installation lists no mirror checks.
 
-**Installer prerequisites** (read only): whether `openshift-install` and `oc` are in the pod, and whether the install directory is writable. The binary version is never matched to the release here. Preflight never downloads the installer at run time.
+**Installer prerequisites** (read only): whether `openshift-install` and `oc` are in the pod, and whether the install directory is writable. Use **OpenShift Installation Tools** (below the release and architecture selectors) to prepare a verified installer for a later installation step. Preparing a tool does not generate an ISO and does not start an installation.
 
 **YAML compatibility.** The generated YAML is pinned by golden files under `tests/fixtures/openshift-install` (a connected 4.18 and a disconnected 4.18.5 fixture). They record what Preflight writes today. They do not prove the installer accepts it. The release rules Preflight uses, with the Red Hat page each one was read in and the rules that are still Preflight choices, are in `docs/design/openshift-install-contract.md` section 8.
 
@@ -73,15 +106,35 @@ The checkbox "My mirror registry certificate is signed by a publicly trusted CA"
 
 | Field | What it does |
 |---|---|
-| **OpenShift version** | 4.18 to 4.20 are supported. A newer minor version is allowed with a warning and uses the 4.20 field set. An older one is refused. A disconnected install needs the exact release you mirrored (`4.18.5`) |
+| **OpenShift version** | A new form starts at the newest minor Preflight has validated (read it on the form, not here: it moves when a release is validated). Choose a **minor** and a **patch** from the lists, or type the exact release yourself. The lists show *Latest stable, validated*, *Preflight-validated*, *Older supported* (4.18 stays) and *Not validated by Preflight*. A release that is not validated is allowed with a warning and uses the nearest earlier field set. One older than the oldest validated release is refused. A saved or imported release is never replaced. A disconnected install needs the exact release you mirrored, and the form never claims a listed release is in your mirror |
+| **Latest stable patch** | Connected installs only. Writes the newest patch of the chosen minor into the field, so you can read it. It uses the release catalog shown under the field (bundled or refreshed) |
+| **Refresh releases** | Connected installs only, optional. Preflight reads the release list from Red Hat and shows it. It changes the lists and the catalog date, never your selection, and never makes a release "validated". If Red Hat cannot be reached the bundled catalog stays and the form says so |
 | **CPU architecture** | `amd64` (default), `arm64`, `ppc64le` or `s390x`. It is written to `install-config.yaml` and to the imageset. Preflight cannot tell whether the release payload supports it, so a non-amd64 choice carries a warning |
 | **openshift-install version (optional)** | The installer you plan to run. Preflight never runs it. A different minor version than the release is an error. Empty is reported as Not checked |
 
 A single node uses `platform: none`, so no VIPs are written and none are required. A multi-node cluster writes `apiVIPs` and `ingressVIPs`.
 
+### OpenShift Installation Tools
+
+The **OpenShift Installation Tools** card sits under the release and architecture selectors. It reuses those values and the Connected / Disconnected setting from Step 1. It does not add another wizard step.
+
+| Tool | Connected | Disconnected |
+|---|---|---|
+| **OpenShift Installer** | Required | Required |
+| **OpenShift CLI (oc)** | Required (the container image already includes `oc`; Preflight never overwrites `/usr/local/bin/oc`) | Required |
+| **OC Mirror** | Optional | Required when mirroring images |
+
+**Connected.** **Download & Prepare** is the primary action. **Download tools to workstation instead** opens the official Red Hat archive (direct link to `mirror.openshift.com`). **Download & Prepare** downloads the archive into temporary managed storage on demand, checks the Red Hat checksum (preferring the signed `sha256sum.txt.gpg`), extracts only the expected binary, checks its architecture against the Preflight runtime, then reads the version. You must pick an exact release first; Preflight never chooses a patch for you. Nothing is downloaded when you only change the release or open the page.
+
+**Disconnected.** **Download** and **Prepare** are replaced by **Upload**. Provide the original Red Hat archive plus `sha256sum.txt.gpg` from the same directory. An uploaded `sha256sum.txt` alone proves the archive was not damaged; it does not prove who published it, so Preflight will not run that tool until the signed file is present (or your administrator mounts a trusted tools directory). Preflight makes no external network request in disconnected mode.
+
+**Storage.** Managed copies live under a dedicated tools directory (`PREFLIGHT_TOOLS_DIR`, or a temporary directory under the workspace). They are temporary by default. **Remove** deletes only that managed copy. **Clear temporary files** clears incomplete downloads and uploads. System binaries and an administrator-mounted tools directory are never deleted. Free space is checked before download, upload and extraction; a 2 GiB reserve is kept by default.
+
+**Not in this phase.** Preparing a tool does not generate an ISO, start an installation, run `oc-mirror` or open the execution gate.
+
 ### Mirror, trust and the imageset
 
-* **Install-time mirror key.** `imageContentSources` (default, the key the Red Hat Agent-based Installer pages show for 4.18 to 4.20) or `imageDigestSources` (accepted by the installer, not verified here for the Agent-based Installer, so it shows a warning).
+* **Install-time mirror key.** `imageContentSources` (default, the key the Red Hat Agent-based Installer pages show for the validated releases) or `imageDigestSources` (accepted by the installer, not verified here for the Agent-based Installer, so it shows a warning).
 * **Trust bundle policy.** Automatic writes `additionalTrustBundlePolicy: Always` for a disconnected install that has a trust bundle, and nothing otherwise. That default is a Preflight choice and says so in a warning. Pick `Proxyonly` or `Always` to decide it yourself.
 * **Certificates** are read locally: a private key, an unreadable block, a duplicate and an expired certificate are reported. A CA-only bundle cannot be matched to the registry host name without a connection, so that row says **Not checked**. A "publicly trusted" statement stays a warning. Preflight never turns TLS verification off.
 * **Imageset.** One builder writes `imageset-config.yaml` for oc-mirror v2 (`mirror.openshift.io/v2alpha1`). A minor version stays a range (`4.20.0` to `4.20.999`, a very large mirror, with a warning). An exact release stays exact. There is no `metadata` and no `storageConfig`.
@@ -99,6 +152,26 @@ After **Generate and preview**, the workspace shows two stages and extra preview
 Four words, kept apart: **configuration generated** (the files exist), **locally validated** (fields, certificates and the pull secret were checked here), **registry verified** (never, Preflight does not read a registry) and **installation ready** (never, in this phase).
 
 **Prepare installation bundle** writes `install-config.yaml`, `agent-config.yaml`, `imageset-config.yaml`, `TRANSFER.md`, `FIELD_MANUAL.md`, `manifest.yaml`, `post-install/` and `credentials/`. The bundle files are the same text the preview showed, and `manifest.yaml` carries their SHA-256 checksums. It holds no credential. Only `install-config.yaml` and `credentials/` hold your pull secret, both owner-only.
+
+## Installation readiness and handoff
+
+After **Validate** or **Generate and preview**, the workspace shows one readiness view, built on the server from the same checks and the same installer files as the preview. Each part has its own state, so one answer never hides another:
+
+| State | Meaning |
+| --- | --- |
+| Ready | Everything Preflight can check for this part passed. |
+| Needs configuration | A value in the form is wrong or missing. The cause is listed in that part, beside the field it concerns. |
+| Needs external action | The form is fine. Something has to be done outside Preflight (for example creating the boot media). |
+| Not verified | Preflight cannot see it from here (DNS, DHCP, NTP, the registry, the machines). It names what to check. It never says Passed. |
+| Blocked | The choice is not supported or not safe (an old release, an architecture the installer does not accept, an unknown topology, a private key in the trust bundle), or another part must be fixed first. The part says which. |
+
+The parts are Cluster, Nodes and network, Disconnected registry (only for a disconnected install), Installation files, Bootable ISO, PXE boot files, Handoff bundle, and Start installation (always Blocked: starting an install from Preflight is not available).
+
+**Generated files are not boot media.** `install-config.yaml` and `agent-config.yaml` are text. The ISO or the PXE files are created by `openshift-install agent create image` (or `agent create pxe-files`) on a host you control. The ISO and PXE blocks show four separate stages: configuration generated, tools available, boot artifacts created, verified outside Preflight. Preflight can reach only the first. It does not run the installer, `oc-mirror` or a registry command, and it does not claim an ISO or PXE file name it did not see.
+
+The Handoff bundle is one ZIP built in memory: `HANDOFF.md`, `READINESS.md`, `handoff-manifest.yaml`, the install files, the disconnected files, and `instructions/ISO.md`, `PXE.md` and `DISCONNECTED.md`. By default it holds no credential and `config/install-config.redacted.yaml` has placeholders, so it documents the plan but cannot create boot media. Tick **Include the pull secret, SSH key and registry certificate** to add the real `install-config.yaml` and `credentials/`. The box applies to one download only: it clears afterwards and whenever the form changes, and the file is named `...-with-credentials.zip`. That ZIP holds your pull secret in plain text, so store it like a password, do not mail, commit or share it, and delete it once the boot media is built. Preflight keeps no copy and writes no log of it, but cannot protect the file once it is on your machine. The manifest has no checksum for a file that holds a credential. The button is disabled until the configuration passes.
+
+Some checks catch mistakes the form can hide: a field left blank that the form used to fill in silently, lab example values still on the form, network ranges that overlap (including the Podman default `10.88.0.0/16`), a rendezvous IP that is a VIP or a worker, duplicate MACs or IPs, a repeated bond NIC, and a boot URL that does not start with `http`.
 
 ## Installation method and Disconnected
 
@@ -123,13 +196,47 @@ Ticking it asks for the mirror registry mappings (Disconnected registry image co
 - **Values repository.** **Separate repository** is the default, because GitOps and Bootstrap reconcile on different lifecycles. Choose **Reuse the Step 2 Git repository** only on purpose. Files then go under a folder (default `autoshift`) so they cannot mix with Bootstrap files. Preflight never publishes the files into the Bootstrap repository for you. Do not put a username or password in a URL.
 - **Mirror CA ConfigMap** (Disconnected). The name of a ConfigMap on the hub that holds your mirror registry CA. The values file names it. The certificate is never copied into the file.
 - **ClusterSet and Profile.** The ACM ManagedClusterSet the cluster joins, and the AutoShift profile your values start from. Use `managed-disconnected` with Disconnected.
-- **Provisioning by the hub** (AutoShift-managed only). Bare metal only for now. It needs the full OpenShift version (for example 4.20.8), the names of the pull secret and BMC credential Secrets that already exist on the hub, and a BMC address on every node. AWS and vSphere are supported by AutoShift but are not offered here yet.
+- **Provisioning by the hub** (AutoShift-managed only). Bare metal only for now. It needs an exact OpenShift release (for example 4.20.8) chosen in the release selector in Cluster details, the names of the pull secret and BMC credential Secrets that already exist on the hub, and a BMC address on every node. AWS and vSphere are supported by AutoShift but are not offered here yet.
+
+### One release for every method
+
+The release selector in Cluster details is the only place the target release is chosen. Option C (AutoShift-managed provisioning) derives AutoShift's `openshiftVersion` from it and has no release field of its own. Option C needs an exact release, for example `5.0.3`. If the selector holds only a minor (`5.0`), the Option C panel says so and Review is blocked. Preflight does not pick a patch for you and never changes `5.0` to `4.22`.
+
+A profile or import saved before this change may carry its own Option C release. That value is never lost silently:
+
+| What is saved | What you see |
+|---|---|
+| Only the selector | Nothing extra. The selector release is used |
+| Only the earlier Option C release | "Release saved in an earlier Option C field", used as is, with **Use it in the selector** |
+| Selector `4.20` and earlier `4.20.8` | The earlier value is used and labelled, as it adds the patch. **Use it in the selector** makes it permanent |
+| Both the same | Nothing extra |
+| Two different releases | A conflict. Review is blocked and no release is chosen. **Keep selector value** or **Use saved value** resolves it, and the value you do not keep is cleared |
+
+Selecting a release in the selector yourself replaces an earlier Option C value and says so. An imported file that has no selector release gets the form default (4.18) for the selector, so an earlier Option C release of another minor appears as a conflict for you to resolve. Output is unchanged: the same AutoShift files are written as before.
+
+### Node settings Option C cannot carry
+
+The pinned AutoShift schema describes a provisioned cluster's nodes with one interface name, one gateway and one addressing mode. When AutoShift-managed provisioning is selected, the Option C panel names the nodes with bonded interfaces, a mix of DHCP and static addressing, or differing interface names or gateways, and Review blocks. Your nodes are not changed or flattened, and the Agent-Based Installer methods still accept them. Switch method, or change the nodes yourself.
 
 ### What is and is not supported
 
 - AutoShift does not import a cluster that was installed elsewhere. The cluster must be imported into ACM first. That step is not automated.
 - AutoShift Day 2 configuration needs a hub on OpenShift 4.20 or later with ACM and OpenShift GitOps. **Check hub** (Step 4, AutoShift methods) reads the hub with GET requests only and shows what it found; see below.
 - Preflight generates text, and does nothing else. It does not publish to Git, change the hub, import a cluster, mirror images or install. Review shows what was chosen and what is still missing.
+
+### Release compatibility by method
+
+Under **OpenShift version**, a short block names the release you selected and says, for the method you chose, what is known about that release. It never changes the release, and it never says an installation is ready.
+
+| Wording | What it means |
+|---|---|
+| Artifact generation validated against documentation | Preflight compared the files it writes with the Red Hat documentation for this release. The installer was not run |
+| Documented support | Red Hat, or the AutoShift project, states that this release is supported for that component. The wording names which, and it is not a test by Preflight |
+| Runtime verified | Someone ran it and recorded the result. Nothing is marked this way yet |
+| Compatibility not verified for this release | No source has been read that says either way. It is not a warning that it fails, and planning and previews still work |
+| Unsupported | A source says this release cannot be used with that component, for example an AutoShift hub older than 4.20. The method section lists it under what is still needed |
+
+The hub and the new cluster are judged separately. The hub's release is shown only after **Check hub** reads it. Hub support for a release is never taken as proof that ACM can manage a cluster on that release. A newly published release is Not verified until its evidence is added to Preflight. **Evidence and limits** lists, for each line, the component version, the basis, the source and the date it was read, or "not read".
 
 ### Generated configuration (Step 4 and Step 5)
 
@@ -139,6 +246,7 @@ For the two AutoShift methods, and for Agent-Based when you set Disconnected on 
 - **Airgap mapping.** An oc-mirror ImageSetConfiguration (v2alpha1) with the OpenShift release, the operators you labelled, AutoShift's known dependencies (for example multicluster-engine for Advanced Cluster Management) and, for an OCI source, the AutoShift charts. The preview marks each item **Confirmed** (you typed it, or it is listed in a pinned AutoShift data file), **Inferred** (computed with an AutoShift rule, not checked against a catalog, registry or your hub) or **Incomplete** (needed, and Preflight cannot determine it). A version `4.18` mirrors `4.18.0` to `4.18.999`; `4.18.5` is exact. The structure is checked against the oc-mirror schema; that does not prove a package or channel exists. **Map for Airgap Architect** sends the form to the existing handoff endpoint. The response carries only the imageset, the field manual and the AutoShift content list. It never contains the pull secret, SSH public key, trust bundle or install-config; those come only from the installer files. The companion is sent none of them either. If the companion is configured it fills the imageset and Preflight adds the images the companion cannot write.
 - **ACM release.** Preflight never chooses one. Enter the `acm-channel` label that matches the ACM version running on your hub; the multicluster-engine channel is derived from it. If it is blank, ACM is reported Incomplete. A channel that differs from the one the pinned AutoShift revision records (`release-2.17`) is kept and flagged.
 - **ClusterSet and profile.** A profile applies to a cluster only if its ClusterSet has the same name (`managed-disconnected` is a ClusterSet as well as a profile). Choosing a profile sets the ClusterSet to match. A ClusterSet you type is kept; clear it to follow the profile again. The `managed-disconnected` profile carries example values for a site called site1 (mirror host, CA, mirrors, tag mirrors, catalogs, release signatures). If your cluster would inherit them and the generated values do not set them, Step 5 and generation block. Choose the `custom` profile, or replace the values in your own values repository and tick **I replaced or reviewed the profile's example values**, which makes it a warning (Preflight cannot check your work). The `managed` and `sbx` profiles carry an `openshift-version` label, which is a warning.
+- **What Check hub shows (O4.3).** Separate lines for Hub API connectivity, authentication, the hub's OpenShift release, the installed ACM, multicluster engine and OpenShift GitOps releases, and the required APIs. The hub's OpenShift release is information, not a verdict: 4.20 or newer means AutoShift's documented hub minimum is met, and says nothing about the release you are installing. The last line, "Compatibility with this method", is derived from those releases and your selected release, and a reachable hub does not make it Supported. A fact the token could not read says "not read (permission denied, which does not mean it is missing)". Each result belongs to the hub URL, credential, TLS setting and GitOps namespace it was read with. If you change any of them the result is marked stale and its findings are hidden, even if you change it back, until you press **Check hub** again. Changing the target release recomputes the compatibility line without a new request. The full item list stays under **Details**.
 - **Check hub (read only).** Press **Check hub** to read OpenShift, the ACM and OpenShift GitOps operators and channels, the MultiClusterHub, Argo CD, ManagedClusterSets, ManagedClusters and whether your cluster name already exists. It uses the OpenShift API host and token from Platform Configuration, changes nothing and keeps nothing. Results are Pass, Fail, Unknown or Info. A resource the token cannot read, or an API that does not answer, is Unknown, never Ready. The hub check does not enroll a cluster; enrollment is not implemented (`docs/design/acm-enrollment-option-b.md`).
 - **ACM enrollment (Agent-Based Installer + AutoShift only).** Below **Check hub** the form shows an **ACM enrollment (plan and simulation only)** section. It says "No enrollment has occurred": Preflight does not import the cluster, create a ManagedCluster, Secret or klusterlet, or change Git. Choose **Auto-import (preferred)**, where you would give the hub a credential for the new cluster when enrollment runs, or **Manual import (fallback)**, where ACM generates files and a person applies them on the new cluster. Preflight never switches from one to the other. Press **Check enrollment prerequisites** to read, with GET requests only, the ACM release and health, the APIs and import controller that import uses, the ClusterSet, any existing ManagedCluster for this cluster name, and whether the new cluster's API answers (one anonymous `GET /version`; the hub token is never sent to it). Each prerequisite is **Ready**, **Blocked** (checked, not met), **Unknown** (could not be read, which is never treated as ready) or **Unsupported**. Preflight cannot see the network between the hub and the new cluster or test whether the hub identity may create resources, so those stay Unknown until you tick the confirmation; they are then shown as "confirmed by you". An existing ManagedCluster is checked by name, API address and ClusterSet and is never imported again. **Enrollment plan** shows the stages, the Secret that would be used (its name, never a value), the conditions that would verify it and what happens on failure: stop, report and keep what exists, with no automatic rollback. **Simulate enrollment** lists what would happen, every line marked SIMULATED, without any request. The plan and simulation contain no credential. AutoShift owns its Applications, policies, placements and cluster configuration after enrollment. Live enrollment is not implemented. Design: `docs/design/acm-enrollment-option-b.md`.
 - **Three states.** Generated (the text exists), Mirrored (content is in your registry) and Ready (registry, artifacts and credentials verified). Preflight only ever reaches Generated. It does not run `oc mirror` and does not check your registry.

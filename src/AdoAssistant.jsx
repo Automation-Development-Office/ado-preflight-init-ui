@@ -1,3 +1,4 @@
+import { describeExplainSubject } from './assistantCurrentExecution.mjs';
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Button, Tooltip } from '@patternfly/react-core';
 import './ado-assistant.css';
@@ -10,6 +11,7 @@ import {
 } from './assistantMarkdown.mjs';
 import { answerWithoutBundle, requestAssistantAnswer } from './assistantAnswerProvider.mjs';
 import { describeAsk } from './assistantKnowledge.mjs';
+import { isRunHistoryQuestion, loadRunHistorySummary } from './assistantRunHistory.mjs';
 import { suggestionAction, suggestTopics } from './assistantSuggestions.mjs';
 
 function GroupVarsPanel({ groupVars }) {
@@ -349,6 +351,7 @@ export default function AdoAssistant({
   seedAsk,
   onSeedAskConsumed,
   sessionContext = null,
+  executionContext = null,
   installed,
   connectionReady,
   namespaceReady,
@@ -373,6 +376,7 @@ export default function AdoAssistant({
   const transcriptRef = useRef(null);
   const knowledgeRef = useRef(null);
   const sessionContextRef = useRef(sessionContext);
+  const executionContextRef = useRef(executionContext);
   const widthBeforeExpand = useRef(DEFAULT_WIDTH);
   const messagesRef = useRef(messages);
   const followLatestRef = useRef(true);
@@ -381,6 +385,7 @@ export default function AdoAssistant({
   messagesRef.current = messages;
   knowledgeRef.current = knowledge;
   sessionContextRef.current = sessionContext;
+  executionContextRef.current = executionContext;
 
   const loadKnowledge = () => {
     if (knowledge) return Promise.resolve(knowledge);
@@ -414,7 +419,11 @@ export default function AdoAssistant({
       answer: seedMessage.answer,
       documents: seedMessage.documents || [],
       commands: seedMessage.commands || [],
-      groupVars: seedMessage.groupVars || null
+      groupVars: seedMessage.groupVars || null,
+      // An explanation of one playbook command. Labelled against the current execution when shown.
+      explain: true,
+      playbook: seedMessage.playbook || '',
+      title: seedMessage.title || ''
     }].slice(-40));
     onSeedConsumed?.();
   }, [open, seedMessage]);
@@ -494,7 +503,10 @@ export default function AdoAssistant({
     const asked = String(raw ?? question).trim();
     if (!asked) return;
     const exchangeKey = `${Date.now()}-${messagesRef.current.length}`;
-    const sessionForAsk = sessionOverride || sessionContextRef.current;
+    let sessionForAsk = sessionOverride || sessionContextRef.current;
+    const askedExecution = executionContextRef.current
+      ? { key: executionContextRef.current.key, headline: executionContextRef.current.headline }
+      : null;
     setQuestion('');
     setSuggestOpen(false);
     setHighlight(-1);
@@ -513,6 +525,10 @@ export default function AdoAssistant({
       }));
     // Show a short label for article-seeded asks; the seed text carries the article path.
     setMessages(current => [...current, { key: exchangeKey, question: describeAsk(asked), pending: true }].slice(-40));
+    // A question about an earlier run is answered from Run History (text only), read at ask time.
+    if (isRunHistoryQuestion(asked)) {
+      sessionForAsk = { ...(sessionForAsk || {}), runHistory: await loadRunHistorySummary() };
+    }
     let docs = knowledgeRef.current?.documents;
     if (!Array.isArray(docs)) {
       const bundle = await loadKnowledge();
@@ -554,7 +570,14 @@ export default function AdoAssistant({
       if (index < 0) return current;
       const next = current.slice();
       scrollIntent.current = { key: current[index].key, part: 'answer' };
-      next[index] = { key: current[index].key, question: describeAsk(asked), step: 0, ...result };
+      next[index] = {
+        key: current[index].key,
+        question: describeAsk(asked),
+        step: 0,
+        // A session answer quotes the current execution as it was then. It is labelled if that changed.
+        ...(result.contextual && askedExecution ? { askedExecution } : {}),
+        ...result
+      };
       return next;
     });
     composerRef.current?.focus();
@@ -703,6 +726,22 @@ export default function AdoAssistant({
           </Tooltip>
         </div>
       </header>
+      {executionContext && (
+        <div
+          className="ado-assistant-current"
+          data-testid="assistant-current-execution"
+          data-available={executionContext.available ? 'true' : 'false'}
+          data-source={executionContext.source || 'none'}
+        >
+          <strong>{executionContext.headline}</strong>
+          {executionContext.available && executionContext.excluded?.length > 0 && (
+            <span> · Saved, not in this run: {executionContext.excluded.join(', ')}</span>
+          )}
+          {!executionContext.available && (
+            <span> · Open Step 5 or Step 6 to see the reviewed plan. Answers here are documentation, not a statement about what will run.</span>
+          )}
+        </div>
+      )}
       <div className="ado-assistant-body" ref={transcriptRef} aria-live="polite">
         {messages.length === 0 && (
           <div className="ado-assistant-empty">
@@ -730,6 +769,38 @@ export default function AdoAssistant({
                   <span className="ado-assistant-offline is-inline">Offline</span>
                 </div>
                 <div className="ado-assistant-reply-body">
+                {!item.pending && item.explain && (() => {
+                  const subject = describeExplainSubject({ message: item, execution: executionContext });
+                  return (
+                    <p
+                      className={`ado-assistant-subject is-${subject.kind}`}
+                      data-testid="assistant-subject"
+                      data-kind={subject.kind}
+                    >
+                      <strong>{subject.label}</strong>
+                      {subject.note ? <span> {subject.note}</span> : null}
+                    </p>
+                  );
+                })()}
+                {!item.pending && item.askedExecution && executionContext && item.askedExecution.key !== executionContext.key && (
+                  <p className="ado-assistant-subject is-component-information" data-testid="assistant-earlier-answer">
+                    <strong>Earlier answer.</strong> When you asked: {item.askedExecution.headline}. Now: {executionContext.headline}.
+                  </p>
+                )}
+                {!item.pending && item.historical && item.label && (
+                  <p
+                    className="ado-assistant-subject is-historical"
+                    data-testid="assistant-historical-label"
+                    data-kind={item.kind === 'run-history' ? 'run-history' : 'documented-issue'}
+                  >
+                    <strong>{item.label}</strong>
+                    <span>
+                      {item.kind === 'run-history'
+                        ? ' Read from Run History. It is not part of the current execution.'
+                        : ' Documentation of a problem that was found and fixed. It is not a record of a run in this session and not part of the current execution.'}
+                    </span>
+                  </p>
+                )}
                 {item.pending && <p>Searching local ADO documentation…</p>}
                 {!item.pending && item.kind === 'unavailable' && <p className="ado-assistant-unavailable" role="alert">{item.answer}</p>}
                 {!item.pending && item.kind !== 'unavailable' && (

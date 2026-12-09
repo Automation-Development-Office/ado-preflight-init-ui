@@ -6,6 +6,8 @@
  * its own, so a connection edited afterwards simply wins and the checkbox shows "mixed".
  */
 
+import { GATEWAY_TLS_MODE, gatewayTlsIsSkipped, gatewayTlsMode } from './keycloakGatewayTls.mjs';
+
 export function buildTlsOverview(source = {}) {
   const gitSkip = source?.git?.skip_tls_verify === true
     || source?.git?.skip_tls_verify === 'true'
@@ -36,8 +38,12 @@ export function buildTlsOverview(source = {}) {
       id: 'keycloak_gateway',
       label: 'AAP Gateway → Keycloak',
       path: 'aap.auth.keycloak_oidc.verify_ssl (inverted)',
+      // The collection reads "is not True" as skip, so a missing value is skip too (legacy).
       skipVerify: source?.aap?.auth?.keycloak_oidc?.enabled === true
-        && source?.aap?.auth?.keycloak_oidc?.verify_ssl === false,
+        && gatewayTlsIsSkipped(source?.aap?.auth?.keycloak_oidc?.verify_ssl),
+      legacyDefault: source?.aap?.auth?.keycloak_oidc?.enabled === true
+        && gatewayTlsMode(source?.aap?.auth?.keycloak_oidc?.verify_ssl) !== GATEWAY_TLS_MODE.verify
+        && gatewayTlsMode(source?.aap?.auth?.keycloak_oidc?.verify_ssl) !== GATEWAY_TLS_MODE.skip,
       editableIn: 'Configure AAP → Authentication',
       applicable: source?.aap?.auth?.keycloak_oidc?.enabled === true
     }

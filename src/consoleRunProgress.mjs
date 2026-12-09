@@ -11,6 +11,8 @@
  */
 
 import { lineIsTransientRetry, stripAnsi } from './consoleLogFormat.mjs';
+import { analyzeTerminalFailure, isErrorReporterTask, tailText } from './asyncFailureDiagnostics.mjs';
+import { redactDiagnosticText } from './diagnosticRedact.mjs';
 
 const CENSORED_RE = /censored|no_log|output has been hidden|omitted due to no_log/i;
 const NO_LOG_FAILURE_REASON = 'Task failed. Detailed error protected by Ansible no_log.';
@@ -178,6 +180,7 @@ export function findTerminalFailureFromLog(logText = '') {
   const lines = String(logText || '').split('\n');
   let currentPlay = '';
   let currentTask = '';
+  let currentTaskIndex = -1;
   let last = null;
   let sawRecoveredRetry = false;
 
@@ -195,6 +198,7 @@ export function findTerminalFailureFromLog(logText = '') {
     const task = line.match(/^\s*TASK \[(.+?)\]/);
     if (task) {
       currentTask = String(task[1] || '').trim();
+      currentTaskIndex = i;
       continue;
     }
     if (!lineIsTerminalAnsibleFailure(line)) continue;
@@ -203,6 +207,7 @@ export function findTerminalFailureFromLog(logText = '') {
     last = {
       play: currentPlay,
       task: currentTask,
+      taskIndex: currentTaskIndex,
       line,
       censored: CENSORED_RE.test(nearby),
       lineIndex: i
@@ -289,23 +294,38 @@ export function normalizeConsoleFailure({
   const structured = parseStructuredFailureEvent(eventsText);
   const fromLog = findTerminalFailureFromLog(logText);
 
+  const rawTask = String(structured?.task || fromLog?.task || '').trim();
+  const censored = Boolean(structured?.censored || fromLog?.censored);
+
+  // handle_error / "Show error and stop execution" report an error raised elsewhere (usually an
+  // async job). Read the underlying exception, and name an originating task only with evidence.
+  const analysis = fromLog
+    ? analyzeTerminalFailure(logText, { ...fromLog, task: rawTask || fromLog.task, censored })
+    : analyzeTerminalFailure('', null);
+  const reporter = analysis.isReporter || isErrorReporterTask(rawTask);
+  const reportedBy = reporter ? (analysis.reporterTask || shortTaskName(rawTask)) : '';
+  const originTask = reporter && analysis.origin ? shortTaskName(analysis.origin.task) : '';
+  const failedTask = reporter ? originTask : shortTaskName(rawTask);
+  const failedPlaybookFromOrigin = reporter && analysis.origin?.play ? analysis.origin.play : '';
+
   const failedPlaybook = String(
     structured?.play
     || counts.failedPlayNames?.[0]
     || fromLog?.play
+    || failedPlaybookFromOrigin
     || ''
   ).trim();
-
-  const rawTask = String(structured?.task || fromLog?.task || '').trim();
-  const failedTask = shortTaskName(rawTask);
-  const censored = Boolean(structured?.censored || fromLog?.censored);
 
   let failureReason = '';
   if (censored) {
     failureReason = NO_LOG_FAILURE_REASON;
+  } else if (analysis.exception) {
+    failureReason = analysis.exception;
+  } else if (analysis.underlyingMessage) {
+    failureReason = analysis.underlyingMessage;
   } else if (fromLog?.line && !lineIsTransientRetry(fromLog.line)) {
-    // Keep a short, non-secret slice of the fatal line (no JSON bodies with secrets).
-    failureReason = stripAnsi(fromLog.line).replace(/\s+/g, ' ').trim().slice(0, 240);
+    // The fatal line itself. Long lines keep their start here; the full text is in diagnosticOutput.
+    failureReason = redactDiagnosticText(stripAnsi(fromLog.line)).replace(/\s+/g, ' ').trim().slice(0, 500);
   } else {
     failureReason = 'Playbook execution failed.';
   }
@@ -324,7 +344,27 @@ export function normalizeConsoleFailure({
     playbookCounts: counts
   });
 
+  const nearbyTask = reporter && analysis.nearbyFailure ? shortTaskName(analysis.nearbyFailure.task) : '';
   const noteParts = [];
+  if (reporter && originTask) {
+    noteParts.push(
+      `"${reportedBy}" only reports the error. The originating task is identified because ${analysis.origin.evidence}.`
+    );
+  } else if (reporter) {
+    noteParts.push(
+      `"${reportedBy}" only reports an error raised elsewhere. The originating task is not identified `
+      + 'in the captured log, so none is named. The full redacted failure output is available below.'
+    );
+  }
+  if (nearbyTask && !originTask) {
+    noteParts.push(
+      `A failed result from "${nearbyTask}" appears shortly before the reporter. It is shown for context `
+      + 'only: being nearby does not prove it caused this failure.'
+      + (analysis.exceptionSource === 'nearby' && !censored
+        ? ' The failure text above comes from that result, not from the reporter.'
+        : '')
+    );
+  }
   if (fromLog?.sawRecoveredRetry) {
     noteParts.push(
       'Earlier FAILED - RETRYING lines recovered successfully and are not the cause of this failure.'
@@ -341,6 +381,13 @@ export function normalizeConsoleFailure({
     censored,
     runId: runId || '',
     duration: duration || '',
+    errorReporterTask: reportedBy,
+    originEvidence: reporter ? (analysis.origin?.kind || 'none') : 'failing-task',
+    nearbyFailureTask: nearbyTask,
+    underlyingException: analysis.exception || '',
+    tracebackTail: analysis.tracebackTail || '',
+    diagnosticOutput: analysis.diagnosticOutput || '',
+    diagnosticTruncated: Boolean(analysis.diagnosticTruncated),
     note: noteParts.join(' '),
     // Back-compat alias used by older UI bindings.
     note_legacy_censored: censored ? NO_LOG_FAILURE_REASON : ''
@@ -369,13 +416,40 @@ export function formatFailureSummaryText(summary) {
       : '',
     summary.failedPlaybook ? `Failed playbook: ${summary.failedPlaybook}` : '',
     summary.failedTask ? `Failed task: ${summary.failedTask}` : '',
+    summary.errorReporterTask
+      ? `Reported by: ${summary.errorReporterTask} (error reporter${summary.failedTask ? '' : '; originating task not identified'})`
+      : '',
     summary.failureReason ? `Failure: ${summary.failureReason}` : '',
     summary.exitCode != null ? `Exit code: ${summary.exitCode}` : '',
     summary.runId ? `Run ID: ${summary.runId}` : '',
     summary.duration ? `Duration: ${summary.duration}` : '',
     summary.note || ''
   ].filter(Boolean);
-  return `${lines.join('\n')}\n`;
+  const tail = summary.tracebackTail
+    ? `\nTraceback (end of the Python traceback):\n${tailText(summary.tracebackTail, 2500).text}\n`
+    : '';
+  return `${lines.join('\n')}\n${tail}`;
+}
+
+/**
+ * Complete redacted diagnostic text for Copy / Download: the summary followed by the full failure
+ * output that was available. Never includes output Ansible hid with no_log.
+ */
+export function formatFailureDiagnosticsText(summary) {
+  if (!summary) return '';
+  const body = summary.diagnosticOutput
+    ? summary.diagnosticOutput
+    : (summary.censored
+      ? 'Output for this task is hidden by Ansible no_log and is not available.'
+      : 'No additional failure output was captured.');
+  const text = [
+    formatFailureSummaryText({ ...summary, tracebackTail: '' }).trimEnd(),
+    '',
+    '--- Failure output (redacted) ---',
+    body,
+    summary.diagnosticTruncated ? '\n[Output was long; the earliest part was omitted. The end is preserved.]' : ''
+  ].filter((part) => part !== '').join('\n');
+  return `${redactDiagnosticText(text)}\n`;
 }
 
 /**
@@ -395,6 +469,12 @@ export function buildFailureAssistantAsk(summary) {
   const parts = ['Bootstrap failed.'];
   if (playbook) parts.push(`Failed playbook: ${playbook}.`);
   if (task) parts.push(`Failed task: ${task}.`);
+  if (summary.errorReporterTask) {
+    parts.push(
+      `Reported by error-reporting task "${summary.errorReporterTask}"`
+      + `${task ? '' : ' (originating task not identified)'}.`
+    );
+  }
   if (reason && !/^censored$/i.test(reason)) {
     parts.push(`Sanitized failure: ${reason}.`);
   } else if (censored) {

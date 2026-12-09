@@ -40,7 +40,9 @@ export function fixtureSource(method, disconnected, autoshift = {}) {
         install_method: method,
         cluster_name: FIXTURE_CLUSTER,
         base_domain: 'example.com',
-        openshift_version: '4.20',
+        // O2.1: only an exact release is an executable mirror plan. Option C takes its release
+        // from the AutoShift patch version, so its form field stays the minor.
+        openshift_version: method === 'autoshift' ? '4.20' : '4.20.8',
         machine_network_cidr: '10.0.0.0/24',
         cluster_network_cidr: '10.128.0.0/14',
         cluster_network_host_prefix: 23,

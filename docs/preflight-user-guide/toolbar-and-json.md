@@ -70,7 +70,7 @@ A non-empty Vault password (Step 1 or dialog).
 Masthead **Import JSON** menu item for plaintext or redacted `ado-preflight-*.json`.
 
 ### What does it do?
-Opens a file picker, parses JSON, merges/normalizes into wizard state. Does not push Git or run bootstrap. Vault-encrypted files are rejected here — use **Import Encrypted JSON**.
+Opens a file picker, parses JSON and replaces the working configuration with it (it is not merged with the previous one). The import is a new-configuration boundary: the server review, plan and command previews are forgotten, and a finished run is shown in Step 6 as a previous run (with **View previous run**), not as the state of the imported draft. A run that is still running keeps going and is labelled as an earlier configuration. A token, AAP login or Git token typed for a different cluster, AAP or repository is not carried over; the import message names it. Does not push Git or run bootstrap. Vault-encrypted files are rejected here — use **Import Encrypted JSON**.
 
 ### When should I use it?
 Resume a lab, share a non-scrubbed export between operators, or load a known-good baseline before editing.

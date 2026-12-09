@@ -37,3 +37,7 @@ playwright-report/
 
 # Local configuration snapshots
 minio-oidc-before-fix.json
+
+# Disconnected Ansible runtime wheelhouse (filled by scripts/prepare-ansible-wheelhouse.sh)
+vendor/ansible-wheels/*
+!vendor/ansible-wheels/.gitkeep

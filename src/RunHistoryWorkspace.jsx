@@ -48,6 +48,8 @@ export default function RunHistoryWorkspace({
   const [retained, setRetained] = useState(0);
   const [retentionLimit, setRetentionLimit] = useState(10);
   const [retentionChoices, setRetentionChoices] = useState([5, 10, 25, 50]);
+  const [storage, setStorage] = useState(null);
+  const [historyNotice, setHistoryNotice] = useState('');
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -104,6 +106,8 @@ export default function RunHistoryWorkspace({
       setRetained(Number(listBody.retained) || 0);
       if (settingsBody.retentionLimit) setRetentionLimit(settingsBody.retentionLimit);
       if (Array.isArray(settingsBody.retentionChoices)) setRetentionChoices(settingsBody.retentionChoices);
+      setStorage(settingsBody.storage && typeof settingsBody.storage === 'object' ? settingsBody.storage : null);
+      setHistoryNotice(typeof listBody.notice === 'string' ? listBody.notice : '');
     } catch (err) {
       setError(err.message || String(err));
       setRuns([]);
@@ -202,6 +206,22 @@ export default function RunHistoryWorkspace({
           <p style={{ ...muted, margin: '4px 0 0' }}>
             Bootstrap and playbook execution history
           </p>
+          {storage && (
+            <p
+              data-testid="run-history-storage"
+              data-persistence={storage.persistence}
+              style={{ ...muted, margin: '4px 0 0' }}
+            >
+              {storage.persistence === 'durable'
+                ? 'History is saved outside the container and survives a rebuild.'
+                : (storage.warning || 'History is stored inside the container.')}
+            </p>
+          )}
+          {historyNotice && (
+            <p data-testid="run-history-notice" role="status" style={{ ...muted, margin: '4px 0 0' }}>
+              {historyNotice}
+            </p>
+          )}
           {typeof onOpenDoc === 'function' && (
             <p style={{ ...muted, margin: '4px 0 0' }}>
               <Button

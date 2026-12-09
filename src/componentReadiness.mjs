@@ -5,6 +5,7 @@
 import { OPENSHIFT_CONFIG_OPTIONS } from './step4Catalog.mjs';
 import { enrichMissingFields } from './fieldFocus.mjs';
 import { SECRET_PLACEHOLDERS } from './preflightSecrets.mjs';
+import { usableToken } from './openshiftConnection.mjs';
 import { missingStig } from './stigConfig.mjs';
 import { sshPublicKeyLabel, sshPublicKeyProblem } from './sshPublicKey.mjs';
 import {
@@ -535,6 +536,7 @@ export function openshiftConnectionMissing(data) {
   if (!needs) return [];
   const missing = [];
   if (!filled(data?.openshift?.api_host)) missing.push('OpenShift API URL');
-  if (!filled(data?.openshift?.token)) missing.push('OpenShift API Token');
+  // A placeholder from a redacted export ("redacted", "[redacted]", "***") is not a token.
+  if (!filled(data?.openshift?.token) || !usableToken(data?.openshift?.token)) missing.push('OpenShift API Token');
   return missing;
 }

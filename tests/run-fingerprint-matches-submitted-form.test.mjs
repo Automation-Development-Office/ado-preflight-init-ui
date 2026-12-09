@@ -95,5 +95,7 @@ test('server fingerprints the submitted body and the banner lists what changed',
   const app = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
   assert.match(app, /fingerprint: bootstrapExecutionFingerprint\(startPayload\)/);
   assert.match(app, /describeFingerprintChanges\(\{/);
-  assert.match(app, /data-testid="bootstrap-config-stale-diff"/);
+  // The compact previous-run note lists what changed, in words, behind "View changes".
+  assert.match(app, /readableChanges\(describeFingerprintChanges\(/);
+  assert.match(fs.readFileSync(new URL('../src/PriorRunNotice.jsx', import.meta.url), 'utf8'), /data-testid="prior-run-changes"/);
 });

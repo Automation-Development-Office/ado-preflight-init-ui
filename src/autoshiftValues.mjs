@@ -51,6 +51,7 @@ import {
 import { profileInheritance, profileInheritanceMessages } from './autoshiftProfileDefaults.mjs';
 import { scanForSecrets, scrubItems, scrubMessage, scrubMessages, scrubPatterns } from './secretGuard.mjs';
 import { sshPublicKeyMessage, sshPublicKeyProblem } from './sshPublicKey.mjs';
+import { resolveTargetRelease } from './targetRelease.mjs';
 import { toYamlText } from './yamlEmit.mjs';
 
 const text = (value) => String(value ?? '').trim();
@@ -265,7 +266,10 @@ function buildBareMetalConfig(agent, cfg, names, issues) {
     createCluster: 'false',
     platform: 'baremetal',
     baseDomain,
-    openshiftVersion: text(cfg.openshift_patch_version),
+    // Derived from the one release selector (O4.3). Empty when the selector is a minor, a
+    // pre-release or in conflict with an earlier Option C value: validation reports that, and no
+    // patch is guessed. The output key and shape are unchanged.
+    openshiftVersion: resolveTargetRelease(agent).derivedPatchVersion,
     controlPlaneAgents: masters.length
   };
   if (workers.length) install.workerAgents = workers.length;

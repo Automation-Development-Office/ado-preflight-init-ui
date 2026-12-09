@@ -21,7 +21,7 @@
  * discovery found.
  */
 
-import { FIELD_STATE, normalizePublicKey } from './keycloakDiscovery.mjs';
+import { FIELD_STATE, normalizePublicKey } from './keycloakShared.mjs';
 
 export const APPLYABLE_FIELDS = Object.freeze([
   'authorization_url',

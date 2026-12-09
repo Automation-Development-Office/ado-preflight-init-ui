@@ -60,7 +60,22 @@ export const DEFAULT_MIRROR_KEY = 'imageContentSources';
 export const IDMS_NAME = 'ado-preflight-digest-mirrors';
 export const ITMS_NAME = 'ado-preflight-tag-mirrors';
 
-export const POST_INSTALL_STATEMENT = 'Preview only. oc-mirror v2 writes the ImageDigestMirrorSet and ImageTagMirrorSet for your mirrored content into working-dir/cluster-resources, and those files are the ones to apply. Do not edit their spec fields. Preflight does not apply this file.';
+export const POST_INSTALL_STATEMENT = 'PREVIEW, NOT VALIDATED. oc-mirror v2 writes the ImageDigestMirrorSet and ImageTagMirrorSet for your mirrored content into working-dir/cluster-resources, and those files are the ones to apply. Do not edit their spec fields. Preflight does not apply this file, did not check its apiVersion against a cluster, and did not read your registry, so locally valid YAML here does not show that a registry path or release payload is usable.';
+
+/**
+ * What a mirror configuration assumes and Preflight has not verified. Named in the manifest and
+ * in the readiness rows so a generated file is never read as proof.
+ */
+export const MIRROR_UNVERIFIED = Object.freeze([
+  {
+    id: 'mirror-layout',
+    detail: 'The repository paths under your registry (where oc-mirror places ocp-release and ocp-v4.0-art-dev) are the ones you typed. Preflight does not enforce or check a layout. Compare your lines with the idms-oc-mirror.yaml that oc-mirror writes after mirroring.'
+  },
+  {
+    id: 'idms-itms-apiversion',
+    detail: 'The post-install ImageDigestMirrorSet and ImageTagMirrorSet files are previews. Their apiVersion (config.openshift.io/v1) was not read from a page fetched for this phase and was not checked against a cluster.'
+  }
+]);
 
 const text = (value) => String(value ?? '').trim();
 
@@ -99,6 +114,7 @@ function postInstallDocument(kind, name, field, entries, extra) {
  *   registries: Array<{ host: string, hostname: string, port: number|null }>,
  *   references: string[],
  *   release: { mapped: string[], missing: string[] },
+ *   unverified: Array<{ id: string, detail: string }>,
  *   postInstall: { idms: object|null, itms: object|null, idmsYaml: string, itmsYaml: string },
  *   errors: string[], warnings: string[], format: string
  * }}
@@ -113,7 +129,7 @@ export function buildMirrorConfig({ disconnectedRegistry, mirrorKey = '' } = {})
     else errors.push(`Mirror configuration key "${asked}" is not one the installer reads. Use ${MIRROR_KEYS.join(' or ')}, or leave it automatic.`);
   }
   if (key === 'imageDigestSources') {
-    warnings.push('imageDigestSources is accepted by the installer (and replaces imageContentSources) but the Red Hat Agent-based Installer pages for 4.18 to 4.20 still show imageContentSources. Preflight has not verified it for the Agent-based Installer. Use the default unless you need it.');
+    warnings.push('imageDigestSources is accepted by the installer (and replaces imageContentSources) but the Red Hat Agent-based Installer pages for the releases Preflight has validated still show imageContentSources. Preflight has not verified it for the Agent-based Installer. Use the default unless you need it.');
   }
 
   const parsed = parseImageContentSources(disconnectedRegistry);
@@ -164,6 +180,13 @@ export function buildMirrorConfig({ disconnectedRegistry, mirrorKey = '' } = {})
     registries: [...rows.values()],
     references,
     release: { mapped, missing },
+    unverified: [
+      ...(entries.length ? [MIRROR_UNVERIFIED[0]] : []),
+      ...(idms || itms ? [MIRROR_UNVERIFIED[1]] : []),
+      ...(key === 'imageDigestSources'
+        ? [{ id: 'mirror-key-imagedigestsources', detail: 'imageDigestSources was chosen explicitly. The installer accepts it, but the Red Hat Agent-based Installer pages for the releases Preflight has validated still show imageContentSources, so it is not verified for the Agent-based Installer.' }]
+        : [])
+    ],
     postInstall: {
       idms,
       itms,

@@ -168,8 +168,8 @@ export function checkDisconnectedInstall(config, { now = new Date() } = {}) {
   const version = text(config?.openshift_version);
   if (!EXACT_RELEASE.test(version)) {
     const message = version
-      ? `A disconnected install needs the exact release that was mirrored (for example 4.18.5). "${version}" names only a minor version.`
-      : 'A disconnected install needs the exact release that was mirrored (for example 4.18.5).';
+      ? `A disconnected install needs the exact release that was mirrored (major.minor.patch). "${version}" names only a minor version.`
+      : 'A disconnected install needs the exact release that was mirrored (major.minor.patch).';
     errors.push(message);
     row('release-version', 'Exact OpenShift release', 'fail', message);
   } else {

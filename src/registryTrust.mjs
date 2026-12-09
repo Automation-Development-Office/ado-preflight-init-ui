@@ -144,13 +144,26 @@ export function analyzeTrustBundle(bundleText, { hosts = [], now = new Date() } 
 /**
  * Which additionalTrustBundlePolicy to write.
  *
+ * Preflight writes Proxyonly or Always only when the form says so. It never chooses Always for
+ * you (O2.1): Red Hat documents the parameter and its two values, but nothing Preflight has read
+ * says which one a given disconnected install needs, because that depends on whether the
+ * cluster uses a proxy and on what must trust the mirror CA after installation. Earlier
+ * Preflight versions wrote Always automatically for a disconnected install with a trust bundle.
+ * A saved form that left the policy automatic now omits it (installer default Proxyonly) and
+ * says so, so the change is visible and nothing is switched on silently.
+ *
  * @param {object} args
  * @param {object} args.profile      release profile (src/openshiftReleaseMatrix.mjs)
  * @param {boolean} args.disconnected
  * @param {boolean} args.hasBundle
  * @param {string} [args.requested]  the form value: '' (automatic), Proxyonly or Always
- * @returns {{ value: string|null, source: 'form'|'release-default'|'omitted', warnings: string[], errors: string[] }}
+ * @returns {{
+ *   value: string|null, source: 'form'|'omitted', decisionNeeded: boolean,
+ *   warnings: string[], errors: string[]
+ * }}
  *   `value` null means the field is left out and the installer default (Proxyonly) applies.
+ *   `decisionNeeded` is true when a disconnected install has a bundle and the policy was left
+ *   automatic: the person has not decided, and the readiness result says so.
  */
 export function resolveTrustPolicy({ profile, disconnected, hasBundle, requested = '' }) {
   const rules = installConfigRules(profile);
@@ -158,25 +171,26 @@ export function resolveTrustPolicy({ profile, disconnected, hasBundle, requested
   const errors = [];
   const asked = text(requested);
   const normalized = TRUST_POLICIES.find((policy) => policy.toLowerCase() === asked.toLowerCase()) || '';
+  const omitted = (decisionNeeded = false) => ({ value: null, source: 'omitted', decisionNeeded, warnings, errors });
   if (asked && !normalized) {
     errors.push(`Trust bundle policy "${asked}" is not one the installer reads. Use Proxyonly or Always, or leave it automatic.`);
-    return { value: null, source: 'omitted', warnings, errors };
+    return omitted();
   }
   if (!hasBundle) {
     if (normalized) warnings.push('A trust bundle policy is set but there is no additional trust bundle, so the policy is not written.');
-    return { value: null, source: 'omitted', warnings, errors };
+    return omitted();
   }
   if (!rules.trustPolicyConfigurable) {
     if (normalized && normalized !== rules.trustPolicyDefault) {
       warnings.push(`This release always uses ${rules.trustPolicyDefault}. The ${normalized} setting is not written.`);
     }
-    return { value: null, source: 'omitted', warnings, errors };
+    return omitted();
   }
-  if (normalized) return { value: normalized, source: 'form', warnings, errors };
+  if (normalized) return { value: normalized, source: 'form', decisionNeeded: false, warnings, errors };
   if (disconnected) {
-    warnings.push(`additionalTrustBundlePolicy is written as ${rules.trustPolicyDisconnectedDefault} so the bundle also reaches the nodes. That is a Preflight choice, not a documented default (rule trust-policy-default-always is unverified). Pick Proxyonly or Always in the form to decide it yourself.`);
-    return { value: rules.trustPolicyDisconnectedDefault, source: 'release-default', warnings, errors };
+    warnings.push(`additionalTrustBundlePolicy is not written, so the installer default (${rules.trustPolicyDefault}) applies. Preflight does not choose Always for you: whether this install needs it depends on whether the cluster uses a proxy and on what must trust the mirror CA after installation, which Preflight cannot read. Choose Proxyonly or Always in the form to decide. Earlier Preflight versions wrote Always automatically here.`);
+    return omitted(true);
   }
   // Connected with a bundle (for a proxy): the installer default is what was always meant.
-  return { value: null, source: 'omitted', warnings, errors };
+  return omitted();
 }

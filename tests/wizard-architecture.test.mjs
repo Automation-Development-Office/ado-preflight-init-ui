@@ -279,3 +279,14 @@ test('reconcileLiveComponentSelection keeps OpenShift with empty component_apps'
   assert.deepEqual(data.components, ['openshift']);
   assert.equal(isStep4Accessible(data), true);
 });
+
+test('install-openshift does not require a target platform in Step 1 gaps', () => {
+  const data = reconcileLiveComponentSelection(applyAapExecutionMode(baseForm(), false));
+  assert.ok(wizardStep1Gaps(data).some((g) => /target platform/i.test(g)));
+  assert.deepEqual(
+    wizardStep1Gaps(data, { preferredOperation: 'install-openshift' }),
+    wizardStep1Gaps(data).filter((g) => !/target platform/i.test(g))
+  );
+  assert.ok(!wizardStep1Gaps(data, { preferredOperation: 'install-openshift' }).some((g) => /target platform/i.test(g)));
+  assert.ok(!wizardStep1Gaps(data, { preferredOperation: 'install-aap' }).some((g) => /target platform/i.test(g)));
+});

@@ -149,12 +149,13 @@ function getHistoryRootRunningCount(historyRoot) {
   return listHistoryRuns(historyRoot).runs.filter((r) => r.status === 'running').length;
 }
 
-test('reconcileOrphanedHistory marks foreign-pid running as interrupted', () => {
+test('reconcileOrphanedHistory marks a run from another server boot as interrupted (even with the same PID)', () => {
   const root = tempRoot('orphan');
   historyStartRun(root, { runId: 'orphan-1', environment: 'dev' });
   const metaPath = path.join(root, 'runs', 'orphan-1', 'metadata.json');
   const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
-  meta.serverPid = process.pid + 99999;
+  // A replacement container's server is PID 1 too, so only the boot id can tell the two apart.
+  meta.serverBootId = 'previous-container-boot';
   fs.writeFileSync(metaPath, JSON.stringify(meta, null, 2));
 
   const result = reconcileOrphanedHistory(root);

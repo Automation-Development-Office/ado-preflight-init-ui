@@ -450,8 +450,10 @@ test('F4: the console wiring (static): history is derived once and everything do
   assert.match(app, /const submittedConsoleView = priorRunIsHistory\s*\n?\s*\? consoleViewWithoutPriorRun\(submittedConsoleViewRaw\)/);
   assert.match(app, /const presentedBootstrapStatus = priorRunIsHistory \? BOOTSTRAP_STATUS\.idle : bootstrapStatus;/);
   assert.match(app, /\{priorRunInfo && <PreviousRunHistory info=\{priorRunInfo\} \/>\}/);
-  // The "configuration changed" banner describes the previous run, so it is not shown beside a new request.
-  assert.match(app, /\{bootstrapConfigStale && !priorRunIsHistory && \(/);
+  // The earlier run is a compact note (not the old "configuration changed" block), and it is not
+  // shown beside a new focused request.
+  assert.match(app, /runView\.mode !== RUN_VIEW\.current\s*\n?\s*&& !\(focusedKind !== 'legacy' && priorRunIsHistory\)/);
+  assert.doesNotMatch(app, /data-testid="bootstrap-config-stale"/);
   // The primary action still resolves from the console status, and a running run still blocks.
   assert.match(app, /bootstrapStatus: consoleBootstrapStatus,\s*\n\s*deployStatus,/);
   // Starting a run does not read the demoted view: the start gate uses the raw status and result.

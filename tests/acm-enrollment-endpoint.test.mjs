@@ -20,7 +20,7 @@ import {
 } from '../src/acmEnrollment.mjs';
 import { formData } from './helpers/enrollmentFixtures.mjs';
 
-const TOKEN = 'sha256~CANARYHUBTOKEN0123456789abcdefghijklmnop';
+const TOKEN = 'sha256~FAKECANARYHUBTOKEN0123456789abcdefghijklmnop';
 
 const certDir = fs.mkdtempSync(path.join(os.tmpdir(), 'acm-enrollment-cert-'));
 const openssl = spawnSync('openssl', [

@@ -46,7 +46,13 @@ test.beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'o11-e2e-'));
   marker = path.join(tmp, 'installer-was-run');
   const fake = path.join(tmp, 'openshift-install');
-  fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> ${marker}\n`, { mode: 0o755 });
+  // Mark only installer create/wait actions. Version probes and bare invocations are ignored.
+  fs.writeFileSync(fake, `#!/bin/sh
+case " $* " in
+  *" create "*|*" wait-for "*|*" agent "*) echo "$@" >> ${marker} ;;
+esac
+exit 0
+`, { mode: 0o755 });
   process.env.OPENSHIFT_INSTALL_BIN = fake;
   process.env.AGENT_INSTALL_DIR = path.join(tmp, 'agent-install');
   process.env.OPENSHIFT_BUNDLE_DIR = path.join(tmp, 'bundles');
@@ -86,7 +92,7 @@ async function toStep5(page) {
 }
 
 const shot = (name) => ({ path: `test-results/focused/${name}.png`, fullPage: true });
-const toStep6Button = (page) => page.getByRole('button', { name: 'Continue to Install OpenShift', exact: true });
+const toStep6Button = (page) => page.getByTestId('install-openshift-review-continue');
 
 test('installer only: no Vault password and no platform, Step 5 passes and Step 6 opens, nothing starts', async ({ page }) => {
   const seen = watch(page);
@@ -101,15 +107,21 @@ test('installer only: no Vault password and no platform, Step 5 passes and Step 
   await expect(body).not.toContainText(/Platform for /i);
   // The saved-components notice is absent when nothing is saved.
   await expect(page.getByTestId('install-step5-saved-components-notice')).toHaveCount(0);
-  // The recap says what is not checked here, so it is not mistaken for a pass.
-  await expect(body).toContainText(/Not checked here: registry reachability/i);
+  // Compact review: infrastructure stays Not verified; nothing claims a live pass.
+  await expect(page.getByTestId('install-openshift-review')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('install-openshift-review-row-infra')).toHaveAttribute('data-state', 'not_verified');
   await page.screenshot(shot('o11-step5-installer-only'));
 
   await toStep6Button(page).click();
   await expect(page.getByTestId('install-openshift-step6')).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByTestId('install-ops-validation')).toContainText(/configuration checks passed/i, { timeout: 15_000 });
+  await expect(page.getByTestId('install-iso-console')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('install-step6-saved-components-notice')).toHaveCount(0);
-  await expect(page.locator('#assistant-run-bootstrap')).toHaveCount(0);
+  // O5.2: shared ADO Bootstrap Console with install-specific primary (not Ansible Run Bootstrap).
+  await expect(page.getByText('ADO Bootstrap Console')).toBeVisible();
+  await expect(page.getByTestId('execution-summary')).toBeVisible();
+  await expect(page.getByTestId('install-openshift-primary')).toBeVisible();
+  await expect(page.locator('#ado-simulation-mode')).toHaveCount(0);
+  await page.getByTestId('install-openshift-step6-advanced').locator('summary').click();
   await expect(page.getByTestId('install-ops-op-start')).toHaveAttribute('aria-disabled', 'true');
   await page.screenshot(shot('o11-step6-installer-only'));
 
@@ -141,10 +153,13 @@ test('saved components stay saved: Install OpenShift keeps ownership, says so, a
 
   await toStep6Button(page).click();
   await expect(page.getByTestId('install-openshift-step6')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('install-iso-console')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('install-step6-saved-components-notice')).toBeVisible();
-  // Still the installer panel: no Bootstrap console, no Run button.
-  await expect(page.locator('#assistant-run-bootstrap')).toHaveCount(0);
-  await expect(page.getByText('ADO Bootstrap Console')).toHaveCount(0);
+  // O5.2: same Bootstrap Console chrome; install primary is not Ansible Run Bootstrap.
+  await expect(page.getByText('ADO Bootstrap Console')).toBeVisible();
+  await expect(page.getByTestId('install-openshift-primary')).toBeVisible();
+  await expect(page.locator('#ado-simulation-mode')).toHaveCount(0);
+  await page.getByTestId('install-openshift-step6-advanced').locator('summary').click();
   await expect(page.getByTestId('install-ops-op-start')).toHaveAttribute('aria-disabled', 'true');
   await page.screenshot(shot('o11-step6-saved-components'));
 

@@ -53,7 +53,8 @@ const FIELDS = {
 };
 
 const PLATFORM_TYPES = ['ocp', 'okd'];
-// mirror.platform.architectures values, from the oc-mirror v2 documentation (4.18).
+// mirror.platform.architectures values, from the oc-mirror v2 documentation (4.18 to 5.0).
+// 5.0 deprecates `architectures` in favour of `platforms` but still accepts it.
 const PLATFORM_ARCHITECTURES = ['amd64', 'arm64', 'ppc64le', 's390x', 'multi'];
 const SEMVER = /^\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?$/;
 // An image reference as oc-mirror accepts it: no URL scheme, no whitespace, no credentials.
@@ -100,7 +101,7 @@ function checkImageRef(name, path, issues) {
 function checkVersionRange(node, path, issues) {
   for (const key of ['minVersion', 'maxVersion']) {
     if (node[key] !== undefined && (!isString(node[key]) || !SEMVER.test(node[key]))) {
-      issues.push({ path: `${path}.${key}`, message: `${path}.${key} must be a version such as 4.20.0.` });
+      issues.push({ path: `${path}.${key}`, message: `${path}.${key} must be a version (major.minor.patch).` });
     }
   }
   if (isString(node.minVersion) && isString(node.maxVersion)

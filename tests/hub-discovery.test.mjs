@@ -68,7 +68,8 @@ test('a healthy hub is ready, and the facts are reported', () => {
   assert.deepEqual({ joined: edge.joined, available: edge.available, set: edge.clusterSet, autoshiftLabels: edge.autoshiftLabels }, { joined: true, available: false, set: 'managed', autoshiftLabels: 0 });
   assert.equal(report.hub.managedClusters.find((c) => c.name === 'local-cluster').autoshiftLabels, 2);
   assert.equal(report.hub.autoshiftApplicationSetFound, true);
-  assert.equal(item(report, 'openshift-version').state, ITEM_STATES.PASS);
+  // O4.3: a version that is read and meets the documented floor is information, not a pass.
+  assert.equal(item(report, 'openshift-version').state, ITEM_STATES.INFO);
   assert.equal(item(report, 'acm-operator').state, ITEM_STATES.PASS);
   assert.equal(item(report, 'gitops-operator').state, ITEM_STATES.PASS);
 });
@@ -151,7 +152,8 @@ test('a hub below the AutoShift minimum fails; the minimum is the documented 4.2
   assert.equal(item(old, 'openshift-version').state, ITEM_STATES.FAIL);
   assert.equal(old.overall.status, OVERALL_STATES.NOT_READY);
   const exact = buildHubDiscovery({ probes: healthyProbes({ clusterVersion: okProbe({ spec: {}, status: { desired: { version: '4.20.0' } } }) }) });
-  assert.equal(item(exact, 'openshift-version').state, ITEM_STATES.PASS);
+  assert.equal(item(exact, 'openshift-version').state, ITEM_STATES.INFO);
+  assert.match(item(exact, 'openshift-version').detail, /not a compatibility result/);
   const none = buildHubDiscovery({ probes: healthyProbes({ clusterVersion: okProbe({}) }) });
   assert.equal(item(none, 'openshift-version').state, ITEM_STATES.UNKNOWN);
   assert.equal(compareMinor('4.20.1', '4.20'), 0);
@@ -264,9 +266,11 @@ test('the hub-discovery handler can only GET and never writes', () => {
   const handler = SERVER.slice(start, SERVER.indexOf('\napp.', start + 10));
   assert.match(handler, /openshiftApiGetJson/);
   assert.doesNotMatch(handler, /openshiftApiSendJson|method:\s*'(?:POST|PUT|PATCH|DELETE)'|\.write\(|writeFile|execFile|spawn\(|fs\./);
-  // The token is passed to the request helper and nowhere else.
+  // The token is passed to the request helper and, since O4.4, to the evidence store, which keeps
+  // only a keyed hash of it (tests/hub-evidence.test.mjs). Nowhere else.
   const uses = handler.match(/\btoken\b/g) || [];
-  assert.ok(uses.length <= 6, 'token is only read and passed to the GET helper');
+  assert.ok(uses.length <= 7, 'token is only read, passed to the GET helper and to the evidence store');
+  assert.equal((handler.match(/hubEvidenceStore\.record\(\s*\{ apiHost, token,/g) || []).length, 1);
   assert.doesNotMatch(handler, /event\([^)]*token/);
   assert.doesNotMatch(handler, /res\.(?:json|send)\([^)]*token/);
 });

@@ -12,6 +12,7 @@ import {
 import { displayName, shortDisplayName } from './displayNames.mjs';
 import { buildReviewModel } from './reviewModel.mjs';
 import { applyStandaloneRun } from './standaloneRun.mjs';
+import { gatewayTlsIsSkipped, gatewayTlsMode, GATEWAY_TLS_MODE } from './keycloakGatewayTls.mjs';
 
 const PLATFORM_GROUPS = ['openshift', 'rhel', 'patching', 'aws', 'provision', 'satellite'];
 
@@ -313,6 +314,10 @@ function buildSecuritySection(data = {}, flags = {}) {
   const ocpSkip = ocp.skip_tls_verify === true || ocp.verify_ssl === false;
   const aapSkip = aap.skip_tls_verify === true || aap.verify_ssl === false;
   const gitSkip = git.skip_tls_verify === true;
+  const oidc = aap.auth?.keycloak_oidc;
+  const gatewayKeycloakOn = flags.aapEnabled && oidc?.enabled === true;
+  const gatewaySkip = gatewayKeycloakOn && gatewayTlsIsSkipped(oidc.verify_ssl);
+  const gatewayMode = gatewayTlsMode(oidc?.verify_ssl);
   rows.push({
     label: 'TLS verification',
     value: [
@@ -322,9 +327,14 @@ function buildSecuritySection(data = {}, flags = {}) {
       flags.aapEnabled
         ? `AAP: ${aapSkip ? 'skipped' : 'verify enabled'}`
         : null,
+      gatewayKeycloakOn
+        ? `AAP Gateway → Keycloak: ${gatewaySkip
+          ? (gatewayMode === GATEWAY_TLS_MODE.skip ? 'skipped' : 'skipped (not set, legacy default)')
+          : 'verify enabled'}`
+        : null,
       `Git: ${gitSkip ? 'skipped' : 'verify enabled'}`
     ].filter(Boolean).join(' · ') || 'Not configured',
-    tone: (ocpSkip || aapSkip || gitSkip) ? 'warning' : 'info'
+    tone: (ocpSkip || aapSkip || gitSkip || gatewaySkip) ? 'warning' : 'info'
   });
 
   if (!vaultSet) {

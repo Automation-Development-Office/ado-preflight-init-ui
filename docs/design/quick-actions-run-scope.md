@@ -616,7 +616,7 @@ Writing files locally (`generate_aap_configs`) is a separate earlier step that t
 
 ### Consent refinement (C0)
 
-The Configure OpenShift confirmation offers "Save configuration only: preserve Step 4 selections" and "Apply selection changes: update only the items listed above". Changes are computed three-way (opening snapshot, draft, current selection), so only items the user edited count. Applying adds or removes those items one at a time on top of the current lists. If the list the user would approve differs from the list they were shown, the question is asked again.
+Superseded (UX fixes): the confirmation dialog and the "What should this run cover?" modal are removed. Saving a Configure OpenShift draft applies only the items the user changed (same three-way computation, `selectionChanges(wizard, draft, { base })`), announces the count in a toast and offers Undo (`revertSelectionChanges`, which restores only items still in the state the save left them in). Draft isolation is unchanged: nothing is applied until the deliberate save. The scope is chosen on Step 5 with `RunScopeSelector`; `resolveScopeOnSave` defaults to `quick-only` and never asks. The server-reviewed plan stays authoritative, and the saved selection is never unselected.
 
 ### Remaining work
 
