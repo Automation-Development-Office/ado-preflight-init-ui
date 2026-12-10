@@ -5,7 +5,7 @@
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Spinner } from '@patternfly/react-core';
-import { agentRequestBody, agentApiErrors } from './installOpenShiftOps.mjs';
+import { agentRequestBody, agentApiErrors, startBrowserFileDownload } from './installOpenShiftOps.mjs';
 import InstallOpenShiftOperations from './InstallOpenShiftOperations.jsx';
 import { useConfirmDialog } from './useConfirmDialog.jsx';
 import {
@@ -24,7 +24,8 @@ export default function InstallIsoConsole({
   clusterName = '',
   onSnapshot = null,
   mutedTextColor = '#6a6e73',
-  borderColor = '#d2d2d2'
+  borderColor = '#d2d2d2',
+  toolsEpoch = 0
 }) {
   const [assessment, setAssessment] = useState(null);
   const [job, setJob] = useState(null);
@@ -53,7 +54,8 @@ export default function InstallIsoConsole({
       job: nextJob,
       assessment: nextAssessment,
       monitor: nextJob?.monitor,
-      verification: nextJob?.verification
+      verification: nextJob?.verification,
+      media
     });
     onSnapshotRef.current({
       job: nextJob,
@@ -66,15 +68,17 @@ export default function InstallIsoConsole({
         monitor: nextJob?.monitor,
         verification: nextJob?.verification,
         busy: nextBusy,
-        downloadInitiated: nextDownloadInitiated
+        downloadInitiated: nextDownloadInitiated,
+        media
       }),
       logText: nextJob?.monitor?.logTail || nextJob?.logTail || '',
       error: nextError || '',
       persistence: nextJob?.persistence || null,
       downloadInitiated: nextDownloadInitiated,
-      actions: actionsRef.current
+      actions: actionsRef.current,
+      media
     });
-  }, []);
+  }, [media]);
 
   const refreshAssessment = useCallback(async () => {
     try {
@@ -89,7 +93,9 @@ export default function InstallIsoConsole({
       setError(nextError);
       publish(job, json, busy, nextError, downloadInitiated);
     } catch {
-      const nextError = 'ISO readiness could not be assessed.';
+      const nextError = media === 'pxe'
+        ? 'PXE readiness could not be assessed.'
+        : 'ISO readiness could not be assessed.';
       setError(nextError);
       publish(job, assessment, busy, nextError, downloadInitiated);
     }
@@ -98,6 +104,17 @@ export default function InstallIsoConsole({
   useEffect(() => { refreshAssessment(); }, [refreshAssessment]);
   useEffect(() => () => stopPoll(), []);
 
+  // Switching media must not delete prior workspaces; clear only the in-console job view when media differs.
+  useEffect(() => {
+    setDownloadInitiated(false);
+    setError('');
+    setJob((current) => {
+      if (!current) return current;
+      if (!current.media || current.media === media) return current;
+      return null;
+    });
+  }, [media]);
+
   const pollStatus = (installationId) => {
     stopPoll();
     pollRef.current = setInterval(async () => {
@@ -105,12 +122,12 @@ export default function InstallIsoConsole({
         const res = await fetch(`/api/openshift-agent/iso/status/${encodeURIComponent(installationId)}`);
         const json = await res.json();
         if (json?.ok) {
+          // setJob triggers the publish effect; do not publish twice per poll.
           setJob(json);
           if (['complete', 'failed', 'cancelled'].includes(json.state) && !json.monitor?.active
             && json.verification?.status !== 'running') {
             setBusy((prev) => (prev === 'generate' ? '' : prev));
           }
-          publish(json, assessment, busy, error, downloadInitiated);
         }
       } catch { /* keep polling */ }
     }, 1500);
@@ -141,16 +158,18 @@ export default function InstallIsoConsole({
       if (json.installationId) pollStatus(json.installationId);
       if (['complete', 'failed', 'cancelled'].includes(json.state)) setBusy('');
     } catch {
-      setError('ISO generation could not be started.');
+      setError(media === 'pxe' ? 'PXE generation could not be started.' : 'ISO generation could not be started.');
       setBusy('');
     }
   };
 
   const regenerate = async () => {
     const ok = await askConfirm({
-      title: 'Regenerate bootable ISO?',
-      message: 'This replaces the ISO in the current installation workspace. Download the existing ISO first if you still need it. Concurrency protections stay in place — a generation already running cannot be started again.',
-      confirmLabel: 'Regenerate ISO',
+      title: media === 'pxe' ? 'Regenerate PXE boot files?' : 'Regenerate bootable ISO?',
+      message: media === 'pxe'
+        ? 'This starts a new PXE generation in a new installation workspace. Existing ISO or PXE workspaces are not deleted. Download current files first if you still need them.'
+        : 'This starts a new ISO generation in a new installation workspace. Existing ISO or PXE workspaces are not deleted. Download the existing ISO first if you still need it.',
+      confirmLabel: media === 'pxe' ? 'Regenerate PXE' : 'Regenerate ISO',
       danger: true
     });
     if (ok) await generate();
@@ -160,24 +179,73 @@ export default function InstallIsoConsole({
     if (!job?.installationId) return;
     setBusy('download');
     setDownloadInitiated(true);
+    setError('');
     try {
-      const res = await fetch(`/api/openshift-agent/iso/download/${encodeURIComponent(job.installationId)}`);
-      if (!res.ok) {
-        setError(agentApiErrors(await res.text(), res.status)[0]);
-        setBusy('');
-        return;
+      // Stream through the browser download manager — never fetch()+blob() a multi‑GiB ISO
+      // into JS heap (that freezes the tab until refresh).
+      const started = startBrowserFileDownload(
+        `/api/openshift-agent/iso/download/${encodeURIComponent(job.installationId)}`,
+        job.iso?.fileName || 'agent.iso'
+      );
+      if (!started) {
+        setError('The ISO could not be downloaded.');
+        setDownloadInitiated(false);
       }
-      const blob = await res.blob();
-      const url = URL.createObjectURL(blob);
-      const link = document.createElement('a');
-      link.href = url;
-      link.download = job.iso?.fileName || 'agent.iso';
-      link.click();
-      URL.revokeObjectURL(url);
     } catch {
       setError('The ISO could not be downloaded.');
+      setDownloadInitiated(false);
     }
     setBusy('');
+  };
+
+  const downloadPxeArchive = async () => {
+    if (!job?.installationId) return;
+    setBusy('download');
+    setDownloadInitiated(true);
+    setError('');
+    try {
+      const started = startBrowserFileDownload(
+        `/api/openshift-agent/iso/${encodeURIComponent(job.installationId)}/pxe/archive`,
+        job.pxe?.archive?.fileName || 'pxe-boot-files.zip'
+      );
+      if (!started) {
+        setError('The PXE archive could not be downloaded.');
+        setDownloadInitiated(false);
+      }
+    } catch {
+      setError('The PXE archive could not be downloaded.');
+      setDownloadInitiated(false);
+    }
+    setBusy('');
+  };
+
+  const downloadPxeFile = async (fileName) => {
+    if (!job?.installationId || !fileName) return;
+    setBusy('download');
+    setDownloadInitiated(true);
+    setError('');
+    try {
+      const started = startBrowserFileDownload(
+        `/api/openshift-agent/iso/${encodeURIComponent(job.installationId)}/pxe/${encodeURIComponent(fileName)}`,
+        fileName
+      );
+      if (!started) {
+        setError(`The PXE file ${fileName} could not be downloaded.`);
+        setDownloadInitiated(false);
+      }
+    } catch {
+      setError(`The PXE file ${fileName} could not be downloaded.`);
+      setDownloadInitiated(false);
+    }
+    setBusy('');
+  };
+
+  const copyBootConfig = async () => {
+    const text = job?.pxe?.bootConfig || '';
+    if (!text) return;
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch { /* ignore */ }
   };
 
   const startMonitoring = async ({ resume = false } = {}) => {
@@ -256,6 +324,9 @@ export default function InstallIsoConsole({
     generate,
     regenerate,
     downloadIso,
+    downloadPxeArchive,
+    downloadPxeFile,
+    copyBootConfig,
     startMonitoring: () => startMonitoring({ resume: job?.monitor?.status === 'stopped' }),
     stopMonitoring,
     verify,
@@ -263,7 +334,9 @@ export default function InstallIsoConsole({
     downloadKubeadminPassword: () => downloadSecret('kubeadmin-password'),
     runPrimary: async (phase) => {
       if (phase === INSTALL_PRIMARY.generate_iso) return generate();
-      if (phase === INSTALL_PRIMARY.download_iso) return downloadIso();
+      if (phase === INSTALL_PRIMARY.download_iso) {
+        return media === 'pxe' ? downloadPxeArchive() : downloadIso();
+      }
       if (phase === INSTALL_PRIMARY.start_monitoring) {
         return startMonitoring({ resume: job?.monitor?.status === 'stopped' });
       }
@@ -274,18 +347,22 @@ export default function InstallIsoConsole({
   };
 
   const rows = buildInstallStageRows({
-    job, assessment, monitor: job?.monitor, verification: job?.verification
+    job, assessment, monitor: job?.monitor, verification: job?.verification, media
   });
   const current = currentInstallStage(rows);
   const summary = job?.verification?.summary || job?.summary;
-  const isoReady = job?.state === 'complete' && job?.iso?.ready;
+  const mediaReady = job?.state === 'complete'
+    && job?.media === media
+    && (media === 'pxe' ? Boolean(job?.pxe?.ready) : Boolean(job?.iso?.ready));
   const cfg = (() => {
     try { return getBody?.() || {}; } catch { return {}; }
   })();
-  const guide = isoReady
+  const guide = mediaReady
     ? buildIsoCompletionGuide({
       nodes: cfg.nodes,
       iso: job.iso,
+      pxe: job.pxe,
+      media,
       architecture: job.architecture || job.iso?.architecture || assessment?.architecture
     })
     : null;
@@ -294,15 +371,16 @@ export default function InstallIsoConsole({
     ? 'failed'
     : rows.some((r) => r.state === 'active')
       ? 'running'
-      : isoReady
+      : mediaReady
         ? 'complete'
         : 'ready';
+  const generateLabel = media === 'pxe' ? 'Generate PXE' : 'Generate ISO';
 
   return (
     <div data-testid="install-iso-console">
       {confirmDialog}
 
-      {isoReady && guide && (
+      {mediaReady && guide && (
         <section
           data-testid="install-iso-complete"
           style={{
@@ -318,7 +396,7 @@ export default function InstallIsoConsole({
             <span>{guide.title}</span>
           </div>
           <div style={{ display: 'flex', gap: 10, marginTop: 10, alignItems: 'flex-start' }}>
-            <span aria-hidden="true" style={{ fontSize: 22, lineHeight: 1 }}>💿</span>
+            <span aria-hidden="true" style={{ fontSize: 22, lineHeight: 1 }}>{media === 'pxe' ? '📦' : '💿'}</span>
             <div>
               <div data-testid="install-iso-filename" style={{ fontWeight: 700 }}>{guide.fileName}</div>
               {guide.metaLine ? (
@@ -326,6 +404,65 @@ export default function InstallIsoConsole({
               ) : null}
             </div>
           </div>
+          {media === 'pxe' && Array.isArray(guide.files) && guide.files.length > 0 && (
+            <div data-testid="install-pxe-file-list" style={{ marginTop: 10, fontSize: 13 }}>
+              <div style={{ fontWeight: 700, marginBottom: 4 }}>PXE files</div>
+              <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
+                {guide.files.map((file) => (
+                  <li key={file.fileName} style={{ marginBottom: 4 }}>
+                    <Button
+                      variant="link"
+                      isInline
+                      data-testid={`install-pxe-download-${file.kind}`}
+                      onClick={() => downloadPxeFile(file.fileName)}
+                      isDisabled={Boolean(busy)}
+                    >
+                      {file.fileName}
+                    </Button>
+                    <span style={{ color: mutedTextColor }}>{` · ${file.kind}`}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {media === 'pxe' && guide.bootConfig ? (
+            <div data-testid="install-pxe-boot-config" style={{ marginTop: 10 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 4 }}>
+                <strong style={{ fontSize: 13 }}>Boot configuration</strong>
+                <Button variant="link" isInline data-testid="install-pxe-copy-boot-config" onClick={copyBootConfig}>
+                  Copy
+                </Button>
+              </div>
+              <pre style={{
+                margin: 0,
+                padding: 8,
+                fontSize: 12,
+                background: '#f5f5f5',
+                borderRadius: 4,
+                overflow: 'auto',
+                maxHeight: 160
+              }}
+              >
+                {guide.bootConfig}
+              </pre>
+            </div>
+          ) : null}
+          {media === 'pxe' && guide.publishMarkdown ? (
+            <details data-testid="install-pxe-publish" style={{ marginTop: 10, fontSize: 13 }}>
+              <summary style={{ cursor: 'pointer' }}>Publishing instructions</summary>
+              <pre style={{
+                marginTop: 6,
+                padding: 8,
+                fontSize: 12,
+                background: '#f5f5f5',
+                borderRadius: 4,
+                whiteSpace: 'pre-wrap'
+              }}
+              >
+                {guide.publishMarkdown}
+              </pre>
+            </details>
+          ) : null}
           <div style={{ marginTop: 12 }}>
             <div style={{ fontWeight: 700, marginBottom: 4 }}>Next steps</div>
             <ol data-testid="install-iso-next-steps" style={{ margin: '0 0 0 18px', padding: 0, fontSize: 13 }}>
@@ -338,14 +475,25 @@ export default function InstallIsoConsole({
             ⚠ {guide.diskWarning}
           </div>
           <div style={{ marginTop: 12, display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-            <Button
-              variant={downloadInitiated ? 'secondary' : 'primary'}
-              data-testid="install-iso-download"
-              onClick={downloadIso}
-              isDisabled={Boolean(busy)}
-            >
-              {busy === 'download' ? <Spinner size="md" /> : null} Download ISO
-            </Button>
+            {media === 'pxe' ? (
+              <Button
+                variant={downloadInitiated ? 'secondary' : 'primary'}
+                data-testid="install-pxe-download-archive"
+                onClick={downloadPxeArchive}
+                isDisabled={Boolean(busy)}
+              >
+                {busy === 'download' ? <Spinner size="md" /> : null} Download PXE archive
+              </Button>
+            ) : (
+              <Button
+                variant={downloadInitiated ? 'secondary' : 'primary'}
+                data-testid="install-iso-download"
+                onClick={downloadIso}
+                isDisabled={Boolean(busy)}
+              >
+                {busy === 'download' ? <Spinner size="md" /> : null} Download ISO
+              </Button>
+            )}
             <Button
               variant={downloadInitiated ? 'primary' : 'secondary'}
               data-testid="install-iso-monitor-start"
@@ -367,7 +515,7 @@ export default function InstallIsoConsole({
         </section>
       )}
 
-      {!isoReady && showPersistence && (
+      {!mediaReady && showPersistence && (
         <div role="status" data-testid="install-persistence-warning" style={{ marginBottom: 10, fontSize: 13, color: '#8a6d3b' }}>
           {job.persistence.warning}
         </div>
@@ -419,14 +567,14 @@ export default function InstallIsoConsole({
         Regenerate ISO is under Actions (with confirmation). No second Start monitoring row.
       */}
       <div style={{ marginTop: 10, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' }}>
-        {!isoReady && (
+        {!mediaReady && (
           <Button
             variant="primary"
             data-testid="install-iso-generate"
             isDisabled={busy === 'generate' || !assessment?.ok || Boolean(job?.state === 'generating')}
             onClick={generate}
           >
-            {busy === 'generate' ? <Spinner size="md" /> : null} Generate ISO
+            {busy === 'generate' ? <Spinner size="md" /> : null} {generateLabel}
           </Button>
         )}
         {job?.monitor?.active && (
@@ -514,6 +662,7 @@ export default function InstallIsoConsole({
             autoValidate={false}
             mutedTextColor={mutedTextColor}
             borderColor={borderColor}
+            toolsEpoch={toolsEpoch}
           />
         </div>
       </details>

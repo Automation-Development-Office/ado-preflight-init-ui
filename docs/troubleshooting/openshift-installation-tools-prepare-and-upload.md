@@ -39,7 +39,7 @@ Installation tools are prepared on demand. They are not baked into the image (ex
 2. **Connected:** use **Download & Prepare** inside Preflight, or open **Download tools to workstation instead** for the installer Preflight will use later.
 3. **Disconnected:** upload the Red Hat `.tar.gz` plus `sha256sum.txt.gpg` from the same clients/ocp/<release>/ directory.
 4. If storage is low, **Remove** a managed tool you no longer need, or **Clear temporary files**.
-5. Do not expect Prepare to start an installation. The execution gate stays closed until a later phase.
+5. Prepare does not boot machines. After tools are ready, use the Installation Console to Generate ISO, then Start monitoring after you boot nodes. `POST /api/openshift-agent/run` stays closed.
 
 ## Discovery commands
 

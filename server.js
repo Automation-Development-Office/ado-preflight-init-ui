@@ -89,6 +89,7 @@ const {
   buildInstallReadiness,
   buildInstallerPrerequisites
 } = require('./src/agentInstallChecks.mjs');
+const { buildInstallerPrerequisitesFromInventory } = require('./src/installToolsPrerequisites.mjs');
 const { errorsForNode } = require('./src/openshiftInstallerFlow.mjs');
 const {
   buildAutoshiftAirgapMap,
@@ -9057,7 +9058,11 @@ app.post('/api/openshift-agent/handoff-bundle', async (req, res) => {
     const disconnected = (req.body || {}).disconnected === true;
     const toolsInventory = await agentToolsInventoryFor(input, disconnected);
     const result = buildAgentHandoffBundle(req.body || {}, {
-      prerequisites: agentInstallerPrerequisites(input.openshift_version),
+      prerequisites: await agentInstallerPrerequisites(input.openshift_version, {
+        disconnected,
+        architecture: input.architecture,
+        toolsInventory
+      }),
       toolsInventory
     });
     if (!result.valid) {
@@ -9150,7 +9155,26 @@ function agentRequestOptions(body) {
   return { disconnected: body?.disconnected === true };
 }
 
-function agentInstallerPrerequisites(releaseVersion = '') {
+/**
+ * Authoritative installer prerequisites: managed tools inventory (same resolver as
+ * Installation Tools / ISO / monitor). Legacy PATH probe is fallback only.
+ */
+async function agentInstallerPrerequisites(releaseVersion = '', options = {}) {
+  const architecture = String(options.architecture || options.targetArchitecture || 'amd64').trim() || 'amd64';
+  const disconnected = options.disconnected === true;
+  let inventory = options.toolsInventory || null;
+  if (!inventory) {
+    inventory = await agentToolsInventoryFor(
+      { openshift_version: releaseVersion, architecture },
+      disconnected
+    );
+  }
+  if (inventory && inventory.ok) {
+    return buildInstallerPrerequisitesFromInventory(inventory, {
+      installDirWritable: probeInstallDirWritable(),
+      releaseVersion: String(releaseVersion || inventory.release || '').trim()
+    });
+  }
   return buildInstallerPrerequisites({
     installerPath: resolveOpenshiftInstallBin(),
     ocPath: resolveOcBin(),
@@ -9176,8 +9200,12 @@ app.post('/api/openshift-agent/validate-nodes', (req, res) => {
 app.post('/api/openshift-agent/validate', async (req, res) => {
   const options = agentRequestOptions(req.body);
   const validation = validateAgentInstaller(req.body, options);
-  const prerequisites = agentInstallerPrerequisites(validation.config?.openshift_version);
   const toolsInventory = await agentToolsInventoryFor(validation.config || req.body, options.disconnected);
+  const prerequisites = await agentInstallerPrerequisites(validation.config?.openshift_version, {
+    ...options,
+    architecture: validation.config?.architecture || req.body?.architecture,
+    toolsInventory
+  });
   const readiness = buildInstallReadiness({
     disconnected: options.disconnected,
     errors: validation.errors,
@@ -9599,6 +9627,44 @@ app.get('/api/openshift-agent/iso/download/:id', async (req, res) => {
   }
 });
 
+app.get('/api/openshift-agent/iso/:id/pxe/archive', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    const result = await installIso.openPxeArchiveStream(String(req.params.id || ''));
+    if (!result.ok) return isoError(res, result);
+    res.setHeader('Content-Type', result.contentType || 'application/zip');
+    res.setHeader('Content-Disposition', `attachment; filename="${String(result.fileName).replace(/"/g, '')}"`);
+    res.setHeader('Content-Length', String(result.bytes));
+    if (result.sha256) res.setHeader('X-Preflight-Pxe-Sha256', result.sha256);
+    require('fs').createReadStream(result.filePath).pipe(res);
+  } catch {
+    if (!res.headersSent) {
+      return res.status(500).json({ ok: false, code: 'internal-error', message: 'The PXE archive could not be downloaded.' });
+    }
+  }
+});
+
+app.get('/api/openshift-agent/iso/:id/pxe/:file', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    const result = await installIso.openPxeFileStream(String(req.params.id || ''), String(req.params.file || ''));
+    if (!result.ok) return isoError(res, result);
+    res.setHeader('Content-Type', 'application/octet-stream');
+    res.setHeader('Content-Disposition', `attachment; filename="${String(result.fileName).replace(/"/g, '')}"`);
+    res.setHeader('Content-Length', String(result.bytes));
+    if (result.sha256) res.setHeader('X-Preflight-Pxe-Sha256', result.sha256);
+    require('fs').createReadStream(result.filePath).pipe(res);
+  } catch {
+    if (!res.headersSent) {
+      return res.status(500).json({ ok: false, code: 'internal-error', message: 'The PXE file could not be downloaded.' });
+    }
+  }
+});
+
 app.post('/api/openshift-agent/iso/cleanup/:id', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
@@ -9739,12 +9805,36 @@ app.get('/api/openshift-releases/compatibility', (req, res) => {
   res.json({ assessment, contract: COMPATIBILITY_CONTRACT });
 });
 
-app.get('/api/openshift-agent/prerequisites', (_req, res) => {
+async function respondInstallerPrerequisites(req, res) {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const release = String(body.release || body.openshift_version || req.query.release || '').trim();
+  const architecture = String(
+    body.architecture || body.targetArchitecture || req.query.architecture || 'amd64'
+  ).trim() || 'amd64';
+  const disconnected = body.disconnected === true || String(req.query.disconnected || '') === 'true';
+  const prerequisites = await agentInstallerPrerequisites(release, { architecture, disconnected });
   res.json({
-    ...agentInstallerPrerequisites(),
+    ...prerequisites,
     executionEnabled: AGENT_INSTALL_EXECUTION.enabled,
     executionReason: AGENT_INSTALL_EXECUTION.reason
   });
+}
+
+app.get('/api/openshift-agent/prerequisites', async (req, res) => {
+  try {
+    await respondInstallerPrerequisites(req, res);
+  } catch {
+    res.status(500).json({ ok: false, message: 'Installer prerequisites could not be calculated.' });
+  }
+});
+
+app.post('/api/openshift-agent/prerequisites', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    await respondInstallerPrerequisites(req, res);
+  } catch {
+    res.status(500).json({ ok: false, message: 'Installer prerequisites could not be calculated.' });
+  }
 });
 
 // ?mask=1 returns a preview with the pull secret, SSH key and trust bundle withheld.
@@ -9755,8 +9845,12 @@ app.post('/api/openshift-agent/generate', async (req, res) => {
     maskSecrets: req.query.mask === '1'
   });
   if (result.valid) {
-    const prerequisites = agentInstallerPrerequisites(req.body?.openshift_version);
     const toolsInventory = await agentToolsInventoryFor(result.config || req.body, options.disconnected);
+    const prerequisites = await agentInstallerPrerequisites(req.body?.openshift_version, {
+      ...options,
+      architecture: result.config?.architecture || req.body?.architecture,
+      toolsInventory
+    });
     result.readiness = buildInstallReadiness({
       disconnected: options.disconnected,
       errors: [],

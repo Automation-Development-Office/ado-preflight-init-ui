@@ -169,7 +169,7 @@ test('HA connected: five distinct states, generated files are not boot media, ou
   await expect(page.getByTestId('install-ops-artifact-install-config')).toHaveAttribute('data-status', 'generated');
   await expect(page.getByTestId('install-ops-artifact-agent-config')).toHaveAttribute('data-status', 'generated');
   await expect(page.getByTestId('install-ops-artifact-boot-iso')).toHaveAttribute('data-status', 'pending_external');
-  await expect(page.getByTestId('install-ops-artifact-boot-iso')).toContainText(/Not created\. Preflight never builds boot media/);
+  await expect(page.getByTestId('install-ops-artifact-boot-iso')).toContainText(/Not created yet|Generate ISO|Installation Console/i);
   // The tool is a prerequisite on a host you control. It is never "generated".
   await expect(page.getByTestId('install-ops-artifact-tool-openshift-install')).not.toHaveAttribute('data-status', 'generated');
   await expect(page.getByTestId('install-ops-artifact-imageset-config')).toHaveAttribute('data-status', 'missing');
@@ -190,9 +190,9 @@ test('HA connected: five distinct states, generated files are not boot media, ou
   await expect(dns).toContainText(/api\.fixture-cluster\.example\.test -> 192\.0\.2\.5/);
   await expect(dns).toContainText(/did not query DNS/);
 
-  // Start installation stays unavailable.
+  // Legacy /run stays closed; Installation Console owns ISO / monitor / verify.
   await expect(page.getByTestId('install-ops-op-start')).toHaveAttribute('aria-disabled', 'true');
-  await expect(page.getByTestId('install-ops-cap-execution')).toContainText(/not available/i);
+  await expect(page.getByTestId('install-ops-cap-execution')).toContainText(/Installation Console|\/run|stays closed/i);
   await page.screenshot(shot('o3-ha-readiness'));
 
   expect(forbidden).toEqual([]);

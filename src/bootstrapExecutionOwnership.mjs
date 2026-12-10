@@ -176,8 +176,7 @@ export function resolveBootstrapExecutionOwnership({
       hasConfigureOpenShift,
       hasConfigureAap,
       preferredHonored: true,
-      reason: 'Install OpenShift uses the agent installer, not Bootstrap. Starting the installer from Preflight is not available yet; '
-        + 'validate, generate and download the installation files instead.'
+      reason: 'Install OpenShift uses the agent installer, not Bootstrap. Use the Installation Console (Generate ISO / monitor / verify).'
         + (hasComponents ? ' Saved components are kept but are not part of this operation.' : '')
     };
   }

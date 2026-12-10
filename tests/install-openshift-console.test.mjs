@@ -69,7 +69,7 @@ test('O5.2.2 completion guide counts nodes and warns about disk overwrite', () =
 
 test('O5.2.2 primary action prefers Download until download is initiated', () => {
   const base = {
-    job: { state: 'complete', iso: { ready: true } },
+    job: { state: 'complete', media: 'iso', iso: { ready: true } },
     assessment: { ok: true },
     monitor: { active: false, status: 'idle' }
   };
@@ -79,6 +79,37 @@ test('O5.2.2 primary action prefers Download until download is initiated', () =>
   const after = resolveInstallOpenShiftPrimaryAction({ ...base, downloadInitiated: true });
   assert.equal(after.phase, INSTALL_PRIMARY.start_monitoring);
   assert.equal(after.label, 'Start monitoring');
+});
+
+test('O5.3A: PXE primary actions and completion guide adapt to media', () => {
+  const job = {
+    state: 'complete',
+    media: 'pxe',
+    pxe: {
+      ready: true,
+      files: [
+        { kind: 'kernel', fileName: 'agent.x86_64-vmlinuz', bytes: 1024 },
+        { kind: 'initrd', fileName: 'agent.x86_64-initrd.img', bytes: 2048 },
+        { kind: 'rootfs', fileName: 'agent.x86_64-rootfs.img', bytes: 4096 }
+      ],
+      archive: { fileName: 'cluster-pxe-boot-files.zip', bytes: 8192 },
+      bootConfig: '#!ipxe\nboot'
+    }
+  };
+  const primary = resolveInstallOpenShiftPrimaryAction({
+    job,
+    assessment: { ok: true, media: 'pxe' },
+    monitor: { active: false, status: 'idle' },
+    media: 'pxe',
+    downloadInitiated: false
+  });
+  assert.equal(primary.label, 'Download PXE archive');
+  const rows = buildInstallStageRows({ job, assessment: { ok: true }, media: 'pxe' });
+  assert.match(rows.find((r) => r.id === 'generate_iso')?.label || '', /PXE/i);
+  const guide = buildIsoCompletionGuide({ media: 'pxe', pxe: job.pxe, nodes: [{ role: 'master' }] });
+  assert.match(guide.title, /PXE/i);
+  assert.match(guide.diskWarning, /root device|overwrite/i);
+  assert.equal(guide.files.length, 3);
 });
 
 test('primary action is Stop monitoring while monitor is active', () => {
@@ -176,4 +207,16 @@ test('InstallIsoConsole ships O5.2.2 completion card without fabricated percent 
   assert.match(src, /regenerate/);
   assert.doesNotMatch(src, /ado-workflow-pct|aria-valuenow=\{.*percent/);
   assert.doesNotMatch(src, /%\s*<\/span>/);
+});
+
+test('Download ISO must not buffer the image with fetch+blob (freezes the tab)', () => {
+  const src = readFileSync(new URL('../src/InstallIsoConsole.jsx', import.meta.url), 'utf8');
+  const ops = readFileSync(new URL('../src/installOpenShiftOps.mjs', import.meta.url), 'utf8');
+  assert.match(src, /startBrowserFileDownload/);
+  assert.match(ops, /export function startBrowserFileDownload/);
+  // downloadIso path must stream via <a download>, never res.blob() for the multi‑GiB ISO
+  const downloadFn = src.slice(src.indexOf('const downloadIso'), src.indexOf('const startMonitoring'));
+  assert.match(downloadFn, /startBrowserFileDownload/);
+  assert.doesNotMatch(downloadFn, /\.blob\s*\(/);
+  assert.doesNotMatch(downloadFn, /createObjectURL/);
 });

@@ -9,9 +9,12 @@
  *   agent_autoshift  Agent-Based Installer, then bring the cluster under AutoShift.
  *   autoshift        An existing ACM/GitOps hub provisions the cluster (AutoShift
  *                    cluster-install policies).
+ *   airgapped        Agent-Based Installer for an air-gapped target (forces disconnected
+ *                    config). Same engine as agent — ISO and PXE.
  *
- * `disconnected` is a separate yes/no. It works with every method. It defaults to
- * Step 1 Connected/Disconnected; an explicit value on this installation always wins.
+ * Target `disconnected` defaults to Step 1 Connected/Disconnected; an explicit boolean
+ * on this installation always wins. Air-Gapped Installation forces target disconnected.
+ * Step 1 still controls Preflight connectivity and tool preparation.
  *
  * Everything here is pure and has no I/O. It records and checks what the person
  * chose. It does not generate AutoShift values, publish to Git, change ACM, or
@@ -35,6 +38,7 @@ import { coverageFromForm, profileInheritance, profileInheritanceMessages } from
 export const INSTALL_METHOD_AGENT = 'agent';
 export const INSTALL_METHOD_AGENT_AUTOSHIFT = 'agent_autoshift';
 export const INSTALL_METHOD_AUTOSHIFT = 'autoshift';
+export const INSTALL_METHOD_AIRGAPPED = 'airgapped';
 
 export const INSTALL_METHODS_OCP = [
   {
@@ -42,21 +46,32 @@ export const INSTALL_METHODS_OCP = [
     title: 'Agent-Based Installer',
     summary: 'Install OpenShift with the Agent-Based Installer. ISO or PXE media, then monitor the install.',
     usesAgentInstaller: true,
-    needsHub: false
+    needsHub: false,
+    forcesDisconnected: false
   },
   {
     id: INSTALL_METHOD_AGENT_AUTOSHIFT,
     title: 'Agent-Based Installer + AutoShift',
     summary: 'Install with the Agent-Based Installer, then bring the new cluster under AutoShift management on an existing hub.',
     usesAgentInstaller: true,
-    needsHub: true
+    needsHub: true,
+    forcesDisconnected: false
   },
   {
     id: INSTALL_METHOD_AUTOSHIFT,
     title: 'AutoShift-managed provisioning',
     summary: 'An existing ACM and GitOps hub provisions the cluster. No ISO is built here.',
     usesAgentInstaller: false,
-    needsHub: true
+    needsHub: true,
+    forcesDisconnected: false
+  },
+  {
+    id: INSTALL_METHOD_AIRGAPPED,
+    title: 'Air-Gapped Installation',
+    summary: 'Agent-Based Installer for an air-gapped target cluster. Enables disconnected mirror, trust bundle and registry settings. ISO or PXE.',
+    usesAgentInstaller: true,
+    needsHub: false,
+    forcesDisconnected: true
   }
 ];
 
@@ -171,7 +186,12 @@ export function installMethodInfo(id) {
 }
 
 export function usesAutoshift(agent) {
-  return installMethodOf(agent) !== INSTALL_METHOD_AGENT;
+  const method = installMethodOf(agent);
+  return method === INSTALL_METHOD_AGENT_AUTOSHIFT || method === INSTALL_METHOD_AUTOSHIFT;
+}
+
+export function usesAgentInstallerMethod(agent) {
+  return installMethodInfo(installMethodOf(agent)).usesAgentInstaller === true;
 }
 
 /** True only when the person ticked or cleared the box for this installation. */
@@ -186,23 +206,45 @@ export function step1Connectivity(source) {
 }
 
 /**
- * The one answer to "is this installation disconnected?".
+ * The one answer to "is this installation's *target cluster* disconnected?".
  *
  * Step 1 is the default. A boolean stored under `agent_installer.disconnected` is an
  * explicit choice for this installation and always wins, so changing Step 1 later never
  * overwrites it. `null`/absent means "follow Step 1". Profiles saved before this
  * existed carry no value, so they follow Step 1.
+ *
+ * Air-Gapped Installation forces target disconnected. It does **not** change Preflight's
+ * own connectivity — use `preflightToolsDisconnected` for Installation Tools Download vs Upload.
  */
 export function disconnectedState(source) {
   const agent = source?.openshift?.agent_installer || {};
   const step1 = step1Connectivity(source);
+  const method = installMethodOf(agent);
+  if (method === INSTALL_METHOD_AIRGAPPED) {
+    return {
+      value: true,
+      explicit: true,
+      forcedByMethod: true,
+      step1,
+      differsFromStep1: step1 !== 'disconnected'
+    };
+  }
   const explicit = typeof agent.disconnected === 'boolean';
   return {
     value: explicit ? agent.disconnected : step1 === 'disconnected',
     explicit,
+    forcedByMethod: false,
     step1,
     differsFromStep1: explicit && agent.disconnected !== (step1 === 'disconnected')
   };
+}
+
+/**
+ * Whether Installation Tools must use offline Upload & Prepare.
+ * Owned only by Step 1 Connected / Disconnected — never by Air-Gapped or target overrides.
+ */
+export function preflightToolsDisconnected(source) {
+  return step1Connectivity(source) === 'disconnected';
 }
 
 /** AutoShift settings with defaults filled in. Unknown keys are dropped. */
@@ -336,7 +378,7 @@ export function validateInstallMethod(source, { compatibility = null } = {}) {
   if (disconnected) {
     if (!text(agent.disconnected_registry)) {
       // Plain Agent-Based installs that only inherit Step 1 keep passing, as they always did.
-      if (method === INSTALL_METHOD_AGENT && !disconnectedInfo.explicit) {
+      if (method === INSTALL_METHOD_AGENT && !disconnectedInfo.explicit && !disconnectedInfo.forcedByMethod) {
         warnings.push('Step 1 is Disconnected but no mirror registry mappings are entered. Add them if this install pulls from a mirror.');
       } else {
         add('Mirror registry image content sources',
@@ -354,7 +396,7 @@ export function validateInstallMethod(source, { compatibility = null } = {}) {
     notes.push('Disconnected readiness is not proven by this form. Preflight does not run oc-mirror or check the mirror registry.');
   }
 
-  if (method === INSTALL_METHOD_AGENT) {
+  if (method === INSTALL_METHOD_AGENT || method === INSTALL_METHOD_AIRGAPPED) {
     return {
       method, disconnected, errors, warnings, notes, missing,
       execution: { available: true, reason: '' }
@@ -547,8 +589,11 @@ export function installMethodRecapLines(source) {
   // The default Agent-Based Installer shows nothing, unless Disconnected was chosen for it.
   if (method === INSTALL_METHOD_AGENT && !state.explicit) return [];
   const lines = [`Installation method: ${installMethodInfo(method).title}`];
-  lines.push(`Disconnected: ${disconnected ? 'yes' : 'no'} (${state.explicit ? 'set for this installation' : 'from Step 1'})`);
-  if (method !== INSTALL_METHOD_AGENT) {
+  const disconnectedWhy = state.forcedByMethod
+    ? 'Air-Gapped Installation'
+    : (state.explicit ? 'set for this installation' : 'from Step 1');
+  lines.push(`Target disconnected: ${disconnected ? 'yes' : 'no'} (${disconnectedWhy})`);
+  if (usesAutoshift(agent)) {
     const cfg = normalizeAutoshift(agent.autoshift);
     const hub = resolveAutoshiftHub(source);
     lines.push(`ACM hub API host: ${hub.apiHost || '(empty)'}${hub.inherited ? ' (from Platform Configuration)' : ''}`);
@@ -567,6 +612,7 @@ export function installMethodRecapLines(source) {
  * keys. Every other field, including the AutoShift section, is kept.
  */
 export function applyInstallMethod(agent, patch = {}) {
+  const previousMethod = installMethodOf(agent);
   const next = { ...(agent || {}) };
   if (patch.install_method !== undefined) {
     next.install_method = INSTALL_METHODS_OCP.some((method) => method.id === patch.install_method)
@@ -578,7 +624,15 @@ export function applyInstallMethod(agent, patch = {}) {
   } else if (patch.disconnected !== undefined) {
     next.disconnected = patch.disconnected === true;
   }
-  if (installMethodOf(next) !== INSTALL_METHOD_AGENT || next.autoshift) {
+  const method = installMethodOf(next);
+  if (method === INSTALL_METHOD_AIRGAPPED) {
+    next.disconnected = true;
+  } else if (patch.install_method !== undefined && previousMethod === INSTALL_METHOD_AIRGAPPED
+    && patch.disconnected === undefined) {
+    // Leaving Air-Gapped returns target connectivity to Step 1 inheritance unless overridden.
+    delete next.disconnected;
+  }
+  if (usesAutoshift(next) || next.autoshift) {
     next.autoshift = normalizeAutoshift(next.autoshift);
   }
   return next;

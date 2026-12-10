@@ -40,6 +40,7 @@ export default function InstallOpenShiftReview({
   disconnected = false,
   media = 'iso',
   onMediaChange,
+  onBootArtifactsBaseUrlChange,
   onContinue,
   mutedTextColor = '#6a6e73',
   borderColor = '#d2d2d2'
@@ -96,13 +97,17 @@ export default function InstallOpenShiftReview({
     && (byId.nodes?.state === 'ready' || byId.nodes?.state === 'not_verified')
     && (!byId.disconnected || byId.disconnected.state === 'ready' || byId.disconnected.state === 'needs_external_action');
   const toolsReady = installer.state === 'ready';
-  // Continue when the configuration review is satisfied. Verified tools are required to Generate ISO on Step 6.
+  // Continue when the configuration review is satisfied. Verified tools are required to generate media on Step 6.
   const canContinue = Boolean(handoff)
     && configReady
     && byId.cluster?.state !== 'blocked'
     && byId.nodes?.state !== 'needs_configuration'
     && byId.cluster?.state !== 'needs_configuration'
-    && media === 'iso';
+    && (media === 'iso' || media === 'pxe');
+  const bootArtifactsBaseUrl = (() => {
+    try { return String(getBody?.()?.boot_artifacts_base_url || ''); } catch { return ''; }
+  })();
+  const diskAttention = attention.find((item) => item.id === 'installation-disks');
 
   const rows = [
     { id: 'cluster', label: 'Cluster configuration', state: byId.cluster?.state },
@@ -193,18 +198,42 @@ export default function InstallOpenShiftReview({
             name="install-media"
             label="PXE boot files"
             isChecked={media === 'pxe'}
-            isDisabled
-            onChange={() => {}}
-            description="Not available in this phase."
+            onChange={() => onMediaChange && onMediaChange('pxe')}
             data-testid="install-media-pxe"
           />
         </div>
+        {media === 'pxe' && (
+          <div data-testid="install-media-pxe-fields" style={{ marginTop: 10 }}>
+            <label htmlFor="install-boot-artifacts-base-url" style={{ display: 'block', fontSize: 13, fontWeight: 600 }}>
+              Boot artifacts base URL
+            </label>
+            <input
+              id="install-boot-artifacts-base-url"
+              data-testid="install-boot-artifacts-base-url"
+              type="text"
+              value={bootArtifactsBaseUrl}
+              onChange={(event) => onBootArtifactsBaseUrlChange && onBootArtifactsBaseUrlChange(event.target.value)}
+              placeholder="https://boot.example.com/ocp/"
+              style={{ width: '100%', maxWidth: 480, marginTop: 4, padding: '6px 8px' }}
+            />
+            <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
+              Optional HTTP(S) URL where you will publish the PXE files. When set, openshift-install can write an iPXE script that points at exactly this location.
+            </div>
+            {diskAttention ? (
+              <div role="status" data-testid="install-media-pxe-disk-hint" style={{ marginTop: 8, fontSize: 13, color: '#8a6d3b' }}>
+                {diskAttention.title}
+                {diskAttention.detail ? ` — ${diskAttention.detail}` : ''}
+                {' '}Confirm root device hints before PXE-booting multi-disk hosts.
+              </div>
+            ) : null}
+          </div>
+        )}
       </div>
 
       <details style={{ marginTop: 14 }} data-testid="install-openshift-review-advanced">
         <summary style={{ cursor: 'pointer', fontSize: 13 }}>Advanced details and validation results</summary>
         <div style={{ marginTop: 8, fontSize: 12, color: mutedTextColor }}>
-          Technical artifact inventory, per-check validation rows and manual external-install commands stay available from the installation console after you continue. They are not required for the primary Generate ISO workflow.
+          Technical artifact inventory, per-check validation rows and manual external-install commands stay available from the installation console after you continue. They are not required for the primary Generate ISO / Generate PXE workflow.
         </div>
         {handoff?.summary?.headline && (
           <div style={{ marginTop: 8, fontSize: 13 }}>{handoff.summary.headline}</div>
@@ -247,14 +276,12 @@ export default function InstallOpenShiftReview({
       </div>
       {!toolsReady && handoff && canContinue && (
         <div data-testid="install-openshift-review-tools-hint" style={{ marginTop: 8, fontSize: 12, color: mutedTextColor }}>
-          The installer is not verified yet. Continue to Installation, then prepare tools before Generate ISO.
+          The installer is not verified yet. Continue to Installation, then prepare tools before generating boot media.
         </div>
       )}
       {!canContinue && handoff && (
         <div data-testid="install-openshift-review-blocked" style={{ marginTop: 8, fontSize: 12, color: mutedTextColor }}>
-          {media !== 'iso'
-            ? 'Choose Bootable ISO to continue.'
-            : 'Fix configuration issues before continuing.'}
+          Fix configuration issues before continuing.
         </div>
       )}
     </div>

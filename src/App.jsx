@@ -228,11 +228,14 @@ import {
   INSTALL_METHOD_AGENT,
   INSTALL_METHOD_AGENT_AUTOSHIFT,
   INSTALL_METHOD_AUTOSHIFT,
+  INSTALL_METHOD_AIRGAPPED,
   INSTALL_METHODS_OCP,
   VALUES_REPO_MODES,
   applyInstallMethod,
   disconnectedState,
+  preflightToolsDisconnected,
   installMethodOf,
+  usesAutoshift,
   normalizeAutoshift,
   resolveAutoshiftHub,
   resolveChartSource,
@@ -3471,6 +3474,8 @@ function App() {
   const [installConsoleSnapshot, setInstallConsoleSnapshot] = useState(null);
   const [installConsoleLog, setInstallConsoleLog] = useState('');
   const installConsoleActionsRef = useRef(null);
+  // Bumped when Installation Tools inventory changes so Advanced prerequisites refresh.
+  const [installToolsEpoch, setInstallToolsEpoch] = useState(0);
   const [agentInstallMethod, setAgentInstallMethod] = useState('image');
   const [agentInstallConfirm, setAgentInstallConfirm] = useState(false);
   const [agentInstallWatch, setAgentInstallWatch] = useState(null);
@@ -10174,7 +10179,7 @@ function App() {
     // O1: Bootstrap does not install OpenShift. No Bootstrap request starts from Install OpenShift.
     if (!runComponents && installOpenShiftOwned) {
       setImportStatus('Install OpenShift does not use Bootstrap');
-      setPreview('ERROR: Install OpenShift uses the agent installer, not Bootstrap. Starting the installer from Preflight is not available yet. Use Validate, Generate and Prepare installation instead.\n');
+      setPreview('ERROR: Install OpenShift uses the agent installer, not Bootstrap. Use Installation Tools, then Generate ISO / Start monitoring on the Installation Console. Do not run Bootstrap for this operation.\n');
       setActiveTab('logs');
       return;
     }
@@ -18252,30 +18257,56 @@ replace: console=tty0`}</pre>
                 </div>
               </FormGroup>
             </GridItem>
-            <GridItem span={12}>
-              <FormGroup label={labelWithHelp('Network access', openshiftHelp.installDisconnected)}>
-                <Checkbox
-                  id="agent-install-disconnected"
-                  label="Disconnected / air-gapped installation"
-                  isChecked={disconnected}
-                  onChange={(_, value) => setInstallMethod({ disconnected: value })}
-                />
-                <div data-testid="install-disconnected-origin" style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
-                  {disconnectedInfo.explicit
-                    ? `Set for this installation. Step 1 is ${disconnectedInfo.step1 === 'disconnected' ? 'Disconnected' : 'Connected'}. `
-                    : `Following Step 1 (${disconnectedInfo.step1 === 'disconnected' ? 'Disconnected' : 'Connected'}). `}
-                  {disconnectedInfo.explicit && (
-                    <Button variant="link" isInline onClick={() => setInstallMethod({ disconnected: null })}>
-                      Use Step 1
-                    </Button>
-                  )}
-                  {labelWithHelp('About this default', openshiftHelp.installDisconnectedStep1)}
+            {usesAutoshift(cfg) && (
+              <GridItem span={12}>
+                <FormGroup label={labelWithHelp('Target cluster connectivity', openshiftHelp.installDisconnected)}>
+                  <Checkbox
+                    id="agent-install-disconnected"
+                    data-testid="install-target-disconnected"
+                    label="Target cluster is disconnected / air-gapped"
+                    isChecked={disconnected}
+                    isDisabled={method === INSTALL_METHOD_AIRGAPPED}
+                    onChange={(_, value) => setInstallMethod({ disconnected: value })}
+                  />
+                  <div data-testid="install-disconnected-origin" style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
+                    {disconnectedInfo.forcedByMethod
+                      ? 'Air-Gapped Installation enables disconnected target configuration. '
+                      : disconnectedInfo.explicit
+                        ? `Set for this installation. Step 1 (Preflight connectivity) is ${disconnectedInfo.step1 === 'disconnected' ? 'Disconnected' : 'Connected'}. `
+                        : `Following Step 1 Preflight connectivity (${disconnectedInfo.step1 === 'disconnected' ? 'Disconnected' : 'Connected'}). `}
+                    {disconnectedInfo.explicit && !disconnectedInfo.forcedByMethod && (
+                      <Button variant="link" isInline onClick={() => setInstallMethod({ disconnected: null })}>
+                        Use Step 1
+                      </Button>
+                    )}
+                    {labelWithHelp('About this default', openshiftHelp.installDisconnectedStep1)}
+                  </div>
+                </FormGroup>
+              </GridItem>
+            )}
+            {method === INSTALL_METHOD_AIRGAPPED && (
+              <GridItem span={12}>
+                <div data-testid="install-airgapped-note" style={{ fontSize: 13, color: mutedTextColor }}>
+                  Air-Gapped Installation reuses the Agent-Based Installer and enables disconnected target settings
+                  (mirror registry, image mirroring, trust bundle). Step 1 Connected/Disconnected still controls
+                  Preflight tool download versus upload. ISO and PXE media are both supported.
                 </div>
-              </FormGroup>
-            </GridItem>
+                <div data-testid="install-disconnected-origin" style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
+                  Target disconnected: yes (Air-Gapped Installation). Step 1 is {disconnectedInfo.step1 === 'disconnected' ? 'Disconnected' : 'Connected'}.
+                </div>
+              </GridItem>
+            )}
+            {method === INSTALL_METHOD_AGENT && (
+              <GridItem span={12}>
+                <div data-testid="install-disconnected-origin" style={{ fontSize: 12, color: mutedTextColor }}>
+                  Target connectivity follows Step 1 ({disconnectedInfo.step1 === 'disconnected' ? 'Disconnected' : 'Connected'}).
+                  Choose Air-Gapped Installation when Preflight is connected but the target cluster is air-gapped.
+                </div>
+              </GridItem>
+            )}
           </Grid>
 
-          {method !== INSTALL_METHOD_AGENT && (
+          {usesAutoshift(cfg) && (
             <div data-testid="autoshift-section" style={{ marginTop: '12px' }}>
               <div style={{ fontWeight: 700, marginBottom: '8px' }}>AutoShift</div>
               <Grid hasGutter>
@@ -18522,18 +18553,20 @@ replace: console=tty0`}</pre>
             </div>
           )}
 
-          {(method !== INSTALL_METHOD_AGENT || disconnectedInfo.explicit) && (
+          {(usesAutoshift(cfg) || disconnected) && (
             <div data-testid="install-previews-section" style={{ marginTop: '12px' }}>
               <div style={{ fontWeight: 700, marginBottom: '6px' }}>Generated configuration</div>
               <div style={{ fontSize: 12, color: mutedTextColor, marginBottom: 6 }}>
                 Preview only. Nothing is saved to Git, applied to the hub, mirrored or installed.
               </div>
+              {usesAutoshift(cfg) && (
               <InstallPreviewPanels
                 previews={buildInstallPreviews(data).previews.filter((item) => item.id === 'autoshift-values')}
                 onDownload={downloadFile}
                 mutedTextColor={mutedTextColor}
                 borderColor={borderColor}
               />
+              )}
               <div style={{ marginTop: 8 }}>
                 <Button
                   variant="secondary"
@@ -19032,9 +19065,10 @@ replace: console=tty0`}</pre>
             <InstallToolsPanel
               release={config.openshift_version}
               architecture={config.architecture || 'amd64'}
-              disconnected={Boolean(disconnectedState(data).value)}
+              disconnected={Boolean(preflightToolsDisconnected(data))}
               mutedTextColor={mutedTextColor}
               inputStyle={inputStyle}
+              onInventoryChange={() => setInstallToolsEpoch((n) => n + 1)}
             />
             <p style={{ color: mutedTextColor, fontSize: '13px' }}>
               {config.topology === 'sno'
@@ -19304,6 +19338,7 @@ replace: console=tty0`}</pre>
               clusterName={config.cluster_name}
               mutedTextColor={mutedTextColor}
               borderColor={borderColor}
+              toolsEpoch={installToolsEpoch}
             />
           </div>
         )}
@@ -26315,12 +26350,34 @@ ${vaultYaml}
 
   const handleInstallConsoleSnapshot = useCallback((snap) => {
     if (!snap || typeof snap !== 'object') return;
-    setInstallConsoleSnapshot(snap);
     if (snap.actions) installConsoleActionsRef.current = snap.actions;
+    // Avoid rewriting App state on every identical monitor poll — App.jsx is large and
+    // setPreview on unchanged log text was contributing to UI stalls during long waits.
+    setInstallConsoleSnapshot((prev) => {
+      if (!prev) return snap;
+      const prevJob = prev.job || {};
+      const nextJob = snap.job || {};
+      const prevMon = prevJob.monitor || {};
+      const nextMon = nextJob.monitor || {};
+      const same = prevJob.installationId === nextJob.installationId
+        && prevJob.state === nextJob.state
+        && prevJob.updatedAt === nextJob.updatedAt
+        && prevMon.status === nextMon.status
+        && prevMon.active === nextMon.active
+        && prevMon.elapsedMs === nextMon.elapsedMs
+        && (prevJob.verification || {}).status === (nextJob.verification || {}).status
+        && prev.logText === snap.logText
+        && prev.error === snap.error
+        && prev.downloadInitiated === snap.downloadInitiated
+        && (prev.primary || {}).phase === (snap.primary || {}).phase
+        && (prev.primary || {}).label === (snap.primary || {}).label;
+      return same ? prev : snap;
+    });
     if (Object.prototype.hasOwnProperty.call(snap, 'logText')) {
       const text = String(snap.logText || '');
-      setInstallConsoleLog(text);
-      setPreview(text || '[READY] Installation console waiting for activity…\n');
+      const nextPreview = text || '[READY] Installation console waiting for activity…\n';
+      setInstallConsoleLog((prev) => (prev === text ? prev : text));
+      setPreview((prev) => (prev === nextPreview ? prev : nextPreview));
     }
   }, []);
 
@@ -30167,6 +30224,7 @@ ${vaultYaml}
                         disconnected={disconnectedState(data).value}
                         media={installMedia}
                         onMediaChange={setInstallMedia}
+                        onBootArtifactsBaseUrlChange={(value) => setAgentInstaller('boot_artifacts_base_url', value)}
                         mutedTextColor={mutedTextColor}
                         borderColor={borderColor}
                         onContinue={({ fingerprint, media }) => {
@@ -31747,6 +31805,7 @@ ${vaultYaml}
                     mutedTextColor={mutedTextColor}
                     borderColor={borderColor}
                     onSnapshot={handleInstallConsoleSnapshot}
+                    toolsEpoch={installToolsEpoch}
                   />
                 </div>
               )}

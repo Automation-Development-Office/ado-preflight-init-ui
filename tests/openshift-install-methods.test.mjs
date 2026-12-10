@@ -8,7 +8,10 @@ import {
   INSTALL_METHOD_AGENT,
   INSTALL_METHOD_AGENT_AUTOSHIFT,
   INSTALL_METHOD_AUTOSHIFT,
+  INSTALL_METHOD_AIRGAPPED,
   applyInstallMethod,
+  disconnectedState,
+  preflightToolsDisconnected,
   installMethodOf,
   installMethodRecapLines,
   isDisconnected,
@@ -17,6 +20,7 @@ import {
   resolveChartSource,
   resolveValuesRepo,
   urlHasCredentials,
+  usesAutoshift,
   validateInstallMethod
 } from '../src/openshiftInstallMethods.mjs';
 import {
@@ -67,15 +71,18 @@ const goodAutoshift = {
   values_repo_url: 'https://git.example.com/site/autoshift-values.git'
 };
 
-test('the three installation methods are offered in a fixed order', () => {
+test('the four installation methods are offered in a fixed order', () => {
   assert.deepEqual(
     INSTALL_METHODS_OCP.map((method) => method.id),
-    [INSTALL_METHOD_AGENT, INSTALL_METHOD_AGENT_AUTOSHIFT, INSTALL_METHOD_AUTOSHIFT]
+    [INSTALL_METHOD_AGENT, INSTALL_METHOD_AGENT_AUTOSHIFT, INSTALL_METHOD_AUTOSHIFT, 'airgapped']
   );
   assert.equal(INSTALL_METHODS_OCP[0].title, 'Agent-Based Installer');
   assert.equal(INSTALL_METHODS_OCP[0].needsHub, false);
   assert.equal(INSTALL_METHODS_OCP[1].usesAgentInstaller, true);
   assert.equal(INSTALL_METHODS_OCP[2].usesAgentInstaller, false);
+  assert.equal(INSTALL_METHODS_OCP[3].title, 'Air-Gapped Installation');
+  assert.equal(INSTALL_METHODS_OCP[3].usesAgentInstaller, true);
+  assert.equal(INSTALL_METHODS_OCP[3].forcesDisconnected, true);
 });
 
 test('absent or unknown method is the existing Agent-Based Installer', () => {
@@ -507,8 +514,11 @@ test('the form wires the section, the checkbox and the conditional fields', () =
   assert.match(app, /data-testid="install-method-section"/);
   assert.match(app, /data-testid="autoshift-section"/);
   assert.match(app, /data-testid="autoshift-provisioning"/);
+  assert.match(app, /data-testid="install-airgapped-note"/);
   assert.match(app, /id="agent-install-disconnected"/);
-  assert.match(app, /method !== INSTALL_METHOD_AGENT && \(/);
+  assert.match(app, /data-testid="install-target-disconnected"/);
+  assert.match(app, /usesAutoshift\(cfg\) && \(/);
+  assert.match(app, /method === INSTALL_METHOD_AIRGAPPED/);
   assert.match(app, /method === INSTALL_METHOD_AUTOSHIFT && \(/);
   assert.match(app, /installMethodOf\(config\) === INSTALL_METHOD_AUTOSHIFT/);
   assert.match(app, /'bmcIP', openshiftHelp\.autoshiftBmcAddress/);
@@ -529,4 +539,87 @@ test('every AutoShift field uses a ? popover, not a standing paragraph', () => {
   assert.ok(helped >= 14, `expected help on the fields, found ${helped}`);
   // Every field helper takes a help argument.
   assert.ok(!/autoField\('[^']+', '[^']+'\)/.test(section), 'autoField without help');
+});
+
+test('O5.3B: Air-Gapped Installation forces target disconnected and reuses Agent engine', () => {
+  assert.equal(usesAutoshift({ install_method: INSTALL_METHOD_AIRGAPPED }), false);
+  const applied = applyInstallMethod({ cluster_name: 'air' }, { install_method: INSTALL_METHOD_AIRGAPPED });
+  assert.equal(applied.install_method, INSTALL_METHOD_AIRGAPPED);
+  assert.equal(applied.disconnected, true);
+  const state = disconnectedState({
+    deployment_mode: 'connected',
+    openshift: { agent_installer: applied }
+  });
+  assert.equal(state.value, true);
+  assert.equal(state.forcedByMethod, true);
+  assert.equal(state.step1, 'connected');
+  // Tools follow Step 1 only — Air-Gapped must not force Upload & Prepare.
+  assert.equal(preflightToolsDisconnected({
+    deployment_mode: 'connected',
+    openshift: { agent_installer: applied }
+  }), false);
+  assert.equal(preflightToolsDisconnected({
+    deployment_mode: 'disconnected',
+    openshift: { agent_installer: applied }
+  }), true);
+
+  const missingMirror = validateInstallMethod({
+    deployment_mode: 'connected',
+    openshift: { agent_installer: applied }
+  });
+  assert.equal(missingMirror.method, INSTALL_METHOD_AIRGAPPED);
+  assert.ok(missingMirror.errors.some((item) => /mirror registry mappings/i.test(item)));
+  assert.equal(missingMirror.execution.available, true);
+
+  const withMirror = validateInstallMethod({
+    deployment_mode: 'connected',
+    openshift: {
+      agent_installer: {
+        ...applied,
+        disconnected_registry: '- source: quay.io/openshift\n  mirrors:\n  - registry.example.com/ocp'
+      }
+    }
+  });
+  assert.deepEqual(withMirror.errors, []);
+
+  const left = applyInstallMethod(applied, { install_method: INSTALL_METHOD_AGENT });
+  assert.equal(left.install_method, INSTALL_METHOD_AGENT);
+  assert.equal(Object.prototype.hasOwnProperty.call(left, 'disconnected'), false);
+});
+
+test('O5.3B: Installation Tools panel uses Preflight connectivity, not target disconnected', () => {
+  const app = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  assert.match(app, /preflightToolsDisconnected/);
+  assert.match(
+    app,
+    /InstallToolsPanel[\s\S]*?disconnected=\{Boolean\(preflightToolsDisconnected\(data\)\)\}/
+  );
+  assert.doesNotMatch(
+    app,
+    /InstallToolsPanel[\s\S]*?disconnected=\{Boolean\(disconnectedState\(data\)\.value\)\}/
+  );
+});
+
+test('O5.3B: legacy agent + disconnected boolean keeps working without Air-Gapped method', () => {
+  const legacy = disconnectedState({
+    deployment_mode: 'connected',
+    openshift: { agent_installer: { install_method: INSTALL_METHOD_AGENT, disconnected: true } }
+  });
+  assert.equal(legacy.value, true);
+  assert.equal(legacy.explicit, true);
+  assert.equal(legacy.forcedByMethod, false);
+});
+
+test('O5.3B: AutoShift still supports explicit target disconnected independently of Step 1', () => {
+  const agent = applyInstallMethod(
+    { install_method: INSTALL_METHOD_AGENT_AUTOSHIFT },
+    { install_method: INSTALL_METHOD_AGENT_AUTOSHIFT, disconnected: true }
+  );
+  assert.equal(usesAutoshift(agent), true);
+  const state = disconnectedState({
+    deployment_mode: 'connected',
+    openshift: { agent_installer: agent }
+  });
+  assert.equal(state.value, true);
+  assert.equal(state.forcedByMethod, false);
 });

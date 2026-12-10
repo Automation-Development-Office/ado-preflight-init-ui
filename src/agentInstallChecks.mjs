@@ -27,20 +27,21 @@ import {
 } from './imageContentSources.mjs';
 import { RELEASE_SOURCES } from './registryMirrorConfig.mjs';
 import { analyzeTrustBundle } from './registryTrust.mjs';
+import { buildExecutionReadinessRows } from './installToolsPrerequisites.mjs';
 
 // The two Red Hat release repositories an install-config mirror must cover. Defined with the
 // mirror configuration (src/registryMirrorConfig.mjs) and exported from here for existing callers.
 export { RELEASE_SOURCES };
 
 /**
- * Starting an installation from Preflight is not available in O1. This constant is the one
- * place the gate lives: the run endpoint and the UI both read it. It is not read from the
- * environment, a request or a client flag.
+ * Generic POST /api/openshift-agent/run stays closed. Agent ISO generation, monitoring and
+ * verification use dedicated /api/openshift-agent/iso/* endpoints instead. This constant is
+ * the one place the legacy run gate lives; it is not read from the environment or a client flag.
  */
 export const AGENT_INSTALL_EXECUTION = Object.freeze({
   enabled: false,
-  reason: 'Starting the installer from Preflight is not available yet. It needs a version-matched openshift-install, '
-    + 'a durable job record and recovery after a restart. Preparing and checking installation files works today.'
+  reason: 'POST /api/openshift-agent/run stays closed. Use Installation Tools to prepare openshift-install, then '
+    + 'Generate ISO, Download ISO, Start monitoring and Verify on the Installation Console.'
 });
 
 const text = (value) => String(value ?? '').trim();
@@ -238,8 +239,9 @@ function tierStatus(rows) {
 }
 
 /**
- * Installer prerequisites from facts the server read (binary found, directory writable).
- * `version` is never claimed: matching openshift-install to the release is a later phase.
+ * Legacy PATH / OPENSHIFT_INSTALL_BIN probe (tests and emergency fallback only).
+ * Production readiness must use buildInstallerPrerequisitesFromInventory so managed
+ * PREFLIGHT_TOOLS_DIR binaries are recognized the same way as Installation Tools.
  */
 export function buildInstallerPrerequisites({
   installerPath = '',
@@ -250,25 +252,29 @@ export function buildInstallerPrerequisites({
   const rows = [
     {
       id: 'openshift-install',
-      label: 'openshift-install in this pod',
+      label: 'openshift-install for the selected release',
       status: installerPath ? 'pass' : 'fail',
       detail: installerPath
-        ? `Found at ${installerPath}.`
-        : 'Not found. Set OPENSHIFT_INSTALL_BIN to a copy that matches the release, or provide it in the image. Preflight never downloads it at run time.'
+        ? `Found at ${installerPath}. Prefer a managed copy from Installation Tools when one is prepared for the release.`
+        : 'Not prepared. Use Installation Tools → Download & Prepare (or Upload & Prepare when disconnected). Managed binaries live under PREFLIGHT_TOOLS_DIR.'
     },
     {
       id: 'installer-version',
       label: 'openshift-install version matches the release',
-      status: 'not_checked',
-      detail: releaseVersion
-        ? `Not checked. The release in the form is ${releaseVersion}. Matching the binary to it is a later phase.`
-        : 'Not checked. Matching the binary to the release is a later phase.'
+      status: installerPath && releaseVersion ? 'not_checked' : (releaseVersion ? 'fail' : 'not_checked'),
+      detail: installerPath && releaseVersion
+        ? `A binary was found, but version matching requires the managed tools inventory for release ${releaseVersion}.`
+        : (releaseVersion
+          ? `No installer prepared for ${releaseVersion}. Prepare it in Installation Tools.`
+          : 'Select an exact release, then prepare openshift-install in Installation Tools.')
     },
     {
       id: 'oc',
-      label: 'oc client in this pod',
-      status: ocPath ? 'pass' : 'not_checked',
-      detail: ocPath ? `Found at ${ocPath}.` : 'Not found. Agent image creation needs oc to read the release.'
+      label: 'oc client for the selected release',
+      status: ocPath ? 'warn' : 'fail',
+      detail: ocPath
+        ? `Found at ${ocPath}. Confirm it matches the selected release in Installation Tools; prefer a prepared managed CLI when available.`
+        : 'Not found. Prepare oc in Installation Tools for the selected release.'
     },
     {
       id: 'install-dir',
@@ -279,12 +285,12 @@ export function buildInstallerPrerequisites({
         : (installDirWritable ? 'The pod can write installation files.' : 'The pod cannot write the install directory.')
     }
   ];
-  return { checks: rows, status: tierStatus(rows) };
+  return { checks: rows, status: tierStatus(rows), source: 'legacy-path-probe' };
 }
 
 /**
- * The tiered readiness report. `installationReady` is always false in this phase: starting
- * an installation is not available, and the network tiers are not checked.
+ * The tiered readiness report. Network tiers stay not_checked. Generic /run stays closed
+ * (executionEnabled false); ISO / monitor / verify rows reflect current O5 capabilities.
  */
 export function buildInstallReadiness({
   disconnected = false,
@@ -320,12 +326,11 @@ export function buildInstallReadiness({
     : [{ id: 'connected', label: 'Mirror registry', status: 'info', detail: 'Not used: this installation is connected.' }];
   const infraRows = INFRASTRUCTURE_NOT_CHECKED.map(([id, label, detail]) => ({ id, label, status: 'not_checked', detail }));
   const installerRows = prerequisites?.checks || [];
-  const executionRows = [{
-    id: 'start',
-    label: 'Start installation',
-    status: 'unavailable',
-    detail: AGENT_INSTALL_EXECUTION.reason
-  }];
+  const executionRows = buildExecutionReadinessRows({ prerequisites });
+  const executionActionable = executionRows.filter((row) => row.id !== 'start');
+  const executionStatus = executionActionable.some((row) => row.status === 'fail')
+    ? 'fail'
+    : (executionActionable.every((row) => row.status === 'pass') ? 'pass' : tierStatus(executionActionable));
   const tiers = [
     { id: 'configuration', label: '1. Form and configuration', rows: configRows },
     { id: 'artifacts', label: '2. Local artifacts', rows: artifactRows },
@@ -333,11 +338,15 @@ export function buildInstallReadiness({
     { id: 'infrastructure', label: '4. Network and infrastructure', rows: infraRows },
     { id: 'installer', label: '5. Installer prerequisites', rows: installerRows },
     { id: 'execution', label: '6. Execution readiness', rows: executionRows }
-  ].map((tier) => ({ ...tier, status: tier.id === 'execution' ? 'unavailable' : tierStatus(tier.rows) }));
+  ].map((tier) => ({
+    ...tier,
+    status: tier.id === 'execution' ? executionStatus : tierStatus(tier.rows)
+  }));
   return {
     mode: disconnected ? 'disconnected' : 'connected',
     tiers,
     registryContentVerified: false,
+    // Cluster install is not "ready" until nodes boot; ISO path readiness is in the execution tier.
     installationReady: false,
     executionEnabled: AGENT_INSTALL_EXECUTION.enabled
   };

@@ -3,7 +3,7 @@
  * Pure: no I/O. Different execution engine; same console presentation contract.
  */
 
-import { ISO_PHASE_LABELS, ISO_PHASES } from './installIsoCatalog.mjs';
+import { ISO_PHASE_LABELS, ISO_PHASES, phaseLabelsForMedia, normalizeInstallMedia } from './installIsoCatalog.mjs';
 import { MONITOR_STATUSES, VERIFY_STATUSES } from './installMonitorCatalog.mjs';
 
 const text = (value) => String(value ?? '').trim();
@@ -17,6 +17,13 @@ export const INSTALL_PRIMARY = Object.freeze({
   running: 'running',
   idle: 'idle'
 });
+
+function jobMediaReady(job) {
+  if (!job || job.state !== 'complete') return false;
+  const media = normalizeInstallMedia(job.media);
+  if (media === 'pxe') return Boolean(job.pxe?.ready || job.pxe?.files?.length);
+  return Boolean(job.iso?.ready || job.iso?.fileName);
+}
 
 /** Count control-plane and worker nodes from the reviewed Agent Installer config. */
 export function countInstallNodes(nodes = []) {
@@ -50,25 +57,62 @@ export function formatIsoBytes(bytes) {
 export function buildIsoCompletionGuide({
   nodes = [],
   iso = null,
-  architecture = ''
+  architecture = '',
+  media = 'iso',
+  pxe = null
 } = {}) {
   const counts = countInstallNodes(nodes);
+  const mediaKind = normalizeInstallMedia(media);
   const arch = text(architecture || iso?.architecture || '');
-  const size = formatIsoBytes(iso?.bytes);
-  const fileName = text(iso?.fileName) || 'agent.iso';
   const nodePhrase = counts.total > 0
     ? (counts.knownRoles === counts.total
       ? `${counts.total} configured node${counts.total === 1 ? '' : 's'} (${counts.controlPlane} control plane, ${counts.workers} worker${counts.workers === 1 ? '' : 's'})`
       : `${counts.total} configured node${counts.total === 1 ? '' : 's'}`)
     : 'all configured target nodes';
+  const persistenceNote = 'Keep Preflight running during installation. Your current installation workspace is not persistent across pod replacement.';
+
+  if (mediaKind === 'pxe') {
+    const files = Array.isArray(pxe?.files) ? pxe.files : [];
+    const totalBytes = files.reduce((sum, file) => sum + (Number(file.bytes) || 0), 0);
+    const size = formatIsoBytes(totalBytes);
+    const fileName = pxe?.archive?.fileName || files.map((file) => file.fileName).filter(Boolean).join(', ') || 'PXE boot files';
+    return {
+      title: 'PXE boot files successfully generated',
+      media: 'pxe',
+      fileName,
+      sizeLabel: size,
+      archLabel: arch,
+      metaLine: [size, arch, files.length ? `${files.length} files` : ''].filter(Boolean).join(' · '),
+      counts,
+      nodePhrase,
+      files,
+      bootConfig: text(pxe?.bootConfig),
+      publishMarkdown: text(pxe?.publishMarkdown),
+      steps: [
+        'Download individual PXE files or the complete artifact archive.',
+        'Publish the files on your HTTP or TFTP boot server (see publishing instructions).',
+        'Confirm root device hints on multi-disk hosts, then PXE-boot the target nodes.',
+        `After ${nodePhrase} boot from PXE, return here and select Start monitoring.`
+      ],
+      diskWarning: 'PXE-booting the installation can overwrite target disks. Confirm root device hints and that you are booting the intended machines.',
+      persistenceNote
+    };
+  }
+
+  const size = formatIsoBytes(iso?.bytes);
+  const fileName = text(iso?.fileName) || 'agent.iso';
   return {
     title: 'Bootable ISO successfully generated',
+    media: 'iso',
     fileName,
     sizeLabel: size,
     archLabel: arch,
     metaLine: [size, arch].filter(Boolean).join(' · '),
     counts,
     nodePhrase,
+    files: [],
+    bootConfig: '',
+    publishMarkdown: '',
     steps: [
       'Download the generated ISO.',
       'Mount the ISO using your server\'s virtual media, USB drive or hypervisor.',
@@ -76,7 +120,7 @@ export function buildIsoCompletionGuide({
       'Return here and select Start monitoring.'
     ],
     diskWarning: 'Booting the installation ISO can overwrite target disks. Confirm you are booting the intended machines.',
-    persistenceNote: 'Keep Preflight running during installation. Your current installation workspace is not persistent across pod replacement.'
+    persistenceNote
   };
 }
 
@@ -88,10 +132,13 @@ export function buildInstallStageRows({
   job = null,
   assessment = null,
   monitor = null,
-  verification = null
+  verification = null,
+  media = null
 } = {}) {
   const phases = job?.phases || {};
-  const isoReady = job?.state === 'complete' && job?.iso?.ready;
+  const mediaKind = normalizeInstallMedia(media || job?.media || assessment?.media || 'iso');
+  const labels = phaseLabelsForMedia(mediaKind);
+  const ready = jobMediaReady(job);
   const monitorStatus = monitor?.status || 'idle';
   const verifyStatus = verification?.status || 'idle';
 
@@ -103,17 +150,17 @@ export function buildInstallStageRows({
       return assessment?.ok || phases.generate_config === 'complete' ? 'done' : 'pending';
     }
     if (id === 'generate_iso') {
-      if (phases.generate_iso === 'complete' || isoReady) return 'done';
+      if (phases.generate_iso === 'complete' || ready) return 'done';
       if (job?.state === 'generating' || job?.state === 'queued') return 'active';
       if (job?.state === 'failed' || job?.state === 'cancelled') return 'failed';
       return assessment?.ok ? 'ready' : 'pending';
     }
     if (id === 'boot_machines') {
-      if (isoReady && ['complete', 'installing', 'bootstrap', 'waiting_for_hosts'].includes(monitorStatus)) {
+      if (ready && ['complete', 'installing', 'bootstrap', 'waiting_for_hosts'].includes(monitorStatus)) {
         return 'done';
       }
-      // ISO exists; machines have not been confirmed booted — Waiting, not a fake %.
-      if (isoReady) return 'waiting';
+      // Media exists; machines have not been confirmed booted — Waiting, not a fake %.
+      if (ready) return 'waiting';
       return 'pending';
     }
     if (id === 'monitor') {
@@ -123,8 +170,8 @@ export function buildInstallStageRows({
         || monitor?.active) {
         return 'active';
       }
-      if (monitorStatus === 'stopped' && isoReady) return 'ready';
-      if (isoReady) return 'ready';
+      if (monitorStatus === 'stopped' && ready) return 'ready';
+      if (ready) return 'ready';
       return 'pending';
     }
     if (id === 'verify') {
@@ -150,7 +197,7 @@ export function buildInstallStageRows({
     const state = stateFor(id);
     return {
       id,
-      label: ISO_PHASE_LABELS[id],
+      label: labels[id] || ISO_PHASE_LABELS[id],
       state,
       statusLabel: labelFor(state),
       // Kept for older callers; UI must not render fabricated progress percentages.
@@ -183,8 +230,12 @@ export function resolveInstallOpenShiftPrimaryAction({
   monitor = null,
   verification = null,
   busy = '',
-  downloadInitiated = false
+  downloadInitiated = false,
+  media = null
 } = {}) {
+  const mediaKind = normalizeInstallMedia(media || job?.media || assessment?.media || 'iso');
+  const generateLabel = mediaKind === 'pxe' ? 'Generate PXE' : 'Generate ISO';
+  const downloadLabel = mediaKind === 'pxe' ? 'Download PXE archive' : 'Download ISO';
   if (monitor?.active && busy !== 'cancel') {
     return {
       phase: INSTALL_PRIMARY.stop_monitoring,
@@ -201,7 +252,7 @@ export function resolveInstallOpenShiftPrimaryAction({
       title: 'An installation operation is in progress.'
     };
   }
-  const isoReady = job?.state === 'complete' && job?.iso?.ready;
+  const ready = jobMediaReady(job) && normalizeInstallMedia(job?.media || mediaKind) === mediaKind;
   const monitorStatus = monitor?.status || 'idle';
   if (monitorStatus === 'complete' && verification?.status !== 'healthy' && verification?.status !== 'degraded') {
     return {
@@ -213,43 +264,55 @@ export function resolveInstallOpenShiftPrimaryAction({
   }
   // After successful generation: Download is primary until the operator starts a download.
   // After download is initiated, emphasize Start monitoring — do not assume machines have booted.
-  if (isoReady && !monitor?.active && monitorStatus !== 'complete' && !downloadInitiated) {
+  if (ready && !monitor?.active && monitorStatus !== 'complete' && !downloadInitiated) {
     return {
       phase: INSTALL_PRIMARY.download_iso,
-      label: 'Download ISO',
+      label: downloadLabel,
       disabled: false,
-      title: 'Download the generated Agent ISO. Mount it and boot the target machines before Start monitoring.'
+      title: mediaKind === 'pxe'
+        ? 'Download the PXE boot-file archive. Publish the files and PXE-boot the target machines before Start monitoring.'
+        : 'Download the generated Agent ISO. Mount it and boot the target machines before Start monitoring.'
     };
   }
-  if (isoReady && !monitor?.active && monitorStatus !== 'complete') {
+  if (ready && !monitor?.active && monitorStatus !== 'complete') {
     return {
       phase: INSTALL_PRIMARY.start_monitoring,
       label: monitorStatus === 'stopped' ? 'Resume monitoring' : 'Start monitoring',
       disabled: false,
-      title: 'Run openshift-install agent wait-for after you have booted the target machines from the ISO. Stopping later does not stop the cluster install.'
+      title: mediaKind === 'pxe'
+        ? 'Run openshift-install agent wait-for after you have PXE-booted the target machines. Stopping later does not stop the cluster install.'
+        : 'Run openshift-install agent wait-for after you have booted the target machines from the ISO. Stopping later does not stop the cluster install.'
     };
   }
-  if (isoReady) {
+  if (ready) {
     return {
       phase: INSTALL_PRIMARY.download_iso,
-      label: 'Download ISO',
+      label: downloadLabel,
       disabled: false,
-      title: 'Download the generated Agent ISO from the installation workspace.'
+      title: mediaKind === 'pxe'
+        ? 'Download the PXE boot-file archive from the installation workspace.'
+        : 'Download the generated Agent ISO from the installation workspace.'
     };
   }
   if (assessment?.ok) {
     return {
       phase: INSTALL_PRIMARY.generate_iso,
-      label: 'Generate ISO',
+      label: generateLabel,
       disabled: false,
-      title: 'Create a bootable Agent ISO with the verified installer in this Preflight pod.'
+      title: mediaKind === 'pxe'
+        ? 'Create Agent PXE boot files with the verified installer in this Preflight pod.'
+        : 'Create a bootable Agent ISO with the verified installer in this Preflight pod.'
     };
   }
   return {
     phase: INSTALL_PRIMARY.idle,
-    label: 'Generate ISO',
+    label: generateLabel,
     disabled: true,
-    title: assessment?.message || 'Prepare a verified installer and valid configuration before generating an ISO.'
+    title: assessment?.message || (
+      mediaKind === 'pxe'
+        ? 'Prepare a verified installer and valid configuration before generating PXE files.'
+        : 'Prepare a verified installer and valid configuration before generating an ISO.'
+    )
   };
 }
 
@@ -269,7 +332,8 @@ export function buildInstallOpenShiftExecutionSummary({
   persistence = null,
   elapsed = ''
 } = {}) {
-  const isoReady = job?.state === 'complete' && job?.iso?.ready;
+  const mediaKind = normalizeInstallMedia(job?.media || 'iso');
+  const mediaIsReady = jobMediaReady(job);
   const monitorStatus = monitor?.status || 'idle';
   const verifyStatus = verification?.status || 'idle';
   let stateLabel = 'Ready';
@@ -289,8 +353,8 @@ export function buildInstallOpenShiftExecutionSummary({
   } else if (monitorStatus === 'complete') {
     stateLabel = 'Installed';
     tone = 'success';
-  } else if (isoReady) {
-    stateLabel = 'ISO ready';
+  } else if (mediaIsReady) {
+    stateLabel = mediaKind === 'pxe' ? 'PXE ready' : 'ISO ready';
     tone = 'success';
   }
 
@@ -332,9 +396,14 @@ export function buildInstallOpenShiftExecutionSummary({
     excluded: [],
     excludedText: '',
     statusRows,
-    phaseRow: isoReady
+    phaseRow: mediaIsReady
       ? { label: 'Installation stage', value: MONITOR_STATUSES[monitorStatus] || (verifyStatus !== 'idle' ? VERIFY_STATUSES[verifyStatus] : 'Boot machines / monitor') }
-      : { label: 'Installation stage', value: job?.state === 'generating' ? 'Generating ISO' : 'Generate bootable ISO' },
+      : {
+        label: 'Installation stage',
+        value: job?.state === 'generating'
+          ? (mediaKind === 'pxe' ? 'Generating PXE files' : 'Generating ISO')
+          : (mediaKind === 'pxe' ? 'Generate PXE boot files' : 'Generate bootable ISO')
+      },
     run: installationId
       ? {
         runId: installationId,

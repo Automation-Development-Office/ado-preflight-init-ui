@@ -1,8 +1,8 @@
 /**
- * O5.1b/O5.2 — Agent ISO generation, installation monitoring and cluster verification.
+ * O5.1b/O5.2/O5.3A — Agent ISO/PXE generation, installation monitoring and cluster verification.
  *
- * Uses openshift-install agent create image and agent wait-for in a dedicated workspace.
- * Does NOT open the generic /api/openshift-agent/run gate. Does NOT generate PXE.
+ * Uses openshift-install agent create image | agent create pxe-files and agent wait-for
+ * in a dedicated workspace. Does NOT open the generic /api/openshift-agent/run gate.
  * Does NOT contact public registries when disconnected. Does NOT remediate the cluster.
  */
 
@@ -16,7 +16,9 @@ import {
   ISO_JOB_STATES,
   describeIsoError,
   isoContract,
-  INSTALL_ISO_CONTRACT_VERSION
+  INSTALL_ISO_CONTRACT_VERSION,
+  normalizeInstallMedia,
+  validateBootArtifactsBaseUrl
 } from './installIsoCatalog.mjs';
 import { sanitizeInstallLogChunk } from './installIsoRedact.mjs';
 import {
@@ -42,18 +44,79 @@ import {
   filesystemSpace,
   isInsideRoot
 } from './installToolsStorage.mjs';
+import { estimateStoreZipBytes, writeStoreZipFromPaths } from './storeZip.mjs';
 
 const text = (value) => String(value ?? '').trim();
 
 function publicError(code, extra = {}) {
   const message = describeIsoError(code);
   const monitorMessage = describeMonitorError(code);
+  const fallback = 'Boot-media generation could not continue.';
   return {
     ok: false,
     code,
-    message: message !== 'ISO generation could not continue.' ? message : monitorMessage,
+    message: message !== fallback ? message : monitorMessage,
     ...extra
   };
+}
+
+function mediaReady(meta) {
+  if (!meta || meta.state !== 'complete') return false;
+  if (meta.media === 'pxe') return Boolean(meta.pxe?.ready || meta.pxe?.files?.length);
+  return Boolean(meta.iso?.fileName || meta.iso?.ready);
+}
+
+function classifyPxeFileName(name) {
+  const lower = String(name || '').toLowerCase();
+  if (lower.endsWith('.ipxe')) return 'ipxe';
+  if (lower.includes('rootfs')) return 'rootfs';
+  if (lower.includes('initrd')) return 'initrd';
+  if (lower.includes('vmlinuz') || lower.endsWith('-kernel') || lower.endsWith('.kernel')) return 'kernel';
+  return null;
+}
+
+function buildPxePublishMarkdown({ files = [], baseUrl = '', clusterName = '' } = {}) {
+  const base = text(baseUrl).replace(/\/+$/, '');
+  const byKind = Object.fromEntries(files.map((file) => [file.kind, file.fileName]));
+  const lines = [
+    `# PXE boot files${clusterName ? ` — ${clusterName}` : ''}`,
+    '',
+    'Upload every file below to your HTTP (or TFTP) boot server. Preflight does not configure DHCP, TFTP or BMC.',
+    ''
+  ];
+  if (base) {
+    lines.push(`Configured boot artifacts base URL: ${base}/`);
+    lines.push('The optional iPXE script expects these files at exactly that URL.');
+    lines.push('');
+  } else {
+    lines.push('No boot artifacts base URL was set, so openshift-install may not have written an iPXE script.');
+    lines.push('Publish the kernel, initrd and rootfs, then point your boot loader at them.');
+    lines.push('');
+  }
+  lines.push('## Files');
+  files.forEach((file) => {
+    lines.push(`- ${file.fileName} (${file.kind}, ${file.bytes} bytes, sha256:${file.sha256})`);
+  });
+  lines.push('');
+  lines.push('## Example iPXE snippet');
+  lines.push('```');
+  if (base && byKind.kernel && byKind.initrd && byKind.rootfs) {
+    lines.push('#!ipxe');
+    lines.push(`kernel ${base}/${byKind.kernel} coreos.live.rootfs_url=${base}/${byKind.rootfs}`);
+    lines.push(`initrd ${base}/${byKind.initrd}`);
+    lines.push('boot');
+  } else {
+    lines.push('#!ipxe');
+    lines.push('kernel http://<boot-server>/<kernel> coreos.live.rootfs_url=http://<boot-server>/<rootfs>');
+    lines.push('initrd http://<boot-server>/<initrd>');
+    lines.push('boot');
+  }
+  lines.push('```');
+  lines.push('');
+  lines.push('Confirm each node\'s root device hint before booting multi-disk hosts.');
+  lines.push('After nodes boot from PXE, return to Preflight and select Start monitoring.');
+  lines.push('');
+  return `${lines.join('\n')}\n`;
 }
 
 function newInstallationId() {
@@ -212,26 +275,35 @@ export function createInstallIsoService(options = {}) {
     return { ok: false, code: 'oc-unavailable' };
   }
 
-  async function storagePrecheck() {
+  function requiredStorageBytes(mediaKind = 'iso') {
+    const base = storageLimits.reserveBytes + storageLimits.peakWorkingBytes;
+    if (normalizeInstallMedia(mediaKind) === 'pxe') {
+      return base + (ISO_STORAGE.maxPxeArchiveBytes || storageLimits.maxIsoBytes);
+    }
+    return base;
+  }
+
+  async function storagePrecheck(mediaKind = 'iso') {
+    const requiredBytes = requiredStorageBytes(mediaKind);
     if (options.storageOk === false) {
       return {
         ok: false,
         code: 'insufficient-storage',
         availableBytes: 0,
-        requiredBytes: storageLimits.reserveBytes + storageLimits.peakWorkingBytes
+        requiredBytes
       };
     }
     const space = await filesystemSpace(isoRoot);
-    if (!space.ok) return { ok: false, code: 'insufficient-storage' };
-    if (space.availableBytes < storageLimits.reserveBytes + storageLimits.peakWorkingBytes) {
+    if (!space.ok) return { ok: false, code: 'insufficient-storage', requiredBytes };
+    if (space.availableBytes < requiredBytes) {
       return {
         ok: false,
         code: 'insufficient-storage',
         availableBytes: space.availableBytes,
-        requiredBytes: storageLimits.reserveBytes + storageLimits.peakWorkingBytes
+        requiredBytes
       };
     }
-    return { ok: true, availableBytes: space.availableBytes };
+    return { ok: true, availableBytes: space.availableBytes, requiredBytes };
   }
 
   function publicJob(meta, job = null) {
@@ -267,6 +339,29 @@ export function createInstallIsoService(options = {}) {
           bytes: meta.iso.bytes,
           sha256: meta.iso.sha256,
           ready: meta.state === 'complete' || Boolean(meta.iso?.fileName)
+        }
+        : null,
+      pxe: meta.pxe
+        ? {
+          ready: meta.state === 'complete' || Boolean(meta.pxe?.ready),
+          files: (meta.pxe.files || []).map((file) => ({
+            id: file.id,
+            kind: file.kind,
+            fileName: file.fileName,
+            bytes: file.bytes,
+            sha256: file.sha256
+          })),
+          archive: meta.pxe.archive
+            ? {
+              fileName: meta.pxe.archive.fileName,
+              bytes: meta.pxe.archive.bytes,
+              sha256: meta.pxe.archive.sha256,
+              ready: true
+            }
+            : null,
+          bootConfig: meta.pxe.bootConfig || null,
+          publishMarkdown: meta.pxe.publishMarkdown || null,
+          bootArtifactsBaseUrl: meta.pxe.bootArtifactsBaseUrl || ''
         }
         : null,
       monitor: monitor
@@ -314,7 +409,8 @@ export function createInstallIsoService(options = {}) {
 
   async function assess({ input, disconnected = false, media = 'iso', fingerprint = '' } = {}) {
     await ready();
-    if (media !== 'iso') return publicError('media-unsupported');
+    const mediaKind = normalizeInstallMedia(media);
+    if (mediaKind !== 'iso' && mediaKind !== 'pxe') return publicError('media-unsupported');
     const release = text(input?.openshift_version);
     if (releaseKind(release) !== 'exact') return publicError('release-not-exact');
 
@@ -327,6 +423,12 @@ export function createInstallIsoService(options = {}) {
         errors: validation?.errors || [],
         warnings: validation?.warnings || []
       });
+    }
+    if (mediaKind === 'pxe') {
+      const bootUrl = validateBootArtifactsBaseUrl(
+        validation.config?.boot_artifacts_base_url ?? input?.boot_artifacts_base_url
+      );
+      if (!bootUrl.ok) return publicError(bootUrl.code || 'pxe-base-url-invalid');
     }
     const currentFp = configurationFingerprint(input);
     if (fingerprint && fingerprint !== currentFp) {
@@ -341,7 +443,7 @@ export function createInstallIsoService(options = {}) {
       return publicError(installer.code);
     }
     const oc = await resolveOc(release);
-    const storage = await storagePrecheck();
+    const storage = await storagePrecheck(mediaKind);
     if (!storage.ok) return publicError(storage.code, storage);
 
     return {
@@ -349,7 +451,7 @@ export function createInstallIsoService(options = {}) {
       release,
       fingerprint: currentFp,
       disconnected: Boolean(disconnected),
-      media: 'iso',
+      media: mediaKind,
       installer: {
         version: installer.version,
         source: installer.source,
@@ -373,9 +475,9 @@ export function createInstallIsoService(options = {}) {
       const existing = jobs.get(activeId) || await readJobMeta(activeId);
       return publicError('operation-in-progress', { installationId: activeId, job: publicJob(existing, jobs.get(activeId)) });
     }
-    if (media !== 'iso') return publicError('media-unsupported');
+    const mediaKind = normalizeInstallMedia(media);
 
-    const assessment = await assess({ input, disconnected, media, fingerprint });
+    const assessment = await assess({ input, disconnected, media: mediaKind, fingerprint });
     if (!assessment.ok) return assessment;
 
     const validation = validateFn(input, { disconnected: Boolean(disconnected) });
@@ -387,7 +489,7 @@ export function createInstallIsoService(options = {}) {
     const installer = await resolveInstaller(assessment.release);
     if (!installer.ok) return publicError(installer.code);
 
-    const storage = await storagePrecheck();
+    const storage = await storagePrecheck(mediaKind);
     if (!storage.ok) return publicError(storage.code, storage);
 
     const installationId = newInstallationId();
@@ -417,7 +519,7 @@ export function createInstallIsoService(options = {}) {
     const meta = {
       installationId,
       state: 'queued',
-      media: 'iso',
+      media: mediaKind,
       release: assessment.release,
       architecture: runtimeArch,
       clusterName: safeClusterName(validation.config?.cluster_name || input.cluster_name),
@@ -438,6 +540,10 @@ export function createInstallIsoService(options = {}) {
         verify: 'blocked'
       },
       iso: null,
+      pxe: null,
+      bootArtifactsBaseUrl: text(
+        validation.config?.boot_artifacts_base_url || input?.boot_artifacts_base_url || ''
+      ),
       error: null,
       createdAt,
       updatedAt: createdAt,
@@ -455,12 +561,16 @@ export function createInstallIsoService(options = {}) {
     jobs.set(installationId, job);
     activeId = installationId;
     await writeMeta(installationId, stripPrivateMeta(meta));
-    await appendLog(installationId, `Installation ${installationId} queued for ISO generation.\n`);
+    await appendLog(
+      installationId,
+      `Installation ${installationId} queued for ${mediaKind === 'pxe' ? 'PXE' : 'ISO'} generation.\n`
+    );
     emitHistory('start', {
       installationId,
       clusterName: meta.clusterName,
       release: meta.release,
       fingerprint: meta.fingerprint,
+      media: mediaKind,
       startedAt: nowFn()
     });
 
@@ -498,14 +608,16 @@ export function createInstallIsoService(options = {}) {
     const job = jobs.get(installationId);
     if (!job) return;
     const { meta } = job;
+    const mediaKind = normalizeInstallMedia(meta.media);
     meta.state = 'generating';
     meta.phases.generate_iso = 'running';
     meta.updatedAt = new Date(nowFn()).toISOString();
     await writeMeta(installationId, stripPrivateMeta(meta));
-    await appendLog(installationId, 'Starting openshift-install agent create image.\n');
+    const createCmd = mediaKind === 'pxe' ? 'pxe-files' : 'image';
+    await appendLog(installationId, `Starting openshift-install agent create ${createCmd}.\n`);
 
     const workDir = path.join(jobDir(installationId), 'work');
-    const args = ['agent', 'create', 'image', '--dir', workDir, '--log-level=info'];
+    const args = ['agent', 'create', createCmd, '--dir', workDir, '--log-level=info'];
     const bin = meta.installer.path;
 
     await new Promise((resolve) => {
@@ -585,16 +697,34 @@ export function createInstallIsoService(options = {}) {
           return;
         }
         try {
-          const isoInfo = await collectIso(installationId, workDir);
-          meta.iso = isoInfo;
-          meta.state = 'complete';
-          meta.phases.generate_iso = 'complete';
-          meta.phases.boot_machines = 'pending';
-          meta.error = null;
-          meta.finishedAt = new Date(nowFn()).toISOString();
-          meta.updatedAt = meta.finishedAt;
-          if (activeId === installationId) activeId = null;
-          await appendLog(installationId, `\nISO ready: ${isoInfo.fileName} (${isoInfo.bytes} bytes).\n`);
+          if (mediaKind === 'pxe') {
+            const pxeInfo = await collectPxe(installationId, workDir, meta);
+            meta.pxe = pxeInfo;
+            meta.iso = null;
+            meta.state = 'complete';
+            meta.phases.generate_iso = 'complete';
+            meta.phases.boot_machines = 'pending';
+            meta.error = null;
+            meta.finishedAt = new Date(nowFn()).toISOString();
+            meta.updatedAt = meta.finishedAt;
+            if (activeId === installationId) activeId = null;
+            await appendLog(
+              installationId,
+              `\nPXE files ready: ${pxeInfo.files.map((f) => f.fileName).join(', ')}.\n`
+            );
+          } else {
+            const isoInfo = await collectIso(installationId, workDir);
+            meta.iso = isoInfo;
+            meta.pxe = null;
+            meta.state = 'complete';
+            meta.phases.generate_iso = 'complete';
+            meta.phases.boot_machines = 'pending';
+            meta.error = null;
+            meta.finishedAt = new Date(nowFn()).toISOString();
+            meta.updatedAt = meta.finishedAt;
+            if (activeId === installationId) activeId = null;
+            await appendLog(installationId, `\nISO ready: ${isoInfo.fileName} (${isoInfo.bytes} bytes).\n`);
+          }
           await writeMeta(installationId, stripPrivateMeta(meta));
           emitHistory('finish', {
             installationId,
@@ -605,7 +735,10 @@ export function createInstallIsoService(options = {}) {
         } catch (err) {
           meta.state = 'failed';
           meta.phases.generate_iso = 'failed';
-          meta.error = { code: 'iso-missing', message: describeIsoError('iso-missing') };
+          meta.error = {
+            code: mediaKind === 'pxe' ? 'pxe-missing' : 'iso-missing',
+            message: describeIsoError(mediaKind === 'pxe' ? 'pxe-missing' : 'iso-missing')
+          };
           meta.finishedAt = new Date(nowFn()).toISOString();
           meta.updatedAt = meta.finishedAt;
           if (activeId === installationId) activeId = null;
@@ -621,6 +754,149 @@ export function createInstallIsoService(options = {}) {
         resolve();
       });
     });
+  }
+
+  async function hashFile(filePath) {
+    const hash = crypto.createHash('sha256');
+    await new Promise((resolve, reject) => {
+      const stream = fs.createReadStream(filePath);
+      stream.on('data', (chunk) => hash.update(chunk));
+      stream.on('error', reject);
+      stream.on('end', resolve);
+    });
+    return hash.digest('hex');
+  }
+
+  async function listCandidatePxeFiles(workDir) {
+    const out = [];
+    const walk = async (dir) => {
+      let entries = [];
+      try {
+        entries = await fsp.readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+      for (const entry of entries) {
+        const full = path.join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === 'auth' || entry.name === '.openshift_install_state.json') continue;
+          await walk(full);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        const kind = classifyPxeFileName(entry.name);
+        if (!kind) continue;
+        out.push({ full, fileName: entry.name, kind });
+      }
+    };
+    await walk(workDir);
+    return out;
+  }
+
+  async function collectPxe(installationId, workDir, meta) {
+    const found = await listCandidatePxeFiles(workDir);
+    const required = ['kernel', 'initrd', 'rootfs'];
+    for (const kind of required) {
+      if (!found.some((item) => item.kind === kind)) {
+        throw new Error(`PXE ${kind} file was not produced.`);
+      }
+    }
+    const destDir = path.join(jobDir(installationId), 'artifacts');
+    await fsp.mkdir(destDir, { recursive: true, mode: 0o750 });
+    const files = [];
+    for (const item of found) {
+      const dest = path.join(destDir, item.fileName);
+      assertInside(installationId, dest);
+      await fsp.rename(item.full, dest).catch(async () => {
+        await fsp.copyFile(item.full, dest);
+        await fsp.unlink(item.full);
+      });
+      await fsp.chmod(dest, 0o640);
+      const st = await fsp.stat(dest);
+      if (!st.isFile() || st.size <= 0) throw new Error(`PXE file ${item.fileName} is empty.`);
+      if (st.size > storageLimits.maxIsoBytes) throw new Error(`PXE file ${item.fileName} exceeds the allowed size.`);
+      files.push({
+        id: `pxe-${item.kind}`,
+        kind: item.kind,
+        fileName: item.fileName,
+        bytes: st.size,
+        sha256: await hashFile(dest),
+        relativePath: path.join('artifacts', item.fileName)
+      });
+    }
+
+    const fromConfig = text(
+      (await fsp.readFile(path.join(workDir, 'agent-config.yaml'), 'utf8').catch(() => ''))
+        .match(/bootArtifactsBaseURL:\s*["']?(\S+?)["']?\s*$/m)?.[1]
+    );
+    const baseUrl = fromConfig || text(meta.bootArtifactsBaseUrl);
+    const publishMarkdown = buildPxePublishMarkdown({
+      files,
+      baseUrl,
+      clusterName: meta.clusterName
+    });
+    const publishPath = path.join(destDir, 'PUBLISH.md');
+    await fsp.writeFile(publishPath, publishMarkdown, { mode: 0o640 });
+
+    const ipxeFile = files.find((file) => file.kind === 'ipxe');
+    let bootConfig = '';
+    if (ipxeFile) {
+      bootConfig = await fsp.readFile(path.join(jobDir(installationId), ipxeFile.relativePath), 'utf8');
+    } else {
+      bootConfig = publishMarkdown.match(/```\n([\s\S]*?)\n```/)?.[1] || '';
+    }
+
+    const archiveName = `${meta.clusterName || 'cluster'}-pxe-boot-files.zip`;
+    const archivePath = path.join(destDir, archiveName);
+    const archivePartial = `${archivePath}.partial`;
+    const zipEntries = [
+      { name: 'PUBLISH.md', content: publishMarkdown },
+      ...files.map((file) => ({
+        name: file.fileName,
+        path: path.join(jobDir(installationId), file.relativePath),
+        bytes: file.bytes
+      }))
+    ];
+    const estimated = estimateStoreZipBytes([
+      { name: 'PUBLISH.md', bytes: Buffer.byteLength(publishMarkdown) },
+      ...files.map((file) => ({ name: file.fileName, bytes: file.bytes }))
+    ]);
+    const maxArchive = ISO_STORAGE.maxPxeArchiveBytes || storageLimits.maxIsoBytes;
+    if (estimated > maxArchive) {
+      throw new Error('PXE archive exceeds the allowed size.');
+    }
+    const space = await filesystemSpace(destDir);
+    if (space.ok && space.availableBytes < estimated + storageLimits.reserveBytes) {
+      throw new Error('There is not enough free space to write the PXE archive.');
+    }
+
+    await fsp.rm(archivePartial, { force: true }).catch(() => {});
+    let archiveMeta;
+    try {
+      archiveMeta = await writeStoreZipFromPaths(archivePartial, zipEntries, { mode: 0o640 });
+      if (archiveMeta.bytes > maxArchive) {
+        throw new Error('PXE archive exceeds the allowed size.');
+      }
+      await fsp.rename(archivePartial, archivePath);
+    } catch (err) {
+      await fsp.rm(archivePartial, { force: true }).catch(() => {});
+      await fsp.rm(archivePath, { force: true }).catch(() => {});
+      throw err;
+    }
+
+    return {
+      ready: true,
+      files,
+      bootConfig,
+      publishMarkdown,
+      bootArtifactsBaseUrl: baseUrl,
+      archive: {
+        fileName: archiveName,
+        bytes: archiveMeta.bytes,
+        sha256: archiveMeta.sha256,
+        relativePath: path.join('artifacts', archiveName)
+      }
+    };
   }
 
   async function collectIso(installationId, workDir) {
@@ -668,6 +944,18 @@ export function createInstallIsoService(options = {}) {
     return publicJob(meta, job);
   }
 
+  async function removePartialArchives(installationId) {
+    const artifactsDir = path.join(jobDir(installationId), 'artifacts');
+    try {
+      const names = await fsp.readdir(artifactsDir);
+      await Promise.all(names
+        .filter((name) => name.endsWith('.partial') || name.endsWith('.zip.partial'))
+        .map((name) => fsp.rm(path.join(artifactsDir, name), { force: true })));
+    } catch {
+      /* best-effort */
+    }
+  }
+
   async function cancel(installationId) {
     const id = text(installationId);
     const job = jobs.get(id);
@@ -683,6 +971,7 @@ export function createInstallIsoService(options = {}) {
     if (job.child) {
       try { job.child.kill('SIGTERM'); } catch { /* ignore */ }
     }
+    await removePartialArchives(id);
     job.meta.state = 'cancelled';
     job.meta.phases.generate_iso = 'cancelled';
     job.meta.error = { code: 'cancelled', message: describeIsoError('cancelled') };
@@ -697,8 +986,9 @@ export function createInstallIsoService(options = {}) {
   async function openIsoStream(installationId) {
     const status = await getStatus(installationId);
     if (!status.ok) return status;
-    if (status.state !== 'complete' || !status.iso?.ready) return publicError('iso-not-ready');
     const meta = jobs.get(installationId)?.meta || await readJobMeta(installationId);
+    if (normalizeInstallMedia(meta?.media) === 'pxe') return publicError('iso-not-ready');
+    if (status.state !== 'complete' || !status.iso?.ready) return publicError('iso-not-ready');
     const rel = meta?.iso?.relativePath;
     if (!rel) return publicError('iso-missing');
     const filePath = path.join(jobDir(installationId), rel);
@@ -712,6 +1002,51 @@ export function createInstallIsoService(options = {}) {
       fileName: meta.iso.fileName,
       bytes: st.size,
       sha256: meta.iso.sha256
+    };
+  }
+
+  async function openPxeFileStream(installationId, fileName) {
+    const id = text(installationId);
+    const meta = jobs.get(id)?.meta || await readJobMeta(id);
+    if (!meta) return publicError('installation-not-found');
+    if (normalizeInstallMedia(meta.media) !== 'pxe' || !mediaReady(meta)) {
+      return publicError('pxe-not-ready');
+    }
+    const wanted = text(fileName);
+    const file = (meta.pxe?.files || []).find((item) => item.fileName === wanted || item.kind === wanted || item.id === wanted);
+    if (!file?.relativePath) return publicError('pxe-missing');
+    const filePath = path.join(jobDir(id), file.relativePath);
+    if (!isInsideRoot(jobDir(id), filePath) || !fs.existsSync(filePath)) return publicError('pxe-missing');
+    const st = await fsp.stat(filePath);
+    return {
+      ok: true,
+      filePath,
+      fileName: file.fileName,
+      bytes: st.size,
+      sha256: file.sha256,
+      kind: file.kind
+    };
+  }
+
+  async function openPxeArchiveStream(installationId) {
+    const id = text(installationId);
+    const meta = jobs.get(id)?.meta || await readJobMeta(id);
+    if (!meta) return publicError('installation-not-found');
+    if (normalizeInstallMedia(meta.media) !== 'pxe' || !mediaReady(meta)) {
+      return publicError('pxe-not-ready');
+    }
+    const rel = meta.pxe?.archive?.relativePath;
+    if (!rel) return publicError('pxe-missing');
+    const filePath = path.join(jobDir(id), rel);
+    if (!isInsideRoot(jobDir(id), filePath) || !fs.existsSync(filePath)) return publicError('pxe-missing');
+    const st = await fsp.stat(filePath);
+    return {
+      ok: true,
+      filePath,
+      fileName: meta.pxe.archive.fileName,
+      bytes: st.size,
+      sha256: meta.pxe.archive.sha256,
+      contentType: 'application/zip'
     };
   }
 
@@ -766,7 +1101,9 @@ export function createInstallIsoService(options = {}) {
     const id = text(installationId);
     const meta = await loadMeta(id);
     if (!meta) return publicError('installation-not-found');
-    if (!(meta.state === 'complete' && meta.iso?.fileName)) return publicError('iso-not-ready');
+    if (!mediaReady(meta)) {
+      return publicError(normalizeInstallMedia(meta.media) === 'pxe' ? 'pxe-not-ready' : 'iso-not-ready');
+    }
     if (monitors.get(id)?.child) return publicError('monitor-in-progress');
 
     let bin = installerBinFrom(meta);
@@ -1149,6 +1486,8 @@ export function createInstallIsoService(options = {}) {
     getStatus,
     cancel,
     openIsoStream,
+    openPxeFileStream,
+    openPxeArchiveStream,
     cleanup,
     startMonitor,
     stopMonitor,

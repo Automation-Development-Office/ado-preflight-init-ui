@@ -334,8 +334,12 @@ test('typing in a node never sends the pull secret, SSH key or any other credent
   await fieldIn(page, 1, 'Labels').fill('rack=r1');
   await settled(page);
   expect(bodies.length).toBeGreaterThan(0);
-  // Only the node endpoint is called while typing, and its body has no credential.
-  expect(urls.filter((url) => url.includes('/api/openshift-agent/') && !url.endsWith('/validate-nodes'))).toEqual([]);
+  // While typing, only validate-nodes (and release-scoped prerequisites refresh) may run.
+  // Prerequisites POST carries release/architecture only — never node credentials.
+  const unexpected = urls.filter((url) => url.includes('/api/openshift-agent/')
+    && !url.endsWith('/validate-nodes')
+    && !url.endsWith('/prerequisites'));
+  expect(unexpected).toEqual([]);
   for (const body of bodies) {
     expect(body).not.toMatch(/CANARY|pull_secret|auths|ssh_public_key|proxy_http/);
     expect(body).not.toContain(base.pull_secret.slice(0, 40));

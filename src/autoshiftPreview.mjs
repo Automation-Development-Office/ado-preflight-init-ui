@@ -19,8 +19,10 @@ import {
 import {
   INSTALL_METHOD_AGENT,
   INSTALL_METHOD_AGENT_AUTOSHIFT,
+  INSTALL_METHOD_AIRGAPPED,
   disconnectedState,
-  installMethodOf
+  installMethodOf,
+  usesAutoshift
 } from './openshiftInstallMethods.mjs';
 
 const baseName = (path) => String(path).split('/').pop();
@@ -38,7 +40,7 @@ export function buildInstallPreviews(source) {
   const airgap = buildAutoshiftAirgapMap(source);
   const previews = [];
 
-  if (method !== INSTALL_METHOD_AGENT) {
+  if (usesAutoshift(agent)) {
     const blocked = !generation.ok;
     previews.push({
       id: 'autoshift-values',
@@ -65,7 +67,7 @@ export function buildInstallPreviews(source) {
     });
   }
 
-  if (airgap.applicable && (method !== INSTALL_METHOD_AGENT || state.explicit)) {
+  if (airgap.applicable && (usesAutoshift(agent) || state.explicit || method === INSTALL_METHOD_AIRGAPPED)) {
     const blocked = airgap.errors.length > 0;
     const files = [];
     if (!blocked && airgap.autoshift) {

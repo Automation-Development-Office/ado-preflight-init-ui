@@ -78,7 +78,8 @@ export default function InstallToolsPanel({
   architecture,
   disconnected,
   mutedTextColor = '#6a6e73',
-  inputStyle = {}
+  inputStyle = {},
+  onInventoryChange = null
 }) {
   const [inventory, setInventory] = useState(null);
   const [busy, setBusy] = useState('');
@@ -101,12 +102,14 @@ export default function InstallToolsPanel({
         })
       });
       const json = await res.json();
-      if (json?.ok) setInventory(json);
-      else setRowError({ _panel: json?.message || 'The tool status could not be loaded.' });
+      if (json?.ok) {
+        setInventory(json);
+        if (typeof onInventoryChange === 'function') onInventoryChange(json);
+      } else setRowError({ _panel: json?.message || 'The tool status could not be loaded.' });
     } catch {
       setRowError({ _panel: 'The tool status could not be loaded.' });
     }
-  }, [release, architecture, disconnected]);
+  }, [release, architecture, disconnected, onInventoryChange]);
 
   useEffect(() => { loadInventory(); }, [loadInventory]);
 
@@ -242,8 +245,9 @@ export default function InstallToolsPanel({
         <div
           data-testid="install-tools-connectivity"
           style={{ fontSize: '12px', color: mutedTextColor }}
+          title="Follows Step 1 Preflight connectivity. Air-Gapped Installation does not change this."
         >
-          {disconnected ? 'Disconnected' : 'Connected'}
+          Preflight: {disconnected ? 'Disconnected' : 'Connected'}
         </div>
       </div>
 

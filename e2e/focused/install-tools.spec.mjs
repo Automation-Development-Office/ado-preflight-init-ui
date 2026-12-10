@@ -63,7 +63,7 @@ const shot = (name) => ({ path: `test-results/focused/${name}.png`, fullPage: fa
 
 test('connected mode shows Download & Prepare as primary; workstation download is secondary', async ({ page }) => {
   await openInstaller(page, formFile('connected.json', { disconnected: false }));
-  await expect(page.getByTestId('install-tools-connectivity')).toHaveText('Connected');
+  await expect(page.getByTestId('install-tools-connectivity')).toHaveText('Preflight: Connected');
   await expect(page.getByTestId('install-tools-summary')).toContainText('4.22.24');
   await expect(page.getByTestId('install-tools-row-openshift-install')).toBeVisible();
   await expect(page.getByTestId('install-tools-prepare-openshift-install')).toContainText('Download & Prepare');
@@ -79,7 +79,7 @@ test('connected mode shows Download & Prepare as primary; workstation download i
 
 test('disconnected mode shows Upload & Prepare and no external prepare', async ({ page }) => {
   await openInstaller(page, formFile('disconnected.json', { disconnected: true }));
-  await expect(page.getByTestId('install-tools-connectivity')).toHaveText('Disconnected');
+  await expect(page.getByTestId('install-tools-connectivity')).toHaveText('Preflight: Disconnected');
   await expect(page.getByTestId('install-tools-upload-openshift-install')).toContainText('Upload & Prepare');
   await expect(page.getByTestId('install-tools-prepare-openshift-install')).toHaveCount(0);
   await expect(page.getByTestId('install-tools-workstation-toggle')).toHaveCount(0);

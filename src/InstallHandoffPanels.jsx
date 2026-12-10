@@ -255,7 +255,7 @@ export default function InstallHandoffPanels({
       <div data-testid={`${idPrefix}-media`} style={{ border: `1px solid ${borderColor}`, borderRadius: 4, padding: '8px 12px', marginBottom: 8 }}>
         <div style={{ fontWeight: 600 }}>Boot media</div>
         <div style={{ fontSize: 12, color: mutedTextColor, marginBottom: 6 }}>
-          Preflight does not create ISO or PXE files yet. Create them outside Preflight with a matching installer.
+          Agent ISO and PXE boot files can be generated on the Installation Console when openshift-install is prepared. The commands below also document Method A handoff.
         </div>
 
         {['iso', 'pxe'].map((kind) => {
@@ -273,7 +273,7 @@ export default function InstallHandoffPanels({
                 <StatePill state={capability.state} label={capability.stateLabel} testId={`${idPrefix}-media-${kind}-state`} />
               </div>
               <div style={{ fontSize: 12, color: mutedTextColor }}>
-                {kind === 'iso' ? 'External creation' : 'Kernel, initrd, root filesystem and optional iPXE script · External creation'}
+                {kind === 'iso' ? 'Installation Console or external creation' : 'Kernel, initrd, root filesystem and optional iPXE script · Installation Console or external creation'}
               </div>
               <div style={{ marginTop: 4 }}>
                 {media.stages.map((stage) => (
@@ -313,7 +313,7 @@ export default function InstallHandoffPanels({
         <details style={{ marginTop: 8 }} data-testid={`${idPrefix}-media-instructions`}>
           <summary style={{ cursor: 'pointer', fontSize: 13 }}>Manual installation instructions</summary>
           <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 4 }}>
-            Keep ISO and PXE creation outside Preflight. The commands above are the same text the handoff bundle documents.
+            Prefer Generate ISO or Generate PXE on the Installation Console. The commands above match the handoff bundle for Method A.
           </div>
         </details>
       </div>

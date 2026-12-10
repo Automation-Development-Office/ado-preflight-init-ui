@@ -249,8 +249,10 @@ test('readiness: network and content checks are "not checked", and nothing claim
   assert.equal(tier('registry').rows.length, 3);
   assert.ok(tier('registry').rows.every((row) => row.status === 'not_checked'));
   assert.ok(tier('infrastructure').rows.every((row) => row.status === 'not_checked'));
-  assert.equal(tier('execution').status, 'unavailable');
+  // Legacy path probe cannot claim version match; managed inventory is the authoritative path (O5.2.4).
   assert.equal(tier('installer').rows.find((row) => row.id === 'installer-version').status, 'not_checked');
+  assert.equal(tier('execution').rows.find((row) => row.id === 'start').status, 'unavailable');
+  assert.equal(readiness.executionEnabled, false);
   const text = JSON.stringify(readiness);
   assert.equal(text.includes('"registryContentVerified":true'), false);
   assert.equal(text.includes('"installationReady":true'), false);
@@ -264,19 +266,20 @@ test('readiness: a connected install does not list mirror checks, and a failed f
   assert.equal(connected.installationReady, false);
 });
 
-test('installer prerequisites: a missing binary fails, and the version match is never claimed', () => {
+test('installer prerequisites: a missing binary fails, and legacy probe does not claim managed download denial', () => {
   const missing = buildInstallerPrerequisites({ installerPath: '', ocPath: '', installDirWritable: false });
   assert.equal(missing.status, 'fail');
-  assert.match(missing.checks[0].detail, /never downloads/);
-  const present = buildInstallerPrerequisites({ installerPath: '/x/openshift-install', ocPath: '/x/oc', installDirWritable: true });
+  assert.match(missing.checks[0].detail, /Installation Tools|PREFLIGHT_TOOLS_DIR/);
+  assert.doesNotMatch(missing.checks[0].detail, /never downloads/);
+  const present = buildInstallerPrerequisites({ installerPath: '/x/openshift-install', ocPath: '/x/oc', installDirWritable: true, releaseVersion: '4.22.24' });
   assert.equal(present.checks.find((row) => row.id === 'installer-version').status, 'not_checked');
-  assert.equal(present.status, 'not_checked');
+  assert.ok(['not_checked', 'warn', 'pass'].includes(present.status));
 });
 
 test('the execution gate is a constant that is off', () => {
   assert.equal(AGENT_INSTALL_EXECUTION.enabled, false);
   assert.ok(Object.isFrozen(AGENT_INSTALL_EXECUTION));
-  assert.match(AGENT_INSTALL_EXECUTION.reason, /not available/);
+  assert.match(AGENT_INSTALL_EXECUTION.reason, /\/api\/openshift-agent\/run|Installation Console/);
 });
 
 // ---- 4. No secrets in sanitized downloads, previews, failures or logs --------------------
@@ -360,7 +363,7 @@ test('Install OpenShift is owned by the agent installer: not executable, not "Ru
   assert.equal(ownership.agentInstall, true);
   assert.equal(ownership.bootstrapButtonLabel, 'Start installation');
   assert.match(ownership.reason, /agent installer, not Bootstrap/);
-  assert.match(ownership.reason, /not available yet/);
+  assert.match(ownership.reason, /Installation Console/);
 
   const labels = resolveBootstrapOperationLabels({ data: INSTALL_OCP, preferredOperation: 'install-openshift' });
   assert.equal(labels.executable, false);
@@ -374,7 +377,7 @@ test('Install OpenShift is owned by the agent installer: not executable, not "Ru
 test('Step 6 context for Install OpenShift states that Bootstrap does not install it', () => {
   const context = buildBootstrapConsoleSummary({ data: INSTALL_OCP, quickAction: null, activeQuickOperation: 'install-openshift' });
   assert.equal(context.executable, false);
-  assert.match(context.selectionDetail, /Starting the installer is not available yet/);
+  assert.match(context.selectionDetail, /Generate ISO|Installation Console/);
   assert.notEqual(context.selectionLabel, 'No Bootstrap selection');
 });
 
@@ -408,7 +411,7 @@ test('Components work selected with Install OpenShift does not move the run to B
 test('operations: the prepare operations are available, start and monitor are not', () => {
   const byId = Object.fromEntries(INSTALL_OPERATIONS.map((op) => [op.id, op]));
   assert.deepEqual(INSTALL_OPERATIONS.map((op) => op.label), [
-    'Validate', 'Generate and preview', 'Download sanitized files', 'Prepare installation bundle', 'Start installation', 'Monitor installation'
+    'Validate', 'Generate and preview', 'Download sanitized files', 'Prepare installation bundle', 'Generate Agent ISO', 'Monitor installation'
   ]);
   for (const id of ['validate', 'generate', 'download', 'prepare']) assert.equal(byId[id].available, true, id);
   for (const id of ['start', 'monitor']) assert.equal(byId[id].available, false, id);

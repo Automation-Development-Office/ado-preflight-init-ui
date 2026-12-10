@@ -48,6 +48,11 @@ test.beforeAll(async () => {
   const fake = path.join(tmp, 'openshift-install');
   // Mark only installer create/wait actions. Version probes and bare invocations are ignored.
   fs.writeFileSync(fake, `#!/bin/sh
+# Version probe must return an exact release so managed-tools prerequisites recognize this binary.
+if [ "$1" = "version" ]; then
+  echo "openshift-install 4.18.5"
+  exit 0
+fi
 case " $* " in
   *" create "*|*" wait-for "*|*" agent "*) echo "$@" >> ${marker} ;;
 esac
@@ -55,6 +60,8 @@ exit 0
 `, { mode: 0o755 });
   // Passed through to the private server.js the harness starts.
   process.env.OPENSHIFT_INSTALL_BIN = fake;
+  process.env.PREFLIGHT_TOOLS_DIR = path.join(tmp, 'tools');
+  process.env.PREFLIGHT_TOOLS_DOWNLOADS = 'false';
   process.env.AGENT_INSTALL_DIR = path.join(tmp, 'agent-install');
   process.env.OPENSHIFT_BUNDLE_DIR = path.join(tmp, 'bundles');
   harness = await startFocusedHarness({ mode: 'passthrough', ttlSeconds: 600 });
@@ -108,11 +115,12 @@ test('workspace: validation, generation, preview, download and bundle are expose
   }
   for (const id of ['start', 'monitor']) {
     await expect(page.getByTestId(`install-ops-op-${id}`)).toHaveAttribute('aria-disabled', 'true');
-    await expect(page.getByTestId(`install-ops-op-${id}-note`)).toContainText(/not available yet/i);
+    await expect(page.getByTestId(`install-ops-op-${id}-note`)).toContainText(/Installation Console/i);
   }
   await expect(page.getByTestId('install-ops-prereqs')).toBeVisible();
   await expect(page.getByTestId('install-ops-prereq-openshift-install')).toHaveAttribute('data-status', 'pass');
-  await expect(page.getByTestId('install-ops-prereq-installer-version')).toHaveAttribute('data-status', 'not_checked');
+  await expect(page.getByTestId('install-ops-prereq-installer-version')).toHaveAttribute('data-status', 'pass');
+  await expect(page.getByTestId('install-ops-prereq-openshift-install')).not.toContainText(/never downloads/i);
 
   // Validate: the disconnected mirror checks ran on the server.
   await page.getByTestId('install-ops-op-validate').click();
@@ -123,7 +131,9 @@ test('workspace: validation, generation, preview, download and bundle are expose
   await expect(page.getByTestId('install-ops-check-pull-secret-coverage')).toHaveAttribute('data-status', 'pass');
   await expect(page.getByTestId('install-ops-check-mirror-content')).toHaveAttribute('data-status', 'not_checked');
   await expect(page.getByTestId('install-ops-check-mirror-content')).toContainText(/Not checked/);
-  await expect(page.getByTestId('install-ops-tier-execution')).toContainText(/Not available/);
+  await expect(page.getByTestId('install-ops-tier-execution')).toContainText(/Generate Agent ISO|Generic installer run/i);
+  await expect(page.getByTestId('install-ops-check-openshift-install')).toHaveAttribute('data-status', 'pass');
+  await expect(page.getByTestId('install-ops-check-installer-version')).toHaveAttribute('data-status', 'pass');
 
   // Generate and preview: YAML shows structure, the credentials are withheld.
   await page.getByTestId('install-ops-op-generate').click();
@@ -151,8 +161,9 @@ test('workspace: validation, generation, preview, download and bundle are expose
   expect(seen.bootstrap).toEqual([]);
   expect(seen.run).toEqual([]);
   expect(seen.agentCalls).toEqual(expect.arrayContaining([
-    'GET prerequisites', 'POST validate', 'POST generate?mask=1', 'POST download-sanitized', 'POST export-bundle'
+    'POST prerequisites', 'POST validate', 'POST generate?mask=1', 'POST download-sanitized', 'POST export-bundle'
   ]));
+  expect(seen.agentCalls.some((call) => call.startsWith('GET prerequisites'))).toBe(false);
   expect(fs.existsSync(marker)).toBe(false);
 });
 
@@ -204,6 +215,17 @@ test('Step 5 and Step 6: Install OpenShift never presents Bootstrap as the insta
   await expect(toStep6).toBeVisible({ timeout: 10_000 });
   await expect(page.getByRole('button', { name: 'Continue to Bootstrap', exact: true })).toHaveCount(0);
   await expect(page.getByTestId('install-media-iso')).toBeVisible();
+  // O5.3A: PXE radio is enabled (no "Not available in this phase"); ISO remains default.
+  const pxeRadio = page.getByTestId('install-media-pxe');
+  await expect(pxeRadio).toBeVisible();
+  await expect(pxeRadio).toBeEnabled();
+  await expect(page.getByText(/Not available in this phase/i)).toHaveCount(0);
+  await expect(page.getByTestId('install-media-pxe-fields')).toHaveCount(0);
+  await pxeRadio.click();
+  await expect(page.getByTestId('install-media-pxe-fields')).toBeVisible();
+  await expect(page.getByTestId('install-boot-artifacts-base-url')).toBeVisible();
+  await page.getByTestId('install-media-iso').click();
+  await expect(page.getByTestId('install-media-pxe-fields')).toHaveCount(0);
   await page.screenshot(shot('o1-step5'));
 
   await toStep6.click();
@@ -219,6 +241,7 @@ test('Step 5 and Step 6: Install OpenShift never presents Bootstrap as the insta
   // Installation body with Generate ISO; monitor/verify stay pending until later stages.
   await expect(page.getByTestId('install-iso-console')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('install-iso-generate')).toBeVisible();
+  await expect(page.getByTestId('install-iso-generate')).toContainText(/Generate ISO/i);
   await expect(page.getByTestId('install-iso-phase-monitor')).toHaveAttribute('data-state', 'pending');
   await expect(page.getByTestId('install-iso-phase-verify')).toHaveAttribute('data-state', 'pending');
   await page.screenshot(shot('o1-step6'));

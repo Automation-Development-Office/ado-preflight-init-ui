@@ -1,8 +1,8 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Button, Spinner, Tab, Tabs } from '@patternfly/react-core';
 import InstallHandoffPanels from './InstallHandoffPanels.jsx';
 import {
-  INSTALL_NOT_AVAILABLE_REASON,
+  INSTALL_CONSOLE_GUIDANCE,
   INSTALL_OPERATIONS,
   agentApiErrors,
   agentRequestBody,
@@ -28,18 +28,19 @@ const STATUS_COLOR = {
 };
 
 /**
- * Install OpenShift operations: what Preflight can do for the agent installer today.
+ * Install OpenShift Advanced operations (Method A validate / preview / handoff).
  *
  * Validate, generate and preview, download sanitized files and prepare an installation
- * bundle all run on the server and start nothing. Start and Monitor are shown as not
- * available, with the reason. This component never calls POST /api/bootstrap and never
- * calls POST /api/openshift-agent/run.
+ * bundle run on the server. Agent ISO generation, monitoring and verification live on the
+ * shared Installation Console (Step 6), not on the legacy /api/openshift-agent/run endpoint.
+ * This component never calls POST /api/bootstrap and never calls POST /api/openshift-agent/run.
  *
  * Props
  *   getBody()      the installer form as it is now (the caller adds `disconnected`)
  *   disconnected   connected or disconnected installation
  *   clusterName    used for the download file name
  *   autoValidate   run Validate once when the panel opens (Step 6)
+ *   toolsEpoch     bump after Installation Tools prepare/remove so prerequisites refresh
  *   idPrefix       data-testid prefix
  */
 export default function InstallOpenShiftOperations({
@@ -49,7 +50,8 @@ export default function InstallOpenShiftOperations({
   autoValidate = false,
   idPrefix = 'install-ops',
   mutedTextColor = '#6a6e73',
-  borderColor = '#d2d2d2'
+  borderColor = '#d2d2d2',
+  toolsEpoch = 0
 }) {
   const [busy, setBusy] = useState('');
   const [validation, setValidation] = useState(null);
@@ -67,14 +69,50 @@ export default function InstallOpenShiftOperations({
   // Credentials are an explicit choice for each download. A changed form does not keep a ticked box.
   useEffect(() => { setIncludeSecrets(false); }, [bodyKey]);
 
+  // Prerequisites depend on release / architecture / connectivity / tools — not on node edits.
+  const prereqKey = (() => {
+    try {
+      const payload = body();
+      return JSON.stringify({
+        release: payload.openshift_version || '',
+        architecture: payload.architecture || 'amd64',
+        disconnected: Boolean(disconnected),
+        toolsEpoch
+      });
+    } catch {
+      return `disconnected=${disconnected}|toolsEpoch=${toolsEpoch}`;
+    }
+  })();
+
+  const loadPrerequisites = useCallback(async () => {
+    const payload = body();
+    try {
+      const res = await fetch('/api/openshift-agent/prerequisites', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          release: payload.openshift_version || '',
+          openshift_version: payload.openshift_version || '',
+          architecture: payload.architecture || 'amd64',
+          disconnected: Boolean(disconnected)
+        })
+      });
+      if (!res.ok) return;
+      const json = await res.json();
+      if (json) setPrerequisites(json);
+    } catch { /* keep prior */ }
+  }, [prereqKey]);
+
   useEffect(() => {
-    let cancelled = false;
-    fetch('/api/openshift-agent/prerequisites')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((json) => { if (!cancelled && json) setPrerequisites(json); })
-      .catch(() => {});
-    return () => { cancelled = true; };
-  }, []);
+    loadPrerequisites();
+  }, [loadPrerequisites]);
+
+  useEffect(() => {
+    // Tools changed: drop stale readiness until Validate runs again; prerequisites reload above.
+    if (toolsEpoch > 0) {
+      setValidation((prev) => (prev?.readiness ? { ...prev, readiness: null, handoff: null } : prev));
+    }
+  }, [toolsEpoch]);
 
   const post = async (endpoint, payload, { blob = false } = {}) => {
     const response = await fetch(endpoint, {
@@ -255,7 +293,7 @@ export default function InstallOpenShiftOperations({
                 data-testid={`${idPrefix}-op-${op.id}-note`}
                 style={{ flex: '1 1 320px', fontSize: '13px', color: mutedTextColor }}
               >
-                {op.available ? op.summary : `${op.summary} ${INSTALL_NOT_AVAILABLE_REASON}`}
+                {op.available ? op.summary : `${op.summary} ${INSTALL_CONSOLE_GUIDANCE}`}
               </div>
             </div>
           );
@@ -316,7 +354,8 @@ export default function InstallOpenShiftOperations({
           </summary>
         <div data-testid={`${idPrefix}-readiness`} style={{ marginTop: '8px' }}>
           <div style={{ fontSize: '13px', color: mutedTextColor, marginBottom: '8px' }}>
-            {`Readiness (${readiness.mode}). `}Only what Preflight could check from here is marked Passed. Registry content is not verified and the installation is not ready to start.
+            {`Readiness (${readiness.mode}). `}
+            Only what Preflight could check from here is marked Passed. Registry content and node boot are not verified here. Generate ISO, monitoring and verify live on the Installation Console when tools are prepared.
           </div>
           {readiness.tiers.map((tier) => (
             <div

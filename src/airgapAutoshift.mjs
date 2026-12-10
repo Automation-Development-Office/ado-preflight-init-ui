@@ -208,7 +208,7 @@ export function buildAutoshiftAirgapMap(source) {
   const method = installMethodOf(agent);
   const state = disconnectedState(source);
   const cfg = normalizeAutoshift(agent.autoshift);
-  const autoshift = method !== INSTALL_METHOD_AGENT;
+  const autoshift = method === 'agent_autoshift' || method === 'autoshift';
 
   // The one release selector, with an earlier Option C patch honoured (src/targetRelease.mjs).
   // A conflict or a minor-only selection gives no exact release, and the selector value is used.

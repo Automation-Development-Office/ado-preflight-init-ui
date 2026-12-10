@@ -35,10 +35,22 @@ before(async () => {
   installDir = path.join(tmp, 'agent-install');
   bundleDir = path.join(tmp, 'bundles');
   const fake = path.join(tmp, 'openshift-install');
-  fs.writeFileSync(fake, `#!/bin/sh\necho "$@" >> ${marker}\n`, { mode: 0o755 });
+  fs.writeFileSync(fake, `#!/bin/sh
+if [ "$1" = "version" ]; then
+  echo "openshift-install 4.18.5"
+  exit 0
+fi
+echo "$@" >> ${marker}
+`, { mode: 0o755 });
   // The fake binary is present, so a leak through /run would run it and leave the marker.
   preflight = await startPreflight({
-    env: { OPENSHIFT_INSTALL_BIN: fake, AGENT_INSTALL_DIR: installDir, OPENSHIFT_BUNDLE_DIR: bundleDir }
+    env: {
+      OPENSHIFT_INSTALL_BIN: fake,
+      AGENT_INSTALL_DIR: installDir,
+      OPENSHIFT_BUNDLE_DIR: bundleDir,
+      PREFLIGHT_TOOLS_DIR: path.join(tmp, 'tools'),
+      PREFLIGHT_TOOLS_DOWNLOADS: 'false'
+    }
   });
   withBinary = preflight;
 });
@@ -70,25 +82,34 @@ function assertNoCredentials(text, label) {
 }
 
 test('GET prerequisites reports what the pod has and never runs anything', async () => {
-  const { status, json } = await get('/api/openshift-agent/prerequisites');
+  const { status, json } = await get('/api/openshift-agent/prerequisites?release=4.18.5&architecture=amd64');
   assert.equal(status, 200);
   const byId = Object.fromEntries(json.checks.map((row) => [row.id, row]));
-  assert.equal(byId['openshift-install'].status, 'pass', 'the fake binary is found');
-  assert.equal(byId['installer-version'].status, 'not_checked');
+  assert.equal(byId['openshift-install'].status, 'pass', 'the fake binary is found via tools inventory');
+  assert.equal(byId['installer-version'].status, 'pass');
   assert.equal(byId['install-dir'].status, 'pass');
+  assert.equal(json.source, 'managed-tools-inventory');
   assert.equal(json.executionEnabled, false);
-  assert.match(json.executionReason, /not available/);
-  assert.equal(fs.existsSync(marker), false, 'looking for the binary does not execute it');
+  assert.match(json.executionReason, /\/api\/openshift-agent\/run|Installation Console/);
+  assert.equal(fs.existsSync(marker), false, 'looking for the binary does not execute install actions');
 });
 
 test('validate: connected passes; the readiness report says what was and was not checked', async () => {
-  const { status, json } = await post('/api/openshift-agent/validate', { ...CONNECTED, disconnected: false });
+  const { status, json } = await post('/api/openshift-agent/validate', {
+    ...CONNECTED,
+    openshift_version: '4.18.5',
+    disconnected: false
+  });
   assert.equal(status, 200);
   assert.equal(json.valid, true, json.errors.join('\n'));
   assert.equal(json.readiness.mode, 'connected');
   assert.equal(json.readiness.installationReady, false);
   assert.equal(json.readiness.registryContentVerified, false);
-  assert.equal(json.readiness.tiers.find((tier) => tier.id === 'execution').status, 'unavailable');
+  const execution = json.readiness.tiers.find((tier) => tier.id === 'execution');
+  assert.equal(execution.rows.find((row) => row.id === 'start').status, 'unavailable');
+  assert.equal(json.readiness.executionEnabled, false);
+  // ISO path is ready when the inventory sees the version-matched fake installer.
+  assert.equal(execution.rows.find((row) => row.id === 'generate-iso').status, 'pass');
   assertNoCredentials(JSON.stringify(json), 'validate connected');
 });
 
@@ -182,7 +203,7 @@ test('run: starting the installer is refused with a stable code, and nothing is 
     assert.equal(status, 409, action);
     assert.equal(json.code, 'agent-install-execution-not-enabled');
     assert.equal(json.ok, false);
-    assert.match(json.error, /not available/);
+    assert.match(json.error, /\/api\/openshift-agent\/run|Installation Console|stays closed/);
   }
   // A body cannot switch it on.
   const forced = await post('/api/openshift-agent/run', { action: 'install', ...DISCONNECTED, execution_enabled: true, enabled: true });

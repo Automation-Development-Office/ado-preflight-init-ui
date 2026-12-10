@@ -123,7 +123,7 @@ export function buildBootstrapConsoleSummary({
       : 'No catalog components selected';
   } else if (ownership.agentInstall === true) {
     selectionLabel = ownership.operationLabel;
-    selectionDetail = 'Agent installer: validate, generate and download. Starting the installer is not available yet.';
+    selectionDetail = 'Agent installer: prepare tools, Generate ISO, monitor and verify on the Installation Console.';
   } else if (ownership.executable) {
     selectionLabel = ownership.operationLabel;
     selectionDetail = ownership.reason || '';

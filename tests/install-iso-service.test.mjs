@@ -39,12 +39,14 @@ function generateOk(input, options = {}) {
   const validation = validateOk(input);
   if (!validation.valid) return validation;
   const secret = options.maskSecrets ? '[REDACTED]' : input.pull_secret;
+  const bootUrl = String(input.boot_artifacts_base_url || '').trim();
+  const bootLine = bootUrl ? `bootArtifactsBaseURL: ${bootUrl}\n` : '';
   return {
     valid: true,
     errors: [],
     warnings: [],
     installConfig: `apiVersion: v1\nmetadata:\n  name: ${input.cluster_name}\npullSecret: '${secret}'\n`,
-    agentConfig: `kind: AgentConfig\nmetadata:\n  name: ${input.cluster_name}\n`,
+    agentConfig: `kind: AgentConfig\nmetadata:\n  name: ${input.cluster_name}\n${bootLine}`,
     additionalManifests: {}
   };
 }
@@ -54,11 +56,15 @@ function fakeInstallerScript(root) {
   fs.writeFileSync(script, `#!/bin/sh
 set -e
 dir=""
+mode="image"
 while [ "$#" -gt 0 ]; do
   if [ "$1" = "--dir" ]; then
     dir="$2"
     shift 2
     continue
+  fi
+  if [ "$1" = "pxe-files" ]; then
+    mode="pxe"
   fi
   shift
 done
@@ -69,6 +75,16 @@ fi
 # Emit a token that must never appear in public logs if present in configs.
 if grep -q 'auth' "$dir/install-config.yaml" 2>/dev/null; then
   echo "saw pull secret auth in config" >&2
+fi
+if [ "$mode" = "pxe" ]; then
+  printf 'KERN' > "$dir/agent.x86_64-vmlinuz"
+  printf 'INIT' > "$dir/agent.x86_64-initrd.img"
+  printf 'ROOT' > "$dir/agent.x86_64-rootfs.img"
+  if grep -q 'bootArtifactsBaseURL' "$dir/agent-config.yaml" 2>/dev/null; then
+    printf '#!ipxe\\nkernel http://boot.example.test/agent.x86_64-vmlinuz\\n' > "$dir/agent.x86_64.ipxe"
+  fi
+  echo "level=info msg=created pxe-files"
+  exit 0
 fi
 printf 'ISO_FIXTURE' > "$dir/agent.x86_64.iso"
 echo "level=info msg=created image"
@@ -134,15 +150,16 @@ async function makeService(opts = {}) {
   return { service, root, installerPath };
 }
 
-test('iso contract keeps full install execution closed', () => {
+test('iso contract keeps full install execution closed and enables PXE generation', () => {
   const contract = isoContract();
   assert.equal(contract.fullInstallExecutionEnabled, false);
-  assert.equal(contract.pxeGenerationEnabled, false);
+  assert.equal(contract.pxeGenerationEnabled, true);
   // O5.2 enables wait-for monitoring and verify; generic /run stays closed.
   assert.equal(contract.monitoringEnabled, true);
   assert.equal(contract.verificationEnabled, true);
   assert.ok(contract.phases.some((phase) => phase.id === 'generate_iso' && phase.executable));
   assert.ok(contract.phases.some((phase) => phase.id === 'monitor' && phase.executable));
+  assert.deepEqual(contract.media, ['iso', 'pxe']);
 });
 
 test('redaction strips auth, passwords and keys', () => {
@@ -334,5 +351,140 @@ test('spawn helper can synthesize an EventEmitter child for unit isolation', asy
   const done = await waitFor(service, started.installationId, ['complete']);
   assert.equal(done.state, 'complete');
   assert.equal(spawned, 1);
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
+test('O5.3A: successful PXE generation collects files, archive and boot config', async () => {
+  const { service } = await makeService();
+  const input = clone(CONNECTED);
+  input.openshift_version = '4.18.5';
+  input.boot_artifacts_base_url = 'http://boot.example.test/ocp/';
+  const fingerprint = configurationFingerprint(input);
+  const assess = await service.assess({ input, fingerprint, media: 'pxe' });
+  assert.equal(assess.ok, true, JSON.stringify(assess));
+  assert.equal(assess.media, 'pxe');
+
+  const started = await service.startGenerate({ input, fingerprint, media: 'pxe' });
+  assert.equal(started.ok, true);
+  assert.equal(started.media, 'pxe');
+
+  const done = await waitFor(service, started.installationId, ['complete', 'failed']);
+  assert.equal(done.state, 'complete', done.error && JSON.stringify(done.error));
+  assert.equal(done.pxe.ready, true);
+  assert.equal(done.iso, null);
+  const kinds = done.pxe.files.map((file) => file.kind).sort();
+  assert.deepEqual(kinds, ['initrd', 'ipxe', 'kernel', 'rootfs']);
+  assert.ok(done.pxe.archive?.fileName?.endsWith('.zip'));
+  assert.match(done.pxe.bootConfig || '', /ipxe|kernel/i);
+  assert.match(done.pxe.publishMarkdown || '', /Publish|boot/i);
+
+  const kernel = await service.openPxeFileStream(started.installationId, 'kernel');
+  assert.equal(kernel.ok, true);
+  assert.equal((await fsp.readFile(kernel.filePath)).toString(), 'KERN');
+
+  const archive = await service.openPxeArchiveStream(started.installationId);
+  assert.equal(archive.ok, true);
+  assert.ok(archive.bytes > 0);
+
+  // ISO download must not serve PXE workspaces.
+  const isoDenied = await service.openIsoStream(started.installationId);
+  assert.equal(isoDenied.ok, false);
+  assert.equal(isoDenied.code, 'iso-not-ready');
+});
+
+test('O5.3A: invalid boot artifacts base URL blocks PXE assess', async () => {
+  const { service } = await makeService();
+  const input = clone(CONNECTED);
+  input.openshift_version = '4.18.5';
+  input.boot_artifacts_base_url = 'boot.example.test';
+  const result = await service.assess({ input, media: 'pxe' });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, 'pxe-base-url-invalid');
+});
+
+test('O5.3A: ISO and PXE workspaces coexist without silent delete', async () => {
+  const { service } = await makeService();
+  const input = clone(CONNECTED);
+  input.openshift_version = '4.18.5';
+  const fingerprint = configurationFingerprint(input);
+
+  const isoStarted = await service.startGenerate({ input, fingerprint, media: 'iso' });
+  const isoDone = await waitFor(service, isoStarted.installationId, ['complete', 'failed']);
+  assert.equal(isoDone.state, 'complete');
+
+  const pxeInput = { ...input, boot_artifacts_base_url: 'https://boot.example.test/ocp/' };
+  const pxeFp = configurationFingerprint(pxeInput);
+  const pxeStarted = await service.startGenerate({ input: pxeInput, fingerprint: pxeFp, media: 'pxe' });
+  const pxeDone = await waitFor(service, pxeStarted.installationId, ['complete', 'failed']);
+  assert.equal(pxeDone.state, 'complete');
+
+  const listed = await service.listInstallations();
+  const ids = listed.installations.map((item) => item.installationId);
+  assert.ok(ids.includes(isoStarted.installationId));
+  assert.ok(ids.includes(pxeStarted.installationId));
+
+  const isoStill = await service.getStatus(isoStarted.installationId);
+  assert.equal(isoStill.state, 'complete');
+  assert.equal(isoStill.iso.ready, true);
+});
+
+test('O5.3A: cancel removes incomplete PXE archive partials', async () => {
+  const { service, root } = await makeService({ hang: true, timeoutMs: 30_000 });
+  const input = clone(CONNECTED);
+  input.openshift_version = '4.18.5';
+  input.boot_artifacts_base_url = 'http://boot.example.test/ocp/';
+  const fingerprint = configurationFingerprint(input);
+  const started = await service.startGenerate({ input, fingerprint, media: 'pxe' });
+  assert.equal(started.ok, true);
+  const artifacts = path.join(root, 'installations', started.installationId, 'artifacts');
+  await fsp.mkdir(artifacts, { recursive: true });
+  const partial = path.join(artifacts, 'fixture-cluster-pxe-boot-files.zip.partial');
+  await fsp.writeFile(partial, 'INCOMPLETE');
+  const cancelled = await service.cancel(started.installationId);
+  assert.equal(cancelled.state, 'cancelled');
+  assert.equal(fs.existsSync(partial), false);
+  await fsp.rm(root, { recursive: true, force: true });
+});
+
+test('O5.3A: persistent workspace recovery lists completed PXE after a new service instance', async () => {
+  const { service, root, installerPath } = await makeService({
+    extra: { persistent: true }
+  });
+  const input = clone(CONNECTED);
+  input.openshift_version = '4.18.5';
+  input.boot_artifacts_base_url = 'http://boot.example.test/ocp/';
+  const fingerprint = configurationFingerprint(input);
+  const started = await service.startGenerate({ input, fingerprint, media: 'pxe' });
+  const done = await waitFor(service, started.installationId, ['complete', 'failed']);
+  assert.equal(done.state, 'complete');
+  assert.equal(done.media, 'pxe');
+  assert.equal(done.pxe.ready, true);
+
+  // Simulate process restart: fresh service, same PREFLIGHT_ISO_DIR, empty in-memory jobs.
+  const recovered = createInstallIsoService({
+    workRoot: root,
+    env: { PREFLIGHT_ISO_DIR: path.join(root, 'installations') },
+    validateFn: validateOk,
+    generateFn: generateOk,
+    installerPath,
+    installerVersion: '4.18.5',
+    reserveBytes: 1024,
+    peakWorkingBytes: 1024,
+    maxIsoBytes: 1024 * 1024,
+    timeoutMs: 10_000,
+    acceptImageOc: true,
+    persistent: true
+  });
+  await recovered.ready();
+  const listed = await recovered.listInstallations();
+  assert.equal(listed.persistent, true);
+  const match = listed.installations.find((item) => item.installationId === started.installationId);
+  assert.ok(match, 'PXE workspace missing after recovery');
+  assert.equal(match.media, 'pxe');
+  assert.equal(match.pxe?.ready, true);
+  assert.ok(match.pxe?.files?.length >= 3);
+
+  const archive = await recovered.openPxeArchiveStream(started.installationId);
+  assert.equal(archive.ok, true);
   await fsp.rm(root, { recursive: true, force: true });
 });

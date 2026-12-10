@@ -1,10 +1,9 @@
 /**
- * Install OpenShift operations (O1). Pure helpers shared by the panel and the tests.
+ * Install OpenShift Advanced operations helpers.
  *
- * The labels here are the product vocabulary for the agent installer:
- *
- *   Validate / Generate / Download / Prepare installation  work today and start nothing.
- *   Start installation / Monitor installation              are not available yet.
+ * Validate / Generate / Download / Prepare installation work in this panel.
+ * Agent ISO generation, monitoring and verification live on the Step 6 Installation Console.
+ * The legacy POST /api/openshift-agent/run gate stays closed.
  *
  * Nothing in this file calls the network. Nothing here may call POST /api/bootstrap or
  * POST /api/openshift-agent/run.
@@ -37,20 +36,24 @@ export const INSTALL_OPERATIONS = Object.freeze([
   },
   {
     id: 'start',
-    label: 'Start installation',
+    label: 'Generate Agent ISO',
     available: false,
-    summary: 'Create the boot image and start the installer.'
+    summary: 'Create the bootable Agent ISO with a prepared openshift-install.'
   },
   {
     id: 'monitor',
     label: 'Monitor installation',
     available: false,
-    summary: 'Follow the installer until the cluster is up.'
+    summary: 'Follow openshift-install wait-for after you boot the machines from the ISO.'
   }
 ]);
 
-export const INSTALL_NOT_AVAILABLE_REASON = 'Not available yet. Starting the installer from Preflight needs a version-matched '
-  + 'openshift-install, a job record that survives a restart, and a place to keep boot images. Until then, prepare the files here and run the installer yourself.';
+/** Shown next to Advanced actions that belong on the Installation Console instead. */
+export const INSTALL_CONSOLE_GUIDANCE = 'Use the Installation Console (Step 6): prepare tools, Generate ISO, Download ISO, '
+  + 'Start monitoring after boot, then Verify. The legacy /api/openshift-agent/run endpoint stays closed.';
+
+/** @deprecated Use INSTALL_CONSOLE_GUIDANCE */
+export const INSTALL_NOT_AVAILABLE_REASON = INSTALL_CONSOLE_GUIDANCE;
 
 const STATUS_LABELS = Object.freeze({
   pass: 'Passed',
@@ -97,4 +100,26 @@ export function validationHeadline(result, disconnected) {
       : 'The configuration checks passed.';
   }
   return 'The configuration has problems to fix.';
+}
+
+/**
+ * Start a browser download without buffering the response in JavaScript.
+ * Agent ISOs are ~1–2 GiB; fetch()+blob() freezes the tab until the whole file
+ * is in memory. An <a download> lets the browser stream to disk instead.
+ * Returns false when url is empty or document is unavailable (non-browser).
+ */
+export function startBrowserFileDownload(url, fileName) {
+  const href = String(url || '').trim();
+  if (!href) return false;
+  if (typeof document === 'undefined' || !document?.body) return false;
+  const link = document.createElement('a');
+  link.href = href;
+  const name = String(fileName || '').trim();
+  if (name) link.download = name;
+  link.rel = 'noopener';
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  return true;
 }

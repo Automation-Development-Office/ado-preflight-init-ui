@@ -792,7 +792,7 @@ export function toolsFromInventory(toolsInventory, { disconnected = false } = {}
       statusNote = detected.source === 'managed' ? 'Verified (managed storage)'
         : detected.source === 'mounted' ? 'Verified (administrator-provided)'
           : 'Verified';
-      detail = `${detected.version || 'Prepared'} · ${detected.trustLabel || 'verified'} · ${detected.locationLabel || 'Preflight'}. Configuration files are ready separately; boot media is not created yet.`;
+      detail = `${detected.version || 'Prepared'} · ${detected.trustLabel || 'verified'} · ${detected.locationLabel || 'Preflight'}. Configuration files are ready separately; generate the Agent ISO on the Installation Console when ready.`;
     } else if (state === 'available_image' && (detected?.versionStatus === 'match' || detected?.versionStatus === 'compatible')) {
       status = 'referenced';
       statusNote = 'Available from container image';
@@ -983,19 +983,25 @@ export function buildArtifactInventory({ config, generated, disconnected, prereq
     ? 'File name as documented for x86_64.'
     : 'Named for the architecture. Read the exact name from the directory the installer writes.';
   items.push(entry({
-    id: 'boot-iso', name: named('.iso'), kind: 'boot', producedBy: 'You (openshift-install agent create image)', where: 'Installer host',
+    id: 'boot-iso', name: named('.iso'), kind: 'boot',
+    producedBy: 'Preflight Installation Console (Generate ISO) or openshift-install agent create image',
+    where: 'Installation Console or installer host',
     status: 'pending_external', sensitive: false, sha256: '',
-    detail: `Not created. Preflight never builds boot media. ${nameNote}`
+    detail: `Not created yet. Prefer Generate ISO on the Installation Console when tools are prepared. ${nameNote}`
   }));
   [['boot-pxe-kernel', '-vmlinuz', 'Kernel'], ['boot-pxe-initrd', '-initrd.img', 'Initial RAM disk'], ['boot-pxe-rootfs', '-rootfs.img', 'Root file system']].forEach(([id, suffix, what]) => {
     items.push(entry({
-      id, name: `boot-artifacts/${named(suffix)}`, kind: 'boot', producedBy: 'You (openshift-install agent create pxe-files)', where: 'Installer host, then your boot server',
+      id, name: `boot-artifacts/${named(suffix)}`, kind: 'boot',
+      producedBy: 'Preflight Installation Console (Generate PXE) or openshift-install agent create pxe-files',
+      where: 'Installation Console or installer host, then your boot server',
       status: 'pending_external', sensitive: false, sha256: '',
-      detail: `${what}. Not created. ${nameNote}`
+      detail: `${what}. Not created yet. Prefer Generate PXE on the Installation Console when tools are prepared. ${nameNote}`
     }));
   });
   items.push(entry({
-    id: 'boot-pxe-ipxe', name: `boot-artifacts/${named('.ipxe')}`, kind: 'boot', producedBy: 'You (openshift-install agent create pxe-files)', where: 'Installer host, then your boot server',
+    id: 'boot-pxe-ipxe', name: `boot-artifacts/${named('.ipxe')}`, kind: 'boot',
+    producedBy: 'Preflight Installation Console (Generate PXE) or openshift-install agent create pxe-files',
+    where: 'Installation Console or installer host, then your boot server',
     status: 'pending_external', sensitive: false, sha256: '',
     detail: text(config.boot_artifacts_base_url)
       ? 'An iPXE script. The installer writes it because the boot artifacts base URL is set. Upload the files to exactly that URL.'
@@ -1022,7 +1028,7 @@ function mediaStages({ artifactsState, prerequisites, kind, toolsInventory = nul
     const found = ['openshift-install', 'oc'].every((id) => prerequisites?.checks?.find((row) => row.id === id)?.status === 'pass');
     toolsStatus = found ? 'not_checked' : 'pending';
     toolsDetail = found
-      ? 'openshift-install and oc are present. Confirm versions in Installation Tools; boot media is still created outside Preflight.'
+      ? 'openshift-install and oc are present. Confirm versions in Installation Tools; Agent ISO generation uses the managed installer on the Installation Console.'
       : toolsDetail;
   }
   return [
@@ -1041,7 +1047,9 @@ function mediaStages({ artifactsState, prerequisites, kind, toolsInventory = nul
     {
       id: 'created', label: kind === 'iso' ? 'ISO created' : 'PXE files created',
       status: 'pending',
-      detail: 'Preflight did not create it and cannot see files made elsewhere. Starting the installer from Preflight is not available.'
+      detail: kind === 'iso'
+        ? 'Not created yet. On the Installation Console, Generate ISO uses the prepared openshift-install.'
+        : 'Not created yet. On the Installation Console, Generate PXE uses the prepared openshift-install (agent create pxe-files).'
     },
     {
       id: 'verified', label: 'Verified by a boot test',
@@ -1206,10 +1214,10 @@ export function buildInstallHandoff({
     pxe: buildMedia({ kind: 'pxe', config, disconnected, artifactsState: stateOf.artifacts, prerequisites, toolsInventory })
   };
   build('iso', mediaRows({ kind: 'iso', config, disconnected, artifactsState: stateOf.artifacts, prerequisites, validation, toolsInventory }), {
-    summary: 'Bootable ISO is created outside Preflight. Preflight prepares the inputs and the instructions.'
+    summary: 'Agent ISO can be generated in Preflight (Installation Console) when a verified openshift-install is prepared. This handoff still documents the external command for Method A.'
   });
   build('pxe', mediaRows({ kind: 'pxe', config, disconnected, artifactsState: stateOf.artifacts, prerequisites, validation, toolsInventory }), {
-    summary: 'PXE boot files are created outside Preflight. Your boot infrastructure serves them.'
+    summary: 'PXE boot files can be created on the Installation Console. Your boot infrastructure still serves them to the nodes.'
   });
 
   const bundleRows = makeRows();
@@ -1222,7 +1230,8 @@ export function buildInstallHandoff({
   });
 
   const gateRows = makeRows();
-  gateRows.add('execution-gate', 'Start installation', 'unavailable', executionGate.reason || 'Starting the installer from Preflight is not available yet.');
+  gateRows.add('execution-gate', 'Generic installer run endpoint', 'unavailable',
+    executionGate.reason || 'POST /api/openshift-agent/run stays closed. Use Generate ISO and Start monitoring on the Installation Console.');
   stateOf.execution = 'blocked';
   computed.execution = {
     id: 'execution',
@@ -1232,7 +1241,7 @@ export function buildInstallHandoff({
     stateLabel: CAPABILITY_STATES.blocked,
     blockedBy: ['execution-gate'],
     rows: gateRows.rows,
-    summary: 'Not available from Preflight yet. Preflight prepares and checks the files; you run the installer.'
+    summary: 'Legacy /run stays closed. Prepare tools, Generate ISO, monitor and verify on the Installation Console.'
   };
 
   const capabilities = CAPABILITY_ORDER.filter((id) => computed[id]).map((id) => computed[id]);
@@ -1381,13 +1390,13 @@ function buildSteps({ capabilities, stateOf, config, disconnected, dns, toolsSum
   push('Open the network path', 'Allow TCP 8090 from every node to the rendezvous host. Make sure the nodes can reach a time source.');
   const tools = toolDownloads({ version: config.openshift_version, architecture: config.architecture });
   push('Prepare the installer tools', toolsSummary && toolsSummary.summaryStatus === 'ready'
-    ? 'Required tools are prepared in Preflight for this release. Boot media is still created outside Preflight with those binaries or matching copies.'
+    ? 'Required tools are prepared in Preflight for this release. Use Generate ISO on the Installation Console, or the Method A commands in the bundle.'
     : (tools
       ? `Prepare openshift-install and oc for ${text(config.openshift_version) || 'the selected release'} in Installation Tools (Download & Prepare or Upload & Prepare). Workstation downloads remain available as a secondary option.`
       : 'Prepare openshift-install and oc that match the release in Installation Tools.'));
-  push('Create the boot media', 'Follow instructions/ISO.md or instructions/PXE.md in the bundle. Copy config/ into an install directory first; the installer consumes the files.');
+  push('Create the boot media', 'Preferred: Installation Console → Generate ISO (managed openshift-install). Alternative: follow instructions/ISO.md or instructions/PXE.md in the bundle.');
   push('Deliver the media', 'Mount the ISO or serve the PXE files. Set each node\'s boot order.');
-  push('Boot the nodes', 'Preflight cannot start or watch the installation yet. Booting the nodes starts it.');
+  push('Boot and monitor', 'Boot the nodes from the media, then use Start monitoring on the Installation Console. Verify when bootstrap completes.');
   return steps;
 }
 
@@ -1405,7 +1414,7 @@ export function renderReadinessReport(handoff, { clusterLabel = '' } = {}) {
     '',
     handoff.summary.headline,
     '',
-    '**Installation ready: no.** Starting the installer is not available from Preflight, and the items below are outside what Preflight can check.',
+    '**Installation ready: no.** Nodes are not booted yet. Use Generate ISO and Start monitoring on the Installation Console when tools are prepared; items below remain outside what this handoff verified.',
     ''
   ];
   handoff.capabilities.forEach((capability) => {

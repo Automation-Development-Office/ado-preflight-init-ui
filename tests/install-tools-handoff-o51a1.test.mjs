@@ -116,7 +116,7 @@ test('verified managed tools are referenced; boot media stays pending_external',
     toolsInventory: inventoryReady()
   });
   assert.equal(items.find((item) => item.id === 'tool-openshift-install').status, 'referenced');
-  assert.match(items.find((item) => item.id === 'tool-openshift-install').detail, /boot media is not created/i);
+  assert.match(items.find((item) => item.id === 'tool-openshift-install').detail, /Installation Console|Generate.*ISO/i);
   assert.equal(items.find((item) => item.id === 'boot-iso').status, 'pending_external');
 });
 

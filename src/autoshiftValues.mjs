@@ -30,6 +30,8 @@ import {
   INSTALL_METHOD_AGENT,
   INSTALL_METHOD_AGENT_AUTOSHIFT,
   INSTALL_METHOD_AUTOSHIFT,
+  INSTALL_METHOD_AIRGAPPED,
+  usesAutoshift,
   disconnectedState,
   installMethodOf,
   normalizeAutoshift,
@@ -435,7 +437,7 @@ const emptyResult = (method, extra = {}) => ({
 function generateAutoshiftValuesUnscrubbed(source) {
   const agent = source?.openshift?.agent_installer || {};
   const method = installMethodOf(agent);
-  if (method === INSTALL_METHOD_AGENT) return emptyResult(method, { ok: true });
+  if (!usesAutoshift(agent)) return emptyResult(method, { ok: true });
 
   const base = emptyResult(method, { applicable: true });
   const check = validateInstallMethod(source);

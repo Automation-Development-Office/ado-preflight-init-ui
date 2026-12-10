@@ -330,7 +330,7 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
     const agent = source.openshift?.agent_installer || {};
     const apiHost = String(source.openshift?.api_host || '').trim();
     lines.push('Operation: Install OpenShift (agent installer settings)');
-    lines.push('Step 6: validate, generate, download and prepare the installation files. Starting the installer from Preflight is not available yet.');
+    lines.push('Step 6: prepare tools, Generate ISO, Download ISO, Start monitoring after boot, then Verify. Advanced holds Method A validate/preview/handoff.');
     lines.push('Not checked here: registry reachability, certificate acceptance, mirrored content, DNS, NTP and node access. Step 6 lists what Preflight could and could not check.');
     lines.push(`Cluster name: ${agent.cluster_name || source.openshift?.cluster_name || '(empty)'}`);
     lines.push(`Base domain: ${agent.base_domain || source.domain || '(empty)'}`);

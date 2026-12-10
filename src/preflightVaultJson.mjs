@@ -48,9 +48,22 @@ function wipeDir(dir) {
 
 function runVault(args, cwd, { timeoutMs = 60000 } = {}) {
   return new Promise((resolve) => {
+    // Keep Ansible's local temp under the caller's work directory so encrypt/decrypt
+    // does not depend on a writable ~/.ansible/tmp (restricted CI/sandbox homes).
+    const localTmp = path.join(cwd, '.ansible-local-tmp');
+    try {
+      fs.mkdirSync(localTmp, { recursive: true, mode: 0o700 });
+    } catch {
+      /* best-effort; ansible-vault will report if it cannot write */
+    }
     const child = spawn('ansible-vault', args, {
       cwd,
-      env: { ...process.env, ANSIBLE_NOCOLOR: '1' },
+      env: {
+        ...process.env,
+        ANSIBLE_NOCOLOR: '1',
+        ANSIBLE_LOCAL_TEMP: localTmp,
+        ANSIBLE_REMOTE_TEMP: localTmp
+      },
       stdio: ['ignore', 'pipe', 'pipe']
     });
     let stdout = '';

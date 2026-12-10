@@ -194,7 +194,7 @@ test('Install OpenShift plus selected components: labels, console summary and pl
   const summary = buildBootstrapConsoleSummary({ data: form, activeQuickOperation: OP });
   assert.equal(summary.selectionLabel, 'Install OpenShift');
   assert.equal(summary.executable, false);
-  assert.match(summary.selectionDetail, /not available yet/);
+  assert.match(summary.selectionDetail, /Generate ISO|Installation Console|monitor/);
   assert.equal(buildPlannedAutomationSummary({ data: form, preferredOperation: OP }), null,
     'saved components are not listed as planned work for this operation');
 });
