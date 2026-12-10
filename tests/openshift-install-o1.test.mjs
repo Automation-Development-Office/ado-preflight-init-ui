@@ -478,8 +478,9 @@ test('App.jsx: every installer API call carries the connected/disconnected choic
   assert.match(fn('callAgentInstallerApi'), /agentInstallerRequest\(\)/);
   assert.match(fn('exportInstallationBundle'), /agentInstallerRequest\(\)/);
   // Previous contract: 4 getBody sites (workspace ops, Step 5 review, Step 6 ISO, Step 6 Advanced ops).
-  // New contract: workspace ops + Step 5 review + Step 6 InstallIsoConsole (Advanced is inside ISO console).
-  assert.equal((app.match(/getBody=\{agentInstallerRequest\}/g) || []).length, 3);
+  // Then: workspace ops + Step 5 review + Step 6 InstallIsoConsole (Advanced inside ISO console).
+  // O5.3: + NodeConnectivityPanel on Step 6.
+  assert.equal((app.match(/getBody=\{agentInstallerRequest\}/g) || []).length, 4);
 });
 
 test('App.jsx: the old "Run OpenShift Install" wording is gone from the UI sources', () => {

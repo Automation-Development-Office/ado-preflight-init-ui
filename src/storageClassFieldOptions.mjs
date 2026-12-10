@@ -11,8 +11,10 @@
  */
 
 /**
- * Build select/datalist options. Always includes the current selection so the
+ * Build select options. Always includes the current selection so the
  * authoritative value stays visible even when it is not on the cluster list.
+ * Discovered classes are never dropped because a value is already selected —
+ * the selected name is only used to ensure the option exists, not to filter.
  *
  * @param {{ current?: string, classes?: StorageClassInfo[] | null }} args
  * @returns {StorageClassOption[]}
@@ -39,6 +41,21 @@ export function buildStorageClassOptions({ current = '', classes = [] } = {}) {
   }
   add(current, { source: 'current' });
   return options;
+}
+
+/**
+ * Filter options for typeahead search. An empty filter returns every option
+ * (opening the menu must show the full discovered list even when a value is selected).
+ *
+ * @param {StorageClassOption[]} options
+ * @param {string} filterText
+ * @returns {StorageClassOption[]}
+ */
+export function filterVisibleStorageClassOptions(options = [], filterText = '') {
+  const list = Array.isArray(options) ? options : [];
+  const query = String(filterText || '').trim().toLowerCase();
+  if (!query) return list;
+  return list.filter((item) => String(item?.name || '').toLowerCase().includes(query));
 }
 
 /**
@@ -140,8 +157,8 @@ export function storageClassFieldHint({
   if (classCount > 0) {
     return (
       `Available storage classes from the selected OpenShift cluster` +
-      ` (${classCount} found). The current selection is always visible;` +
-      ` type to enter a class that is not listed.`
+      ` (${classCount} found). Opening the list shows every discovered class;` +
+      ` type to filter or enter a class that is not listed.`
     );
   }
   if (openshiftLookupReady) {

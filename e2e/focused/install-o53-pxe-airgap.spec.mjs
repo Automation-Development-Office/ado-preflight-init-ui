@@ -115,6 +115,8 @@ test.beforeAll(async () => {
   process.env.PREFLIGHT_TOOLS_DIR = toolsRoot;
   process.env.PREFLIGHT_TOOLS_DOWNLOADS = 'false';
   process.env.OPENSHIFT_INSTALL_BIN = fake;
+  // Deterministic ICMP results for connectivity UI — no live network sweep.
+  process.env.PREFLIGHT_CONNECTIVITY_STUB = '1';
   harness = await startFocusedHarness({ mode: 'passthrough', ttlSeconds: 600 });
 });
 
@@ -240,16 +242,15 @@ test('Managed installer readiness after tool preparation (prerequisites pass)', 
   await page.screenshot(shot('managed-installer-prereqs'));
 });
 
-test('Step 5–6: PXE radio, fields, Generate PXE, downloads; ISO switch; /run stays closed', async ({ page }) => {
+test('Step 3–6: PXE media on Install OpenShift, read-only Step 5 review, Generate PXE; /run stays closed', async ({ page }) => {
   const seen = watch(page);
   const installer = exactConnected({
     boot_artifacts_base_url: 'http://boot.example.test/ocp/'
   });
   await importInstaller(page, previewFile('pxe-flow.json', installer));
-  await openWorkspaceNodes(page);
-  await page.getByRole('button', { name: 'Next', exact: true }).click();
-
-  await expect(page.getByTestId('install-openshift-review')).toBeVisible({ timeout: 20_000 });
+  // O5.3: configure media on Step 3 (cluster stage), not on Review.
+  await openInstallOpenShift(page);
+  await expect(page.getByTestId('install-media-section')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('install-media-iso')).toBeVisible();
   await expect(page.getByTestId('install-media-pxe')).toBeEnabled();
   await expect(page.getByTestId('install-media-pxe-fields')).toHaveCount(0);
@@ -261,13 +262,24 @@ test('Step 5–6: PXE radio, fields, Generate PXE, downloads; ISO switch; /run s
   if (!(await urlField.inputValue()).includes('boot.example.test')) {
     await urlField.fill('http://boot.example.test/ocp/');
   }
-  await page.screenshot(shot('step5-pxe-fields'));
+  await page.screenshot(shot('step3-pxe-fields'));
 
-  // Switch ISO ↔ PXE without leaving review.
+  // Switch ISO ↔ PXE on Step 3.
   await page.getByTestId('install-media-iso').click();
   await expect(page.getByTestId('install-media-pxe-fields')).toHaveCount(0);
   await page.getByTestId('install-media-pxe').click();
   await expect(page.getByTestId('install-media-pxe-fields')).toBeVisible();
+
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByTestId('install-ops-panel')).toBeVisible({ timeout: 10_000 });
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+
+  await expect(page.getByTestId('install-openshift-review')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('install-media-review')).toBeVisible();
+  await expect(page.getByTestId('install-media-review-media')).toContainText(/PXE boot files/i);
+  await expect(page.getByTestId('install-media-review-boot-url')).toContainText(/boot\.example\.test/);
+  await expect(page.getByTestId('install-media-iso')).toHaveCount(0);
+  await expect(page.getByTestId('install-openshift-review-edit')).toBeVisible();
 
   await page.getByTestId('install-openshift-review-continue').click();
   await expect(page.getByTestId('install-openshift-step6')).toBeVisible({ timeout: 15_000 });
@@ -297,14 +309,73 @@ test('Step 5–6: PXE radio, fields, Generate PXE, downloads; ISO switch; /run s
   expect(seen.run).toEqual([]);
 });
 
+test('Step 5 Edit installation configuration returns to Step 3 media fields', async ({ page }) => {
+  const installer = exactConnected({
+    boot_artifacts_base_url: ''
+  });
+  await importInstaller(page, previewFile('edit-media.json', installer));
+  await openInstallOpenShift(page);
+  await expect(page.getByTestId('install-media-section')).toBeVisible({ timeout: 20_000 });
+  await page.getByTestId('install-media-pxe').click();
+  await expect(page.getByTestId('install-boot-artifacts-base-url')).toBeVisible();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByTestId('install-openshift-review')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('install-media-review-boot-url')).toContainText(/Not configured — manual boot configuration required/i);
+  await page.getByTestId('install-openshift-review-edit').click();
+  await expect(page.getByTestId('install-media-section')).toBeVisible({ timeout: 15_000 });
+  await expect(page.locator('#install-media-pxe')).toBeChecked();
+  await expect(page.getByTestId('install-boot-artifacts-base-url')).toBeVisible();
+  await page.screenshot(shot('step5-edit-returns-step3'));
+});
+
+test('Step 6: Check Node Connectivity uses inventory and optional custom range; /run stays closed', async ({ page }) => {
+  const seen = watch(page);
+  // Keep a valid connected fixture so Step 5 Continue stays enabled; DHCP nodes
+  // exercise "IP not yet known" while rendezvous remains a known ping target.
+  const installer = exactConnected();
+  await importInstaller(page, previewFile('connectivity.json', installer));
+  await openInstallOpenShift(page);
+  await expect(page.getByTestId('install-media-iso')).toBeVisible({ timeout: 20_000 });
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByTestId('install-openshift-review')).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByTestId('install-openshift-review-continue')).toBeEnabled({ timeout: 20_000 });
+  await page.getByTestId('install-openshift-review-continue').click();
+  await expect(page.getByTestId('install-openshift-step6')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('install-openshift-check-connectivity')).toBeVisible();
+  await page.getByTestId('install-openshift-check-connectivity').click();
+  await expect(page.getByTestId('node-connectivity-panel')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('node-connectivity-preview')).toContainText(/master-1|Rendezvous|not yet known/i);
+  await page.getByTestId('node-connectivity-run').click();
+  await expect(page.getByTestId('node-connectivity-results')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('node-connectivity-summary')).toContainText(/reachable/i);
+  await page.screenshot(shot('step6-connectivity-inventory'));
+
+  await page.getByTestId('node-connectivity-mode-custom').click();
+  await expect(page.getByTestId('node-connectivity-custom-fields')).toBeVisible();
+  // Fixture machine network is 192.0.2.0/24; stub marks .14 and .18 unreachable.
+  await page.getByTestId('node-connectivity-start').fill('192.0.2.10');
+  await page.getByTestId('node-connectivity-end').fill('192.0.2.19');
+  await page.getByTestId('node-connectivity-run').click();
+  await expect(page.getByTestId('node-connectivity-results')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('node-connectivity-summary')).toContainText(/2 unreachable|unreachable/i);
+  await page.screenshot(shot('step6-connectivity-custom'));
+
+  expect(seen.bootstrap).toEqual([]);
+  expect(seen.run).toEqual([]);
+});
+
 test('Existing ISO completion console still works after O5.3 (regression)', async ({ page }) => {
   const seen = watch(page);
   const installer = exactConnected();
   await importInstaller(page, previewFile('iso-regress.json', installer));
-  await openWorkspaceNodes(page);
-  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await openInstallOpenShift(page);
   await expect(page.getByTestId('install-media-iso')).toBeVisible({ timeout: 20_000 });
   await page.getByTestId('install-media-iso').click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByTestId('install-media-review-media')).toContainText(/Bootable ISO/i, { timeout: 20_000 });
   await page.getByTestId('install-openshift-review-continue').click();
   await expect(page.getByTestId('install-iso-generate')).toContainText(/Generate ISO/i, { timeout: 15_000 });
   await expect(page.getByTestId('install-iso-generate')).toBeEnabled({ timeout: 20_000 });

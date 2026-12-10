@@ -335,3 +335,22 @@ test('labels: Step 5 and Step 6 name Install OpenShift, never Bootstrap, for thi
   assert.match(app, /\{initStep === 'review' \? 'Continue to Bootstrap' : 'Next'\}/);
   assert.match(app, /ADO Bootstrap Console/);
 });
+
+test('O5.3 placement: media radios live on Step 3; Step 5 is read-only with Edit', () => {
+  const review = read('../src/InstallOpenShiftReview.jsx');
+  const clusterStage = app.slice(
+    app.indexOf("stage === 'cluster'"),
+    app.indexOf("stage === 'nodes'")
+  );
+  assert.match(clusterStage, /data-testid="install-media-section"/);
+  assert.match(clusterStage, /data-testid="install-media-iso"/);
+  assert.match(clusterStage, /data-testid="install-media-pxe"/);
+  assert.match(clusterStage, /data-testid="install-boot-artifacts-base-url"/);
+  assert.match(review, /data-testid="install-media-review"/);
+  assert.match(review, /Edit installation configuration/);
+  assert.match(review, /Not configured — manual boot configuration required/);
+  assert.doesNotMatch(review, /data-testid="install-media-iso"/);
+  assert.doesNotMatch(review, /onMediaChange/);
+  assert.match(app, /onEditConfiguration=\{\(\) => \{/);
+  assert.match(app, /setAgentInstallerStage\('cluster'\)/);
+});

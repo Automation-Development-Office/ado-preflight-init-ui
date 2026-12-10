@@ -26,7 +26,7 @@ ISO generation requires an exact OpenShift release, a current configuration fing
 ## Resolution
 1. On the Install OpenShift form, choose a full release (for example `4.22.24`).
 2. Connected: **Download & Prepare** the OpenShift Installer (and preferably `oc`) in Installation Tools. Disconnected: **Upload & Prepare** the matching archives; do not expect Preflight to fetch them.
-3. Open Step 5, confirm statuses, choose Bootable ISO, then **Continue to Installation**.
+3. On Step 3 choose Bootable ISO (default). Open Step 5, confirm statuses and the media summary, then **Continue to Installation**.
 4. On Step 6, click **Generate ISO**. Wait for Complete, then **Download ISO**.
 5. If the form changed after Step 5, return to Review and continue again (stale fingerprint).
 6. If storage is insufficient, remove unused managed tools or free disk, then retry with a new installation id (failed runs are not auto-retried onto the same workspace).

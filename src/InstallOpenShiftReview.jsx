@@ -1,9 +1,10 @@
 /**
- * O5.1b Step 5 — compact OpenShift installation review.
+ * O5.1b / O5.3 Step 5 — compact OpenShift installation review.
  * Server-authoritative statuses from validate/handoff. Technical detail stays collapsed.
+ * Installation media and boot URL are configured on Step 3; this panel summarizes them.
  */
 import React, { useCallback, useEffect, useState } from 'react';
-import { Button, Radio, Spinner } from '@patternfly/react-core';
+import { Button, Spinner } from '@patternfly/react-core';
 import { agentRequestBody, agentApiErrors } from './installOpenShiftOps.mjs';
 
 const TONE = {
@@ -35,13 +36,16 @@ function mapToolStatus(handoff, toolId) {
   return { state: 'needs_configuration', label: row.statusNote || 'Not available' };
 }
 
+function mediaLabel(media) {
+  return media === 'pxe' ? 'PXE boot files' : 'Bootable ISO';
+}
+
 export default function InstallOpenShiftReview({
   getBody,
   disconnected = false,
   media = 'iso',
-  onMediaChange,
-  onBootArtifactsBaseUrlChange,
   onContinue,
+  onEditConfiguration,
   mutedTextColor = '#6a6e73',
   borderColor = '#d2d2d2'
 }) {
@@ -105,7 +109,7 @@ export default function InstallOpenShiftReview({
     && byId.cluster?.state !== 'needs_configuration'
     && (media === 'iso' || media === 'pxe');
   const bootArtifactsBaseUrl = (() => {
-    try { return String(getBody?.()?.boot_artifacts_base_url || ''); } catch { return ''; }
+    try { return String(getBody?.()?.boot_artifacts_base_url || '').trim(); } catch { return ''; }
   })();
   const diskAttention = attention.find((item) => item.id === 'installation-disks');
 
@@ -182,52 +186,45 @@ export default function InstallOpenShiftReview({
         </div>
       )}
 
-      <div style={{ marginTop: 16 }}>
-        <div style={{ fontWeight: 600, marginBottom: 6 }}>Installation media</div>
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
-          <Radio
-            id="install-media-iso"
-            name="install-media"
-            label="Bootable ISO (recommended)"
-            isChecked={media === 'iso'}
-            onChange={() => onMediaChange && onMediaChange('iso')}
-            data-testid="install-media-iso"
-          />
-          <Radio
-            id="install-media-pxe"
-            name="install-media"
-            label="PXE boot files"
-            isChecked={media === 'pxe'}
-            onChange={() => onMediaChange && onMediaChange('pxe')}
-            data-testid="install-media-pxe"
-          />
-        </div>
-        {media === 'pxe' && (
-          <div data-testid="install-media-pxe-fields" style={{ marginTop: 10 }}>
-            <label htmlFor="install-boot-artifacts-base-url" style={{ display: 'block', fontSize: 13, fontWeight: 600 }}>
-              Boot artifacts base URL
-            </label>
-            <input
-              id="install-boot-artifacts-base-url"
-              data-testid="install-boot-artifacts-base-url"
-              type="text"
-              value={bootArtifactsBaseUrl}
-              onChange={(event) => onBootArtifactsBaseUrlChange && onBootArtifactsBaseUrlChange(event.target.value)}
-              placeholder="https://boot.example.com/ocp/"
-              style={{ width: '100%', maxWidth: 480, marginTop: 4, padding: '6px 8px' }}
-            />
-            <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
-              Optional HTTP(S) URL where you will publish the PXE files. When set, openshift-install can write an iPXE script that points at exactly this location.
-            </div>
-            {diskAttention ? (
-              <div role="status" data-testid="install-media-pxe-disk-hint" style={{ marginTop: 8, fontSize: 13, color: '#8a6d3b' }}>
-                {diskAttention.title}
-                {diskAttention.detail ? ` — ${diskAttention.detail}` : ''}
-                {' '}Confirm root device hints before PXE-booting multi-disk hosts.
-              </div>
-            ) : null}
+      <div data-testid="install-media-review" style={{ marginTop: 16, fontSize: 14 }}>
+        <div style={{ fontWeight: 600, marginBottom: 8 }}>Installation choices</div>
+        <div style={{ display: 'grid', gap: 6 }}>
+          <div data-testid="install-media-review-method">
+            <span style={{ color: mutedTextColor }}>Installation method</span>
+            <div style={{ fontWeight: 600 }}>{summary.methodLabel || 'Agent-Based Installer'}</div>
           </div>
-        )}
+          <div data-testid="install-media-review-media">
+            <span style={{ color: mutedTextColor }}>Installation media</span>
+            <div style={{ fontWeight: 600 }}>{mediaLabel(media)}</div>
+          </div>
+          {media === 'pxe' && (
+            <div data-testid="install-media-review-boot-url">
+              <span style={{ color: mutedTextColor }}>Boot artifacts base URL</span>
+              <div style={{ fontWeight: 600 }}>
+                {bootArtifactsBaseUrl || 'Not configured — manual boot configuration required.'}
+              </div>
+            </div>
+          )}
+        </div>
+        {media === 'pxe' && diskAttention ? (
+          <div role="status" data-testid="install-media-pxe-disk-hint" style={{ marginTop: 8, fontSize: 13, color: '#8a6d3b' }}>
+            {diskAttention.title}
+            {diskAttention.detail ? ` — ${diskAttention.detail}` : ''}
+            {' '}Confirm root device hints before PXE-booting multi-disk hosts.
+          </div>
+        ) : null}
+        {onEditConfiguration ? (
+          <div style={{ marginTop: 10 }}>
+            <Button
+              variant="link"
+              isInline
+              data-testid="install-openshift-review-edit"
+              onClick={() => onEditConfiguration()}
+            >
+              Edit installation configuration
+            </Button>
+          </div>
+        ) : null}
       </div>
 
       <details style={{ marginTop: 14 }} data-testid="install-openshift-review-advanced">

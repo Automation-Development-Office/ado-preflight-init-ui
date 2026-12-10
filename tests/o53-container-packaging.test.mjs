@@ -27,7 +27,10 @@ const O53_MODULES = [
   'src/openshiftInstallMethods.mjs',
   'src/airgapAutoshift.mjs',
   'src/InstallIsoConsole.jsx',
-  'src/InstallOpenShiftReview.jsx'
+  'src/InstallOpenShiftReview.jsx',
+  'src/nodeConnectivity.mjs',
+  'src/nodeConnectivityService.mjs',
+  'src/NodeConnectivityPanel.jsx'
 ];
 
 test('Containerfile copies the full src tree in build and runtime stages', () => {
@@ -49,6 +52,7 @@ test('O5.2.4 / O5.3 server modules exist under src/ (image COPY context)', () =>
 test('server.js loads O5.2.4 / O5.3A backend modules that the image ships via COPY src', () => {
   assert.match(server, /installToolsPrerequisites\.mjs/);
   assert.match(server, /installIsoService\.mjs/);
+  assert.match(server, /nodeConnectivityService\.mjs/);
   assert.match(server, /preflightVaultJson\.mjs/);
   // storeZip is transitive via installIsoService — confirm the import resolves.
   const service = fs.readFileSync(path.join(root, 'src/installIsoService.mjs'), 'utf8');

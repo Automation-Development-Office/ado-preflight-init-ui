@@ -4,12 +4,12 @@ Status: source complete. Nothing is deployed. Fixture installers are used in tes
 
 ## Goal
 
-Enable the existing Step 5 **PXE boot files** radio and generate Agent PXE artifacts in the same installation engine used for ISO (`installIsoService`). ISO remains the default. No second engine. No redesign of Step 5 media selection.
+Enable **PXE boot files** generation in the same installation engine used for ISO (`installIsoService`). ISO remains the default. Media selection and optional Boot artifacts base URL live on Step 3 (Install OpenShift); Step 5 reviews them read-only. No second engine.
 
 ## Workflow
 
 ```text
-Step 5 Review ── media: iso | pxe ──► Step 6 Installation Console
+Step 3 media: iso | pxe ──► Step 5 Review (read-only) ──► Step 6 Installation Console
                                            │
                               /api/openshift-agent/iso/*
                                            │
@@ -22,7 +22,7 @@ Step 5 Review ── media: iso | pxe ──► Step 6 Installation Console
 
 | Capability | Behavior |
 |---|---|
-| Step 5 PXE radio | Enabled; ISO still default |
+| Step 3 PXE radio | Enabled; ISO still default; Step 5 summarizes only |
 | PXE-only fields | Boot artifacts base URL (validated when set) |
 | Generation | `openshift-install agent create pxe-files --dir …` |
 | Downloads | Per-file + ZIP archive + copyable boot config + PUBLISH.md |

@@ -206,16 +206,10 @@ test('connected: the same fixture validates as connected, with no mirror checks 
 test('Step 5 and Step 6: Install OpenShift never presents Bootstrap as the installer, and nothing starts', async ({ page }) => {
   const seen = watch(page);
   await importInstaller(page, previewFile('disconnected-step6.json', readJson('disconnected-4.18.5.input.json')));
-  await openWorkspaceNodes(page);
-  await page.getByRole('button', { name: 'Next', exact: true }).click();
-
-  // Step 5: compact review with Continue to Installation (not Bootstrap).
-  await expect(page.getByTestId('install-openshift-review')).toBeVisible({ timeout: 15_000 });
-  const toStep6 = page.getByTestId('install-openshift-review-continue');
-  await expect(toStep6).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByRole('button', { name: 'Continue to Bootstrap', exact: true })).toHaveCount(0);
+  // O5.3 placement: media radios live on Step 3 (Install OpenShift cluster stage).
+  await page.locator('.ado-tool-link', { hasText: 'Install OpenShift' }).click();
+  await expect(page.getByTestId('install-media-section')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('install-media-iso')).toBeVisible();
-  // O5.3A: PXE radio is enabled (no "Not available in this phase"); ISO remains default.
   const pxeRadio = page.getByTestId('install-media-pxe');
   await expect(pxeRadio).toBeVisible();
   await expect(pxeRadio).toBeEnabled();
@@ -226,6 +220,19 @@ test('Step 5 and Step 6: Install OpenShift never presents Bootstrap as the insta
   await expect(page.getByTestId('install-boot-artifacts-base-url')).toBeVisible();
   await page.getByTestId('install-media-iso').click();
   await expect(page.getByTestId('install-media-pxe-fields')).toHaveCount(0);
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByTestId('install-ops-panel')).toBeVisible({ timeout: 10_000 });
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+
+  // Step 5: compact read-only review with Continue to Installation (not Bootstrap).
+  await expect(page.getByTestId('install-openshift-review')).toBeVisible({ timeout: 15_000 });
+  const toStep6 = page.getByTestId('install-openshift-review-continue');
+  await expect(toStep6).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByRole('button', { name: 'Continue to Bootstrap', exact: true })).toHaveCount(0);
+  await expect(page.getByTestId('install-media-review')).toBeVisible();
+  await expect(page.getByTestId('install-media-review-media')).toContainText(/Bootable ISO/i);
+  await expect(page.getByTestId('install-media-iso')).toHaveCount(0);
+  await expect(page.getByTestId('install-openshift-review-edit')).toBeVisible();
   await page.screenshot(shot('o1-step5'));
 
   await toStep6.click();

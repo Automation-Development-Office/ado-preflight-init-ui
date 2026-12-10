@@ -555,6 +555,7 @@ import { resolveBootstrapOperationLabels } from './bootstrapOperationLabel.mjs';
 import InstallOpenShiftOperations from './InstallOpenShiftOperations.jsx';
 import InstallOpenShiftReview from './InstallOpenShiftReview.jsx';
 import InstallIsoConsole from './InstallIsoConsole.jsx';
+import NodeConnectivityPanel from './NodeConnectivityPanel.jsx';
 import { buildInstallOpenShiftExecutionSummary, INSTALL_PRIMARY } from './installOpenShiftConsole.mjs';
 import InstallToolsPanel from './InstallToolsPanel.jsx';
 import { agentRequestBody, agentApiErrors } from './installOpenShiftOps.mjs';
@@ -647,12 +648,11 @@ import {
   nfsVersionStorageClassConflictMessage
 } from './nfsVersionOptions.mjs';
 import {
-  buildStorageClassOptions,
-  labelForStorageClassOption,
   resolveStorageClassAfterLookup,
   resolvePostgresStorageClassAfterLookup,
   storageClassFieldHint
 } from './storageClassFieldOptions.mjs';
+import StorageClassSelect from './StorageClassSelect.jsx';
 import { SyncAltIcon, OutlinedWindowMaximizeIcon, OutlinedWindowRestoreIcon } from '@patternfly/react-icons';
 import {
   analyzeConsoleRunOutcome,
@@ -3473,6 +3473,7 @@ function App() {
   const [installIsoFingerprint, setInstallIsoFingerprint] = useState('');
   const [installConsoleSnapshot, setInstallConsoleSnapshot] = useState(null);
   const [installConsoleLog, setInstallConsoleLog] = useState('');
+  const [nodeConnectivityOpen, setNodeConnectivityOpen] = useState(false);
   const installConsoleActionsRef = useRef(null);
   // Bumped when Installation Tools inventory changes so Advanced prerequisites refresh.
   const [installToolsEpoch, setInstallToolsEpoch] = useState(0);
@@ -11652,8 +11653,6 @@ function App() {
   const renderStorageClassField = (label, path, help = '', fieldOptions = {}) => {
     const current = String(path.split('.').reduce((o, k) => (o || {})[k], data) || '');
     const classes = Array.isArray(storageClassLookup.classes) ? storageClassLookup.classes : [];
-    const options = buildStorageClassOptions({ current, classes });
-    const datalistId = `storage-class-options-${String(path).replace(/\./g, '-')}`;
     const hint = storageClassFieldHint({
       classCount: classes.length,
       openshiftLookupReady,
@@ -11670,24 +11669,15 @@ function App() {
       <GridItem span={6}>
         <FormGroup id={`${path}-field`} tabIndex={-1} label={labelWithHelp(label, help, '', path)}>
           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-            <TextInput
+            <StorageClassSelect
               id={`${path}-input`}
-              list={datalistId}
-              value={current}
-              onChange={(_, v) => set(path, v)}
-              placeholder={placeholder}
               aria-label={label}
-              style={{ flex: 1 }}
+              value={current}
+              classes={classes}
+              onChange={(next) => set(path, next)}
+              placeholder={placeholder}
+              isDisabled={false}
             />
-            <datalist id={datalistId}>
-              {options.map((item) => (
-                <option
-                  key={item.name}
-                  value={item.name}
-                  label={labelForStorageClassOption(item)}
-                />
-              ))}
-            </datalist>
             <Button
               variant="secondary"
               isDisabled={storageClassLookup.loading}
@@ -11775,12 +11765,12 @@ function App() {
 
   const defaultComponentHelp = {
     hostname: 'Autofilled as <app>.<apps_domain>. Edit to override; matching the default tracks the apps domain again.',
-    storage: 'OpenShift storage class. The current selection is always visible. Click Refresh when API host and token are set, or type a class name. Example: nfs-csi.'
+    storage: 'OpenShift storage class. Open the list to see every discovered class; type to filter or enter a name. Click Refresh when API host and token are set. Example: nfs-csi.'
   };
 
   const grafanaHelp = {
     hostname: 'Autofilled as grafana.<apps_domain>. Edit to override; matching the default tracks the apps domain again.',
-    storage: 'OpenShift storage class used by Grafana PVC (SQLite data / plugins). The current selection is always visible; click Refresh when API host and token are set.',
+    storage: 'OpenShift storage class used by Grafana PVC (SQLite data / plugins). Open the list for every discovered class; click Refresh when API host and token are set.',
     database: 'SQLite is the default embedded database. PostgreSQL is recommended for production; ADO can provision PostgreSQL 15 in-cluster or use an external host.',
     postgresStorage: 'Storage class for the ADO-managed grafana-postgres PVC. Defaults to the Grafana storage class when empty.',
     folderName: 'Grafana folder to create. Example: OpenShift.',
@@ -16356,7 +16346,27 @@ replace: console=tty0`}</pre>
               </>
             )}
             {renderTextField('Root disk size', 'component_config.openshift_virt.root_disk_size', 'text', openshiftVirtHelp.disk)}
-            {renderSuggestField('Storage class', 'component_config.openshift_virt.storage_class', openshiftVirtHelp.storageClass, 'openshift-virt-storage-classes', storageClassOptions, storageClassNote, storageClassProvenance)}
+            <GridItem span={6}>
+              <FormGroup label={labelWithHelp('Storage class', openshiftVirtHelp.storageClass, '', 'component_config.openshift_virt.storage_class')}>
+                <StorageClassSelect
+                  id="component_config.openshift_virt.storage_class"
+                  aria-label="Storage class"
+                  value={storageClassValue}
+                  classes={(discovery?.storageClasses || []).map((sc) => ({
+                    name: sc.name,
+                    default: Boolean(sc.default)
+                  }))}
+                  onChange={(next) => set('component_config.openshift_virt.storage_class', next)}
+                  placeholder="nfs-csi"
+                />
+                {storageClassProvenance && (
+                  <div style={{ marginTop: 4 }}><ProvenanceLabel kind={storageClassProvenance} /></div>
+                )}
+                {storageClassNote && (
+                  <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>{storageClassNote}</div>
+                )}
+              </FormGroup>
+            </GridItem>
             {renderTextField('Cloud user', 'component_config.openshift_virt.cloud_user', 'text', 'Default cloud-init user (cloud-user).')}
           </Grid>
 
@@ -18853,6 +18863,51 @@ replace: console=tty0`}</pre>
         {stage === 'cluster' && (
           <>
             {renderInstallMethodSection(config)}
+            <div data-testid="install-media-section" style={{ marginBottom: '16px' }}>
+              <div style={{ fontWeight: 700, marginBottom: '8px' }}>Installation media</div>
+              <FormGroup role="radiogroup" label={labelWithHelp('Media', 'Choose Bootable ISO or PXE boot files before Review. Step 5 summarizes this choice; Generation on Step 6 follows it.')}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: '6px' }}>
+                  <Radio
+                    id="install-media-iso"
+                    name="install-media"
+                    label="Bootable ISO (recommended)"
+                    isChecked={installMedia === 'iso'}
+                    onChange={() => setInstallMedia('iso')}
+                    data-testid="install-media-iso"
+                  />
+                  <Radio
+                    id="install-media-pxe"
+                    name="install-media"
+                    label="PXE boot files"
+                    isChecked={installMedia === 'pxe'}
+                    onChange={() => setInstallMedia('pxe')}
+                    data-testid="install-media-pxe"
+                  />
+                </div>
+              </FormGroup>
+              {installMedia === 'pxe' && (
+                <div data-testid="install-media-pxe-fields" style={{ marginTop: 10 }}>
+                  <FormGroup
+                    label={labelWithHelp(
+                      'Boot artifacts base URL',
+                      'Optional HTTP(S) location where you will publish the generated PXE artifacts. Used to generate the iPXE boot configuration.'
+                    )}
+                  >
+                    <TextInput
+                      id="install-boot-artifacts-base-url"
+                      data-testid="install-boot-artifacts-base-url"
+                      type="text"
+                      value={config.boot_artifacts_base_url || ''}
+                      onChange={(_, value) => setAgentInstaller('boot_artifacts_base_url', value)}
+                      placeholder="http://192.168.0.62"
+                    />
+                    <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
+                      Optional. When set, openshift-install can write an iPXE script that points at exactly this location.
+                    </div>
+                  </FormGroup>
+                </div>
+              )}
+            </div>
             <div style={{ fontWeight: 700, marginBottom: '8px' }}>Cluster details</div>
             <Grid hasGutter>
               {agentField('Cluster name', 'cluster_name', openshiftHelp.agentClusterName)}
@@ -19092,7 +19147,6 @@ replace: console=tty0`}</pre>
                 {agentField('API VIP', 'api_vip', openshiftHelp.agentVip)}
                 {agentField('Ingress VIP', 'ingress_vip', openshiftHelp.agentVip)}
                 {agentField('Rendezvous IP', 'rendezvous_ip', openshiftHelp.agentRendezvousIp)}
-                {agentField('Boot artifacts base URL', 'boot_artifacts_base_url', 'Optional HTTP URL where boot artifacts are served.')}
               </Grid>
             </ExpandableSection>
             <ExpandableSection
@@ -30223,10 +30277,13 @@ ${vaultYaml}
                         getBody={agentInstallerRequest}
                         disconnected={disconnectedState(data).value}
                         media={installMedia}
-                        onMediaChange={setInstallMedia}
-                        onBootArtifactsBaseUrlChange={(value) => setAgentInstaller('boot_artifacts_base_url', value)}
                         mutedTextColor={mutedTextColor}
                         borderColor={borderColor}
+                        onEditConfiguration={() => {
+                          // Leave Step 5 review chrome and land on cluster stage (media + boot URL).
+                          openQuickAction('install-openshift');
+                          setAgentInstallerStage('cluster');
+                        }}
                         onContinue={({ fingerprint, media }) => {
                           setInstallIsoFingerprint(fingerprint || '');
                           if (media) setInstallMedia(media);
@@ -30977,6 +31034,15 @@ ${vaultYaml}
                             Download ISO
                           </Button>
                         )}
+                        <Button
+                          variant="secondary"
+                          data-testid="install-openshift-check-connectivity"
+                          onClick={() => setNodeConnectivityOpen(true)}
+                          title="ICMP reachability from this Preflight pod to configured node addresses. Diagnostic only — does not interrupt generation or monitoring."
+                          style={{ borderRadius: '18px', fontWeight: 600 }}
+                        >
+                          Check Node Connectivity
+                        </Button>
                       </>
                     );
                   })() : (() => {
@@ -31806,6 +31872,13 @@ ${vaultYaml}
                     borderColor={borderColor}
                     onSnapshot={handleInstallConsoleSnapshot}
                     toolsEpoch={installToolsEpoch}
+                  />
+                  <NodeConnectivityPanel
+                    isOpen={nodeConnectivityOpen}
+                    onClose={() => setNodeConnectivityOpen(false)}
+                    getBody={agentInstallerRequest}
+                    mutedTextColor={mutedTextColor}
+                    borderColor={borderColor}
                   />
                 </div>
               )}

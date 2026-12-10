@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   buildStorageClassOptions,
+  filterVisibleStorageClassOptions,
   labelForStorageClassOption,
   resolvePostgresStorageClassAfterLookup,
   resolveStorageClassAfterLookup,
@@ -26,6 +27,52 @@ test('options always include the current selection even when undiscovered', () =
   assert.equal(
     labelForStorageClassOption(options.find((o) => o.name === 'gp3-csi')),
     'gp3-csi (cluster default)'
+  );
+});
+
+test('three discovered classes with nfs-csi selected still lists every class', () => {
+  const options = buildStorageClassOptions({
+    current: 'nfs-csi',
+    classes: [
+      { name: 'nfs-csi', default: true },
+      { name: 'seaweedfs-rwx', default: false },
+      { name: 'synology-iscsi-storage', default: false }
+    ]
+  });
+  assert.deepEqual(
+    options.map((o) => o.name),
+    ['nfs-csi', 'seaweedfs-rwx', 'synology-iscsi-storage']
+  );
+  assert.equal(options.find((o) => o.name === 'nfs-csi').default, true);
+  // Opening the menu with an empty filter must not hide non-default classes.
+  const visible = filterVisibleStorageClassOptions(options, '');
+  assert.equal(visible.length, 3);
+  assert.deepEqual(
+    visible.map((o) => o.name),
+    ['nfs-csi', 'seaweedfs-rwx', 'synology-iscsi-storage']
+  );
+});
+
+test('typeahead filter only applies when the operator types', () => {
+  const options = buildStorageClassOptions({
+    current: 'nfs-csi',
+    classes: [
+      { name: 'nfs-csi', default: true },
+      { name: 'seaweedfs-rwx' },
+      { name: 'synology-iscsi-storage' }
+    ]
+  });
+  assert.deepEqual(
+    filterVisibleStorageClassOptions(options, 'nfs-csi').map((o) => o.name),
+    ['nfs-csi']
+  );
+  assert.deepEqual(
+    filterVisibleStorageClassOptions(options, 'synology').map((o) => o.name),
+    ['synology-iscsi-storage']
+  );
+  assert.deepEqual(
+    filterVisibleStorageClassOptions(options, '   ').map((o) => o.name),
+    ['nfs-csi', 'seaweedfs-rwx', 'synology-iscsi-storage']
   );
 });
 
@@ -102,10 +149,10 @@ test('postgres refresh prefers block SC when empty; never overrides', () => {
   );
 });
 
-test('field hint describes one control and refresh', () => {
+test('field hint describes full list on open and typing to filter', () => {
   assert.match(
-    storageClassFieldHint({ classCount: 2, openshiftLookupReady: true, hasCurrent: true }),
-    /current selection is always visible/i
+    storageClassFieldHint({ classCount: 3, openshiftLookupReady: true, hasCurrent: true }),
+    /Opening the list shows every discovered class/i
   );
   assert.match(
     storageClassFieldHint({ classCount: 0, openshiftLookupReady: true, hasCurrent: true }),
@@ -117,24 +164,31 @@ test('field hint describes one control and refresh', () => {
   );
 });
 
-test('App uses a single Storage Class control without a second select', async () => {
+test('App uses StorageClassSelect typeahead instead of datalist filtering', async () => {
   const { readFile } = await import('node:fs/promises');
   const { fileURLToPath } = await import('node:url');
   const path = await import('node:path');
-  const appPath = path.join(path.dirname(fileURLToPath(import.meta.url)), '../src/App.jsx');
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  const appPath = path.join(root, '../src/App.jsx');
+  const selectPath = path.join(root, '../src/StorageClassSelect.jsx');
   const source = await readFile(appPath, 'utf8');
+  const selectSource = await readFile(selectPath, 'utf8');
   const start = source.indexOf('const renderStorageClassField');
   assert.ok(start > 0, 'renderStorageClassField must exist');
   const end = source.indexOf('const renderTextAreaField', start);
   assert.ok(end > start, 'renderStorageClassField block must end before renderTextAreaField');
   const block = source.slice(start, end);
   assert.match(block, /Refresh/);
-  assert.match(block, /datalist/);
-  assert.match(block, /buildStorageClassOptions/);
+  assert.match(block, /StorageClassSelect/);
+  assert.doesNotMatch(block, /datalist/);
   assert.doesNotMatch(block, /Select a storage class/);
   assert.doesNotMatch(block, /<select[\s\S]*storage class/i);
   assert.doesNotMatch(block, /Look up/);
   assert.doesNotMatch(block, /Looking up/);
-  // One TextInput for the value — no second text field for the same setting.
-  assert.equal((block.match(/<TextInput/g) || []).length, 1);
+  // Virt storage class also uses the shared typeahead (not datalist suggest).
+  assert.match(source, /id="component_config\.openshift_virt\.storage_class"/);
+  assert.match(selectSource, /filterVisibleStorageClassOptions/);
+  assert.match(selectSource, /setFilterText\(''\)/);
+  assert.match(selectSource, /storage-class-select-menu/);
+  assert.doesNotMatch(selectSource, /<datalist/);
 });

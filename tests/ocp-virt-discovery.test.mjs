@@ -230,7 +230,10 @@ test('the VM form uses detection for namespace, storage class, attachment, guest
   assert.match(app, /discoveryRun = virtDiscovery && virtDiscovery\.fingerprint === fingerprint/);
   assert.doesNotMatch(app, /virtDiscovery\.apiHost === connection\.apiHost/);
   assert.match(app, /renderSuggestField\('Namespace'/);
-  assert.match(app, /renderSuggestField\('Storage class'/);
+  // Storage class uses the shared typeahead (not datalist suggest) so a selected
+  // value does not hide other discovered classes.
+  assert.match(app, /id="component_config\.openshift_virt\.storage_class"/);
+  assert.match(app, /StorageClassSelect/);
   assert.match(app, /'Network attachment \(Multus NAD\)'/);
   assert.match(app, /'Guest operating system'/);
   assert.match(app, /label="Red Hat provided profile"/);

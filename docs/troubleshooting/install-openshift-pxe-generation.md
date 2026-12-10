@@ -6,17 +6,17 @@ keywords: PXE, pxe-files, boot artifacts, iPXE, Generate PXE, media-unsupported,
 
 ## Symptoms
 
-- Step 5 **PXE boot files** was disabled with “Not available in this phase.”
+- Installation media / PXE selection was misplaced on Step 5 Review (or previously disabled with “Not available in this phase”).
 - Installation Console only offered Generate ISO.
 - Assess/generate returned `media-unsupported`.
 
 ## Root cause
 
-PXE scaffolding (handoff rows, validators, `boot_artifacts_base_url`) existed, but `installIsoService` accepted only `media: iso` and Step 5 kept the PXE radio disabled.
+PXE scaffolding (handoff rows, validators, `boot_artifacts_base_url`) existed, but earlier releases either disabled the PXE radio or kept editable media fields on Step 5 Review instead of Step 3 Install OpenShift.
 
 ## Resolution (source)
 
-1. Enable the existing Step 5 PXE radio; show Boot artifacts base URL only when PXE is selected.
+1. Place Installation media + optional Boot artifacts base URL on Step 3; show the URL only when PXE is selected; Step 5 summarizes read-only.
 2. Run `openshift-install agent create pxe-files` in the same installation workspace engine as ISO.
 3. Serve individual files and a ZIP archive; provide copyable boot configuration and PUBLISH.md.
 4. Reuse monitoring and verification on the same workspace.
@@ -25,8 +25,8 @@ PXE scaffolding (handoff rows, validators, `boot_artifacts_base_url`) existed, b
 ## Verification
 
 - Unit: `tests/install-iso-service.test.mjs` (PXE generation, archive, coexistence with ISO).
-- Focused e2e: Step 5 PXE radio enabled; fields appear only when selected.
-- Live (after rebuild): prepare tools → Step 5 PXE → Generate PXE → download archive → publish → PXE-boot → Start monitoring.
+- Focused e2e: Step 3 PXE radio + URL; Step 5 read-only summary + Edit returns to Step 3.
+- Live (after rebuild): prepare tools → Step 3 PXE → Step 5 review → Generate PXE → download archive → publish → PXE-boot → Start monitoring.
 
 ## Technical verification (fixture / documented installer behavior)
 
@@ -75,7 +75,7 @@ PXE archives are built with `writeStoreZipFromPaths`: each member is CRC'd and c
 
 - Workspaces live under `PREFLIGHT_ISO_DIR` as `iso-<id>/` with `meta.json` recording `media: pxe|iso`.
 - `listInstallations()` rescans that directory, so PXE (and ISO) artifacts recover across process restarts when the directory is persistent.
-- Switching media in Step 5 does not delete prior workspaces; ISO and PXE runs get distinct installation ids and coexist.
+- Switching media on Step 3 does not delete prior workspaces; ISO and PXE runs get distinct installation ids and coexist.
 
 ## Notes
 

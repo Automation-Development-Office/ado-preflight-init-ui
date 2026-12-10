@@ -74,5 +74,6 @@ Local Podman: `restart_pod.sh` bind-mounts host state dirs to `/var/lib/ado-pref
 
 ## UI
 
-- **Step 5:** compact review (`InstallOpenShiftReview`) — cluster/nodes/tools/infra statuses, media choice, Continue to Installation. Advanced holds legacy wizard detail.
-- **Step 6:** installation console (`InstallIsoConsole`) — phases, Generate ISO, console log, Download ISO, cleanup. Advanced holds Method A validate/preview/handoff.
+- **Step 3 (Install OpenShift):** installation method, Installation media (ISO default / PXE), optional Boot artifacts base URL when PXE is selected, then cluster/node fields.
+- **Step 5:** compact review (`InstallOpenShiftReview`) — cluster/nodes/tools/infra statuses, read-only media/PXE summary, Edit installation configuration (returns to Step 3), Continue to Installation. Advanced holds legacy wizard detail.
+- **Step 6:** installation console (`InstallIsoConsole`) — phases, Generate ISO/PXE, **Check Node Connectivity** (ICMP diagnostic), console log, Download, cleanup. Advanced holds Method A validate/preview/handoff.

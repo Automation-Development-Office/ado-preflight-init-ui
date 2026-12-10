@@ -15,15 +15,16 @@ Sidebar **INSTALL → Install OpenShift**. Two stages in the workspace (Cluster,
 Agent-based OpenShift install-config builder. It prepares and checks the files the Agent-Based Installer needs, for the **current preflight pod**.
 
 ### What does it do?
-Edits `openshift.agent_installer` and related fields. Step 5 is a compact installation review. Step 6 is the Installation Console.
+Edits `openshift.agent_installer` and related fields. On the Cluster stage choose Installation media (Bootable ISO by default, or PXE boot files with an optional Boot artifacts base URL). Step 5 is a compact read-only installation review (Edit installation configuration returns to the Cluster stage). Step 6 is the Installation Console and follows the selected media.
 
 | Step 6 action | What it does |
 |---|---|
-| **Generate ISO** | Runs the verified managed `openshift-install agent create image` inside Preflight and stores the ISO in a dedicated installation workspace |
-| **Download ISO** | Downloads the generated Agent ISO from that workspace |
-| **Cancel** | Stops an in-progress ISO generation |
+| **Generate ISO / Generate PXE** | Runs the verified managed `openshift-install agent create image` or `agent create pxe-files` inside Preflight and stores artifacts in a dedicated installation workspace |
+| **Check Node Connectivity** | ICMP reachability from the Preflight pod to configured node / rendezvous addresses (or an optional custom range). Diagnostic only — does not interrupt generation or monitoring |
+| **Download ISO / PXE archive** | Downloads generated boot media from that workspace |
+| **Cancel** | Stops an in-progress media generation |
 | **Remove installation workspace** | Deletes the installation id and its artifacts |
-| **Monitor / Verify** | Future phases (shown blocked) |
+| **Monitor / Verify** | Installation monitoring and read-only verify phases |
 
 Advanced on Step 6 still offers Method A validate, preview, sanitized download and handoff bundle. `POST /api/openshift-agent/run` remains `409 agent-install-execution-not-enabled` (full install / wait-for stays closed). ISO generation uses the separate `/api/openshift-agent/iso/*` endpoints.
 
@@ -34,7 +35,7 @@ Greenfield agent installs. Day-2 cluster options belong in **Configure OpenShift
 Shows a field diff. Does not silently change Install OpenShift flags or platform checkboxes.
 
 ### UI-only / deferred
-PXE generation, BMC/Redfish automation, installation monitoring and cluster verification are not available in this phase. Full `POST /api/openshift-agent/run` stays closed. Direct “install finished” claims are refused by the outcome helpers in `openshiftInstallerFlow.mjs`.
+BMC/Redfish automation, installation monitoring and cluster verification are not available in this phase. Full `POST /api/openshift-agent/run` stays closed. Direct “install finished” claims are refused by the outcome helpers in `openshiftInstallerFlow.mjs`.
 
 ### Nodes: generate, clone, mirror, apply and bond
 

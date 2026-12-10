@@ -89,12 +89,18 @@ test('Step 5 compact review → Step 6 Generate ISO (fixture) → download; /run
     disconnected: false
   };
   await importInstaller(page, previewFile('iso-connected.json', installer));
-  await openWorkspaceNodes(page);
+  // O5.3: media selection is on Step 3; Step 5 only summarizes it.
+  await page.locator('.ado-tool-link', { hasText: 'Install OpenShift' }).click();
+  await expect(page.getByTestId('install-media-section')).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('install-media-iso')).toBeVisible();
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByTestId('install-ops-panel')).toBeVisible({ timeout: 10_000 });
   await page.getByRole('button', { name: 'Next', exact: true }).click();
 
   await expect(page.getByTestId('install-openshift-review')).toBeVisible({ timeout: 20_000 });
   await expect(page.getByTestId('install-openshift-review-row-infra')).toHaveAttribute('data-state', 'not_verified');
-  await expect(page.getByTestId('install-media-iso')).toBeVisible();
+  await expect(page.getByTestId('install-media-review-media')).toContainText(/Bootable ISO/i);
+  await expect(page.getByTestId('install-media-iso')).toHaveCount(0);
   await page.screenshot(shot('step5'));
 
   await page.getByTestId('install-openshift-review-continue').click();

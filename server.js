@@ -123,6 +123,7 @@ const { pickAcmReadinessRequest, acmGitopsNamespace } = require('./src/acmReadin
 const { resolveHubConnection } = require('./src/hubDiscovery.mjs');
 const { createInstallToolsService } = require('./src/installToolsService.mjs');
 const { createInstallIsoService, configurationFingerprint } = require('./src/installIsoService.mjs');
+const { createNodeConnectivityService } = require('./src/nodeConnectivityService.mjs');
 const { readToolsMultipart } = require('./src/installToolsMultipart.mjs');
 const { TOOLS, isToolId, releaseKind } = require('./src/installToolsCatalog.mjs');
 const {
@@ -9530,6 +9531,88 @@ function agentIsoInput(body) {
   delete copy.action;
   return copy;
 }
+
+// O5.3 — Node connectivity check (ICMP diagnostic). Independent of ISO/PXE jobs.
+// PREFLIGHT_CONNECTIVITY_STUB=1 (focused e2e) injects deterministic ping results — never a live sweep.
+const nodeConnectivity = createNodeConnectivityService(
+  process.env.PREFLIGHT_CONNECTIVITY_STUB === '1'
+    ? {
+      probePing: async () => ({ status: 'reachable', capability: 'ok', latencyMs: 1 }),
+      pingOne: async (ip) => {
+        const host = String(ip || '');
+        const unreachable = host.endsWith('.14') || host.endsWith('.18');
+        return {
+          status: unreachable ? 'unreachable' : 'reachable',
+          capability: 'ok',
+          latencyMs: unreachable ? null : 4,
+          detail: unreachable ? 'Stub: no reply' : null
+        };
+      }
+    }
+    : {}
+);
+
+function agentConnectivityConfig(body = {}) {
+  if (body.agent_installer && typeof body.agent_installer === 'object') return body.agent_installer;
+  return body;
+}
+
+app.post('/api/openshift-agent/connectivity/targets', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const preview = await nodeConnectivity.previewTargets(agentConnectivityConfig(req.body || {}));
+    return res.json(preview);
+  } catch {
+    return res.status(500).json({
+      ok: false,
+      code: 'internal-error',
+      message: 'Node connectivity targets could not be prepared.'
+    });
+  }
+});
+
+app.post('/api/openshift-agent/connectivity/check', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  try {
+    const result = await nodeConnectivity.startCheck({
+      config: agentConnectivityConfig(body),
+      mode: body.mode,
+      start: body.start,
+      end: body.end
+    });
+    if (!result.ok) {
+      return res.status(result.status || 400).json(result);
+    }
+    // 202 when still running; 200 when immediately finished (e.g. ICMP unavailable).
+    const running = result.operation?.status === 'running';
+    return res.status(running ? 202 : 200).json(result);
+  } catch {
+    return res.status(500).json({
+      ok: false,
+      code: 'internal-error',
+      message: 'Node connectivity check could not start.'
+    });
+  }
+});
+
+app.get('/api/openshift-agent/connectivity/operations/:id', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const operation = nodeConnectivity.getOperation(String(req.params.id || ''));
+  if (!operation) {
+    return res.status(404).json({ ok: false, code: 'not-found', message: 'No such connectivity check.' });
+  }
+  return res.json({ ok: true, operation });
+});
+
+app.post('/api/openshift-agent/connectivity/cancel/:id', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const result = nodeConnectivity.cancelCheck(String(req.params.id || ''));
+  if (!result.ok) {
+    return res.status(result.status || 404).json(result);
+  }
+  return res.json(result);
+});
 
 app.get('/api/openshift-agent/iso/contract', (_req, res) => {
   res.setHeader('Cache-Control', 'no-store');
