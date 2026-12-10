@@ -97,12 +97,13 @@ const DEPENDENCIES = Object.freeze({
  * defaults in src/App.jsx.
  */
 export const FORM_EXAMPLE_VALUES = Object.freeze({
-  cluster_name: 'ocp-dev',
-  base_domain: 'dev.rhlab',
-  machine_network_cidr: '192.168.2.0/24',
-  api_vip: '192.168.2.20',
-  ingress_vip: '192.168.2.21',
-  rendezvous_ip: '192.168.2.10'
+  // Empty on purpose: Preflight ships no lab-specific cluster examples.
+  cluster_name: '',
+  base_domain: '',
+  machine_network_cidr: '',
+  api_vip: '',
+  ingress_vip: '',
+  rendezvous_ip: ''
 });
 
 /**

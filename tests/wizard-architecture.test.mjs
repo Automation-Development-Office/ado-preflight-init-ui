@@ -29,7 +29,7 @@ const PLATFORMS = TARGET_PLATFORMS;
 function baseForm(overrides = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     deployment_mode: 'disconnected',
     components: [],
     component_apps: {

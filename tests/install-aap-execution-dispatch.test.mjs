@@ -32,14 +32,14 @@ test('Run AAP Install click path has no browser confirm before execution', () =>
 test('Install AAP intent forces local generate (aap.enabled false) and keeps OpenShift API', () => {
   const next = applyQuickOperationIntent({
     environment: 'prod',
-    aap: { enabled: true, hostname: 'https://aap-aap.apps.ocp.prod.rhlab' },
-    openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443' },
+    aap: { enabled: true, hostname: 'https://aap.apps.cluster.example.com' },
+    openshift: { api_host: 'https://api.dev.example.com:6443' },
     pre_installs: {},
     component_config: {}
   }, 'install-aap');
   assert.equal(next.pre_installs.install_aap, true);
   assert.equal(next.aap.enabled, false);
-  assert.equal(next.openshift.api_host, 'https://api.ocp-dev.dev.rhlab:6443');
+  assert.equal(next.openshift.api_host, 'https://api.dev.example.com:6443');
   assert.equal(
     resolvePreferredOperation({ activeQuickOperation: 'install-aap', data: next }),
     'install-aap'
@@ -58,8 +58,8 @@ test('Bootstrap console summary Target OpenShift API ignores aap.hostname', () =
         hub_storage_type: 'file'
       }
     },
-    openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443' },
-    aap: { enabled: false, hostname: 'https://aap-aap.apps.ocp.prod.rhlab' },
+    openshift: { api_host: 'https://api.dev.example.com:6443' },
+    aap: { enabled: false, hostname: 'https://aap.apps.cluster.example.com' },
     components: []
   };
   const summary = buildBootstrapConsoleSummary({
@@ -68,7 +68,7 @@ test('Bootstrap console summary Target OpenShift API ignores aap.hostname', () =
     bootstrapStatus: 'idle'
   });
   assert.equal(summary.preferredOperation, 'install-aap');
-  assert.equal(summary.targetApiHost, 'https://api.ocp-dev.dev.rhlab:6443');
+  assert.equal(summary.targetApiHost, 'https://api.dev.example.com:6443');
   assert.equal(summary.primaryLabel, 'Run AAP Install');
   assert.equal(summary.primaryDisabled, false);
   assert.match(summary.selectionDetail, /Controller/);
@@ -104,8 +104,8 @@ test('Planned Automation + console summary agree on OpenShift API for Install AA
     component_config: {
       aap: { install_during_bootstrap: true, install_controller: true, install_hub: true }
     },
-    openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443' },
-    aap: { enabled: false, hostname: 'https://aap-aap.apps.ocp.prod.rhlab' }
+    openshift: { api_host: 'https://api.dev.example.com:6443' },
+    aap: { enabled: false, hostname: 'https://aap.apps.cluster.example.com' }
   };
   const planned = buildPlannedAutomationSummary({
     data,
@@ -117,5 +117,5 @@ test('Planned Automation + console summary agree on OpenShift API for Install AA
     activeQuickOperation: 'install-aap'
   });
   assert.equal(planned.target, console.targetApiHost);
-  assert.equal(planned.target, 'https://api.ocp-dev.dev.rhlab:6443');
+  assert.equal(planned.target, 'https://api.dev.example.com:6443');
 });

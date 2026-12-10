@@ -80,11 +80,11 @@ test('checklist marks prior stages done when Ready is active', () => {
 
 test('ready review explains operator reuse and does not auto-install', () => {
   const review = buildAapInstallReadyReview({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-    namespace: 'aap-chad',
+    apiHost: 'https://api.dev.example.com:6443',
+    namespace: 'aap',
     installMode: 'fresh',
     flags: { install_controller: true, install_hub: true, install_eda: false },
-    postgresStorage: 'synology-iscsi-storage',
+    postgresStorage: 'example-iscsi-storage',
     hubStorage: 'nfs-csi',
     operatorPodsPresent: true,
     cleanupVerified: true
@@ -94,13 +94,13 @@ test('ready review explains operator reuse and does not auto-install', () => {
   assert.equal(review.continueLabel, 'Continue to Install AAP');
   assert.equal(review.runLabel, 'Run AAP Install');
   assert.equal(review.components.eda, false);
-  assert.equal(review.postgresStorage, 'synology-iscsi-storage');
+  assert.equal(review.postgresStorage, 'example-iscsi-storage');
   assert.equal(review.hubStorage, 'nfs-csi');
 });
 
 test('ready review blocks when namespace missing', () => {
   const review = buildAapInstallReadyReview({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.dev.example.com:6443',
     namespace: '',
     flags: { install_controller: true, install_hub: true, install_eda: false }
   });
@@ -110,12 +110,12 @@ test('ready review blocks when namespace missing', () => {
 
 test('ready review blocks route hostname outside apps domain', () => {
   const review = buildAapInstallReadyReview({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-    namespace: 'aap-chad',
+    apiHost: 'https://api.dev.example.com:6443',
+    namespace: 'aap',
     flags: { install_controller: true, install_hub: true, install_eda: false },
     routeValidation: {
       ok: false,
-      blockers: ['AAP route hostname "wrong.apps.other" does not belong to apps domain "apps.ocp-dev.dev.rhlab".']
+      blockers: ['AAP route hostname "wrong.apps.other" does not belong to apps domain "apps.dev.example.com".']
     }
   });
   assert.equal(review.ready, false);

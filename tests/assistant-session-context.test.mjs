@@ -18,7 +18,7 @@ const docs = bundle.documents || [];
 function ingressDevPayload() {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     components: ['openshift'],
     component_apps: { openshift: ['cert_manager'] },
     component_options: { openshift: ['update_default_ingress'] },
@@ -32,9 +32,9 @@ function ingressDevPayload() {
       }
     },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.dev.example.com:6443',
       token: 'sha256~super-secret-token',
-      apps_domain: 'apps.ocp-dev.dev.rhlab'
+      apps_domain: 'apps.dev.example.com'
     },
     aap: {
       enabled: true,

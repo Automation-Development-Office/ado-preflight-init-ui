@@ -32,7 +32,7 @@ function base(extra = {}) {
       minio: {
         oidc_enabled: true,
         oidc_client_id: 'minio',
-        keycloak_realm: 'rhlab',
+        keycloak_realm: 'myrealm',
         fetch_oidc_secret_from_rhbk: true,
         root_password: 'root-pass'
       }
@@ -118,7 +118,7 @@ test('import/export shaped JSON keeps external Keycloak secrets on minio config'
         oidc_enabled: true,
         oidc_client_id: 'minio',
         keycloak_hostname: 'keycloak.apps.example.test',
-        keycloak_realm: 'rhlab',
+        keycloak_realm: 'myrealm',
         keycloak_admin_user: 'admin',
         keycloak_admin_password: 'keep-me',
         keycloak_verify_ssl: false,
@@ -237,7 +237,7 @@ test('discovery URL from hostname + custom realm; empty import does not wipe it'
       minio: {
         oidc_enabled: true,
         oidc_client_id: 'minio',
-        keycloak_hostname: 'keycloak.apps.ocp-dev.dev.rhlab',
+        keycloak_hostname: 'keycloak.apps.dev.example.com',
         keycloak_realm: 'Dev',
         keycloak_admin_user: 'admin',
         keycloak_admin_password: 'kc-pass',
@@ -247,10 +247,10 @@ test('discovery URL from hostname + custom realm; empty import does not wipe it'
     }
   });
   const helpers = { isSelected: isSelected(state) };
-  const expected = 'https://keycloak.apps.ocp-dev.dev.rhlab/realms/Dev/.well-known/openid-configuration';
+  const expected = 'https://keycloak.apps.dev.example.com/realms/Dev/.well-known/openid-configuration';
   const settings = resolveMinioKeycloakSettings(state, helpers);
   assert.equal(settings.discoveryUrl, expected);
-  assert.equal(settings.issuer, 'https://keycloak.apps.ocp-dev.dev.rhlab/realms/Dev');
+  assert.equal(settings.issuer, 'https://keycloak.apps.dev.example.com/realms/Dev');
   assert.equal(resolveMinioOidcDiscoveryUrl(state, helpers), expected);
   assert.deepEqual(validateMinioKeycloakSettings(state, helpers), []);
 

@@ -48,7 +48,7 @@ describe('install-aap import detection', () => {
     assert.equal(normalized.pre_installs.install_aap, true);
     assert.equal(normalized.component_config.aap.install_during_bootstrap, true);
     assert.equal(normalized.aap.enabled, false);
-    assert.equal(normalized.component_config.aap.namespace, 'aap-chad');
+    assert.equal(normalized.component_config.aap.namespace, 'aap');
     assert.equal(normalized.component_config.aap.deployment_version, '2.6');
   });
 });
@@ -64,7 +64,7 @@ describe('import secret merge + Next to Review draft', () => {
     const merged = mergeProtectingSecrets(defaults, fixture);
     assert.equal(merged.openshift.token, fixture.openshift.token);
     assert.equal(merged.aap.vault_password, fixture.aap.vault_password);
-    assert.equal(merged.component_config.aap.namespace, 'aap-chad');
+    assert.equal(merged.component_config.aap.namespace, 'aap');
     assert.equal(merged.component_config.aap.deployment_version, '2.6');
   });
 
@@ -79,7 +79,7 @@ describe('import secret merge + Next to Review draft', () => {
     const applied = applyQuickDraft(wizard, draft);
     assert.equal(applied.openshift.token, fixture.openshift.token);
     assert.equal(applied.aap.vault_password, fixture.aap.vault_password);
-    assert.equal(applied.component_config.aap.namespace, 'aap-chad');
+    assert.equal(applied.component_config.aap.namespace, 'aap');
   });
 });
 
@@ -91,7 +91,7 @@ describe('Step 5 Install AAP recap from imported state', () => {
     });
     assert.equal(recap.label, 'Install AAP');
     assert.match(recap.lines.join('\n'), /AAP version: 2\.6/);
-    assert.match(recap.lines.join('\n'), /Namespace: aap-chad/);
+    assert.match(recap.lines.join('\n'), /Namespace: aap/);
     assert.match(recap.lines.join('\n'), /OpenShift API token: set/);
     assert.match(recap.lines.join('\n'), /Vault password: set/);
     assert.ok(recap.missing.includes('AAP admin password'));

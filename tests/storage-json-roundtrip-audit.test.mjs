@@ -33,7 +33,7 @@ import {
 
 const classes = [
   { name: 'nfs-csi', provisioner: 'nfs.csi.k8s.io', default: true },
-  { name: 'synology-iscsi-storage', provisioner: 'csi.san.synology.com', default: false }
+  { name: 'example-iscsi-storage', provisioner: 'csi.example-iscsi.example.com', default: false }
 ];
 
 /** Defaults shaped like blank Install AAP component_config.aap (subset). */
@@ -63,7 +63,7 @@ function deepMerge(base, incoming) {
 function fullInstallPayload(aapOverrides = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     aap: {
       enabled: false,
       admin_password: 'admin',
@@ -72,7 +72,7 @@ function fullInstallPayload(aapOverrides = {}) {
     },
     git: { token: 'glpat-STORAGE-AUDIT', auto_push: true, skip_tls_verify: true },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.dev.example.com:6443',
       token: 'sha256~ocp'
     },
     pre_installs: {
@@ -81,7 +81,7 @@ function fullInstallPayload(aapOverrides = {}) {
     },
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         deployment_version: '2.7',
         storage: 'nfs-csi',
         install_controller: true,
@@ -96,7 +96,7 @@ function fullInstallPayload(aapOverrides = {}) {
         hub_s3_region: 'us-east-1',
         hub_s3_endpoint: '',
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi',
         ...aapOverrides
       }
@@ -161,35 +161,35 @@ function simulateImport(rawFile, { liveBefore = {}, includeSecrets } = {}) {
   return data;
 }
 
-test('1. General StorageClass: nfs-csi and synology-iscsi selectable; lookup never clears selection', () => {
+test('1. General StorageClass: nfs-csi and example-iscsi selectable; lookup never clears selection', () => {
   const opts = buildStorageClassOptions({
-    current: 'synology-iscsi-storage',
+    current: 'example-iscsi-storage',
     classes
   });
   assert.ok(opts.some((o) => o.name === 'nfs-csi'));
-  assert.ok(opts.some((o) => o.name === 'synology-iscsi-storage'));
+  assert.ok(opts.some((o) => o.name === 'example-iscsi-storage'));
   assert.equal(
     resolveStorageClassAfterLookup({
-      current: 'synology-iscsi-storage',
+      current: 'example-iscsi-storage',
       classes
     }),
-    'synology-iscsi-storage'
+    'example-iscsi-storage'
   );
   assert.equal(
     resolvePostgresStorageClassAfterLookup({
-      current: 'synology-iscsi-storage',
+      current: 'example-iscsi-storage',
       classes
     }),
-    'synology-iscsi-storage'
+    'example-iscsi-storage'
   );
 });
 
 test('2. PostgreSQL: explicit iSCSI override; blank inherits General; NFS warns yellow', () => {
   const explicit = resolveAapPostgresStorageClassResolution({
     storage: 'nfs-csi',
-    postgres_storage: 'synology-iscsi-storage'
+    postgres_storage: 'example-iscsi-storage'
   });
-  assert.deepEqual(explicit, { className: 'synology-iscsi-storage', source: 'explicit' });
+  assert.deepEqual(explicit, { className: 'example-iscsi-storage', source: 'explicit' });
 
   const inherit = resolveAapPostgresStorageClassResolution({
     storage: 'nfs-csi',
@@ -215,10 +215,10 @@ test('2. PostgreSQL: explicit iSCSI override; blank inherits General; NFS warns 
   const db = buildAapPlatformDatabaseOverride({
     database_type: 'managed',
     storage: 'nfs-csi',
-    postgres_storage: 'synology-iscsi-storage',
+    postgres_storage: 'example-iscsi-storage',
     postgres_storage_size: '20Gi'
   });
-  assert.equal(db.postgres_storage_class, 'synology-iscsi-storage');
+  assert.equal(db.postgres_storage_class, 'example-iscsi-storage');
   assert.equal(db.storage_requirements.requests.storage, '20Gi');
 });
 
@@ -239,7 +239,7 @@ test('3. Hub file default + General inheritance + RWX likely/incompatible', () =
   });
   assert.equal(likely.status, 'likely');
   const bad = assessHubFileStorageCompatibility({
-    className: 'synology-iscsi-storage',
+    className: 'example-iscsi-storage',
     storageClasses: classes,
     storageType: 'file'
   });
@@ -248,7 +248,7 @@ test('3. Hub file default + General inheritance + RWX likely/incompatible', () =
     aapInstallStorageMissing({
       install_hub: true,
       hub_storage_type: 'file',
-      storage: 'synology-iscsi-storage'
+      storage: 'example-iscsi-storage'
     }, { storageClasses: classes }).some((m) => /incompatible/i.test(m))
   );
 });
@@ -264,7 +264,7 @@ test('4. S3 optional — does not destroy file/postgres when switching types in 
     hub_s3_endpoint: 'https://minio.example'
   };
   assert.equal(resolveAapHubStorageType(s3Cfg), 'S3');
-  assert.equal(s3Cfg.postgres_storage, 'synology-iscsi-storage');
+  assert.equal(s3Cfg.postgres_storage, 'example-iscsi-storage');
   assert.equal(s3Cfg.storage, 'nfs-csi');
   const ensureTarget = { ...s3Cfg };
   ensureAapInstallHubStorageDefaults(ensureTarget);
@@ -275,7 +275,7 @@ test('4. S3 optional — does not destroy file/postgres when switching types in 
 test('5. JSON With Secrets round-trip preserves full storage matrix', () => {
   const live = fullInstallPayload({
     storage: 'nfs-csi',
-    postgres_storage: 'synology-iscsi-storage',
+    postgres_storage: 'example-iscsi-storage',
     hub_storage_type: 'file',
     hub_storage_override: true,
     hub_storage_class: 'nfs-csi',
@@ -284,7 +284,7 @@ test('5. JSON With Secrets round-trip preserves full storage matrix', () => {
   const before = storageSnapshot(live);
   const file = buildJsonExportPayload(live, { includeSecrets: true });
   assert.equal(file.component_config.aap.storage, 'nfs-csi');
-  assert.equal(file.component_config.aap.postgres_storage, 'synology-iscsi-storage');
+  assert.equal(file.component_config.aap.postgres_storage, 'example-iscsi-storage');
   assert.equal(file.component_config.aap.hub_storage_class, 'nfs-csi');
   assert.equal(file.git.token, 'glpat-STORAGE-AUDIT');
 
@@ -299,14 +299,14 @@ test('5. JSON With Secrets round-trip preserves full storage matrix', () => {
   assert.deepEqual(after.hub_storage_size, before.hub_storage_size);
   assert.deepEqual(after.effectiveHub, before.effectiveHub);
   assert.deepEqual(after.postgresResolution, before.postgresResolution);
-  assert.equal(after.platformDb.postgres_storage_class, 'synology-iscsi-storage');
+  assert.equal(after.platformDb.postgres_storage_class, 'example-iscsi-storage');
   // Must not silently fall back to blank-form nfs-only defaults for postgres override.
   assert.notEqual(after.postgres_storage, '');
 });
 
 test('6. JSON Without Secrets round-trip preserves StorageClasses (not secrets)', () => {
   const live = fullInstallPayload({
-    storage: 'synology-iscsi-storage',
+    storage: 'example-iscsi-storage',
     postgres_storage: '',
     hub_storage_type: 'S3',
     hub_s3_secret: 'hub-s3-secret',
@@ -316,7 +316,7 @@ test('6. JSON Without Secrets round-trip preserves StorageClasses (not secrets)'
   });
   const file = buildJsonExportPayload(live, { includeSecrets: false });
   assert.equal(file._scrubbed, true);
-  assert.equal(file.component_config.aap.storage, 'synology-iscsi-storage');
+  assert.equal(file.component_config.aap.storage, 'example-iscsi-storage');
   assert.equal(file.component_config.aap.postgres_storage, '');
   assert.equal(file.component_config.aap.hub_storage_type, 'S3');
   // Secret *name* is allowlisted — must survive redacted export for mapping.
@@ -329,10 +329,10 @@ test('6. JSON Without Secrets round-trip preserves StorageClasses (not secrets)'
     includeSecrets: false
   });
   const snap = storageSnapshot(imported);
-  assert.equal(snap.storage, 'synology-iscsi-storage');
+  assert.equal(snap.storage, 'example-iscsi-storage');
   assert.equal(snap.postgres_storage, '');
   assert.equal(snap.postgresResolution.source, 'general');
-  assert.equal(snap.postgresResolution.className, 'synology-iscsi-storage');
+  assert.equal(snap.postgresResolution.className, 'example-iscsi-storage');
   assert.equal(snap.hub_storage_type, 'S3');
   assert.equal(snap.hub_s3_secret, 'hub-s3-secret');
   assert.equal(snap.hub_s3_endpoint, 'https://minio.example');
@@ -342,8 +342,8 @@ test('6. JSON Without Secrets round-trip preserves StorageClasses (not secrets)'
 
 test('7. Import must not replace explicit iSCSI General with default nfs-csi', () => {
   const live = fullInstallPayload({
-    storage: 'synology-iscsi-storage',
-    postgres_storage: 'synology-iscsi-storage',
+    storage: 'example-iscsi-storage',
+    postgres_storage: 'example-iscsi-storage',
     hub_storage_type: 'S3',
     hub_s3_secret: 'hub-s3-secret',
     hub_s3_bucket: 'b',
@@ -352,7 +352,7 @@ test('7. Import must not replace explicit iSCSI General with default nfs-csi', (
   });
   const file = buildJsonExportPayload(live, { includeSecrets: true });
   const imported = simulateImport(file);
-  assert.equal(imported.component_config.aap.storage, 'synology-iscsi-storage');
+  assert.equal(imported.component_config.aap.storage, 'example-iscsi-storage');
   assert.notEqual(imported.component_config.aap.storage, 'nfs-csi');
 });
 
@@ -375,7 +375,7 @@ test('8. Review lines reflect General, Postgres inherit/override, Hub file or S3
     hub_s3_bucket: 'b',
     hub_s3_region: 'us-east-1',
     hub_s3_endpoint: 'https://minio.example',
-    postgres_storage: 'synology-iscsi-storage'
+    postgres_storage: 'example-iscsi-storage'
   });
   const recap = buildOperationRecap('install-aap', s3Cfg, {
     installAapTarget: () => 'openshift',
@@ -383,7 +383,7 @@ test('8. Review lines reflect General, Postgres inherit/override, Hub file or S3
   });
   const text = recap.lines.join('\n');
   assert.match(text, /Hub storage backend: S3/);
-  assert.match(text, /synology-iscsi-storage|PostgreSQL/i);
+  assert.match(text, /example-iscsi-storage|PostgreSQL/i);
   assert.doesNotMatch(text, /Hub storage backend: file/);
 });
 
@@ -417,10 +417,10 @@ test('10. Complete chain: General nfs + Postgres iSCSI + Hub file → export/imp
     });
     const aap = imported.component_config.aap;
     assert.equal(aap.storage, 'nfs-csi');
-    assert.equal(aap.postgres_storage, 'synology-iscsi-storage');
+    assert.equal(aap.postgres_storage, 'example-iscsi-storage');
     assert.equal(aap.hub_storage_type, 'file');
     assert.equal(resolveAapHubFileStorageClass(aap), 'nfs-csi');
     const db = buildAapPlatformDatabaseOverride(aap);
-    assert.equal(db.postgres_storage_class, 'synology-iscsi-storage');
+    assert.equal(db.postgres_storage_class, 'example-iscsi-storage');
   }
 });

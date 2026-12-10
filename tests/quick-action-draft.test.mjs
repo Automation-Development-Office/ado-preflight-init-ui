@@ -123,7 +123,7 @@ test('live export source uses Install AAP draft Admin/Vault passwords, not stale
   };
   const quickDraft = {
     aap: { admin_password: 'draft-admin', vault_password: 'draft-vault' },
-    component_config: { aap: { namespace: 'aap-chad' } }
+    component_config: { aap: { namespace: 'aap' } }
   };
   const live = resolveLiveFormSource({
     quickAction: 'install-aap',
@@ -132,7 +132,7 @@ test('live export source uses Install AAP draft Admin/Vault passwords, not stale
   });
   assert.equal(live.aap.admin_password, 'draft-admin');
   assert.equal(live.aap.vault_password, 'draft-vault');
-  assert.equal(live.component_config.aap.namespace, 'aap-chad');
+  assert.equal(live.component_config.aap.namespace, 'aap');
 
   const withSecrets = exportPreflightPayload(live, { includeSecrets: true });
   assert.equal(withSecrets.aap.admin_password, 'draft-admin');

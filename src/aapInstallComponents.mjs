@@ -37,7 +37,7 @@ export const AAP_INSTALL_COMPONENT_DEFAULTS = {
   install_lightspeed: false,
   // Thin supported profile when true — does not imply Controller-only.
   minimal_footprint: false,
-  storage: 'nfs-csi',
+  storage: '',
   hub_storage_override: false,
   hub_storage_class: '',
   hub_storage_size: '20Gi',
@@ -294,7 +294,7 @@ export function resolveAapPostgresStorageClassResolution(cfg = {}) {
     return { className: explicit, source: 'explicit' };
   }
   // General storage only when the user set it — do not use resolveAapDefaultStorageClass
-  // (that invents nfs-csi for Hub file inheritance).
+  // (do not invent a StorageClass name for Hub file inheritance).
   const general = String(cfg.storage || '').trim();
   if (general) {
     return { className: general, source: 'general' };
@@ -477,10 +477,9 @@ export function expectedAapOcpInstallComponents(cfg = {}) {
   };
 }
 
-/** General default Storage Class (empty → nfs-csi for new installs). */
+/** General default Storage Class (empty until discovered or chosen from the target cluster). */
 export function resolveAapDefaultStorageClass(cfg = {}) {
-  const raw = String(cfg.storage || '').trim();
-  return raw || 'nfs-csi';
+  return String(cfg.storage || '').trim();
 }
 
 /**
@@ -637,7 +636,7 @@ export function aapInstallStorageSupportNotes() {
   return [
     'Default Storage Class (General) is the fallback for Hub file storage when Override is off — not for platform PostgreSQL.',
     'PostgreSQL StorageClass is optional. Resolution: explicit override → General StorageClass → leave unset (Operator/cluster default). Never invent a class when both are blank.',
-    'Managed PostgreSQL StorageClass maps to AnsibleAutomationPlatform spec.database.postgres_storage_class via aap_ocp_install_platform.platform_manifest_overrides.spec.database (required nesting for infra.aap_utilities 3.5.0 root merge). Prefer block/RWO (for example synology-iscsi-storage) when setting a class.',
+    'Managed PostgreSQL StorageClass maps to AnsibleAutomationPlatform spec.database.postgres_storage_class via aap_ocp_install_platform.platform_manifest_overrides.spec.database (required nesting for infra.aap_utilities 3.5.0 root merge). Prefer block/RWO StorageClasses when setting a class.',
     'Unified AAP 2.5+ installs normally use one managed PostgreSQL instance with separate logical databases for Gateway/Controller/Hub/EDA — not one Postgres pod per component.',
     'New Install AAP configs default Automation Hub to File Storage (PVC), Override off, size 20Gi, inheriting General StorageClass. S3/MinIO is never auto-selected.',
     'Hub file storage (storage_type=file) maps to aap_ocp_install_hub.file_storage_storage_class and requires ReadWriteMany (for example nfs-csi). RWO/iSCSI is a blocking error for file mode — ADO does not auto-switch to S3.',

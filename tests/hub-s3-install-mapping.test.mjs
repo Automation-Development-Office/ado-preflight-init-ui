@@ -35,11 +35,11 @@ test('mapHubS3FormToInstallPayload maps secret name to object_storage_s3_secret'
     hub_s3_secret: 'hub-s3-secret',
     hub_s3_bucket: 'dev-aap-hub',
     hub_s3_region: 'us-east-1',
-    hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab'
+    hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com'
   });
   assert.equal(mapped.aap_ocp_install_hub.storage_type, 'S3');
   assert.equal(mapped.aap_ocp_install_hub.object_storage_s3_secret, 'hub-s3-secret');
-  assert.equal(mapped.secret_content_plan['s3-endpoint'], 'https://minio-api-minio.apps.ocp-dev.dev.rhlab');
+  assert.equal(mapped.secret_content_plan['s3-endpoint'], 'https://minio-api-minio.apps.dev.example.com');
   assert.equal(mapped.secret_content_plan['s3-bucket-name'], 'dev-aap-hub');
   // CR payload must not invent endpoint fields.
   assert.equal(Object.prototype.hasOwnProperty.call(mapped.aap_ocp_install_hub, 's3-endpoint'), false);
@@ -65,7 +65,7 @@ test('Hub S3 validation requires secret + bucket + endpoint; MinIO region defaul
     hub_s3_secret: 'hub-s3-secret',
     hub_s3_bucket: 'dev-aap-hub',
     hub_s3_region: 'us-east-1',
-    hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab'
+    hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com'
   });
   assert.deepEqual(ready, []);
 });
@@ -77,7 +77,7 @@ test('Review lines show endpoint/bucket/region without secret values', () => {
     hub_s3_secret: 'hub-s3-secret',
     hub_s3_bucket: 'dev-aap-hub',
     hub_s3_region: 'us-east-1',
-    hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab'
+    hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com'
   }).join('\n');
   assert.match(lines, /Hub S3 endpoint: https:\/\/minio-api-minio/);
   assert.match(lines, /Hub S3 bucket: dev-aap-hub/);
@@ -91,10 +91,10 @@ test('MinIO remap writes endpoint into Secret stringData; hub overlay can add en
     sourceData: { MINIO_ROOT_USER: 'minio', MINIO_ROOT_PASSWORD: 'secret' },
     bucket: 'dev-aap-hub',
     region: 'us-east-1',
-    endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab'
+    endpoint: 'https://minio-api-minio.apps.dev.example.com'
   });
   assert.equal(minio.ok, true);
-  assert.equal(minio.stringData['s3-endpoint'], 'https://minio-api-minio.apps.ocp-dev.dev.rhlab');
+  assert.equal(minio.stringData['s3-endpoint'], 'https://minio-api-minio.apps.dev.example.com');
   assert.equal(minio.stringData['s3-bucket-name'], 'dev-aap-hub');
 
   const hub = buildHubS3DestinationStringData({
@@ -106,10 +106,10 @@ test('MinIO remap writes endpoint into Secret stringData; hub overlay can add en
       's3-region': 'us-east-1'
     },
     bucket: 'dev-aap-hub',
-    endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab'
+    endpoint: 'https://minio-api-minio.apps.dev.example.com'
   });
   assert.equal(hub.ok, true);
-  assert.equal(hub.stringData['s3-endpoint'], 'https://minio-api-minio.apps.ocp-dev.dev.rhlab');
+  assert.equal(hub.stringData['s3-endpoint'], 'https://minio-api-minio.apps.dev.example.com');
   assert.equal(hub.stringData['s3-bucket-name'], 'dev-aap-hub');
 });
 
@@ -129,13 +129,13 @@ test('Install AAP Review blocks incomplete Hub S3; ready when Secret plan comple
   const base = {
     environment: 'dev',
     aap: { admin_password: 'a', vault_password: 'v', enabled: false },
-    openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443', token: 't' },
+    openshift: { api_host: 'https://api.dev.example.com:6443', token: 't' },
     git: { auto_push: false, token: '' },
     pre_installs: { install_aap: true, aap: { install_target: 'openshift' } },
     components: [],
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         // Install AAP gate satisfied (Discover inventory in helpers + a chosen mode), so the
         // blocks asserted below come from Hub S3 and nothing else.
         install_mode: 'fresh',
@@ -144,7 +144,7 @@ test('Install AAP Review blocks incomplete Hub S3; ready when Secret plan comple
         hub_storage_type: 'S3',
         hub_s3_secret: 'hub-s3-secret',
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     }
@@ -157,14 +157,14 @@ test('Install AAP Review blocks incomplete Hub S3; ready when Secret plan comple
 
   base.component_config.aap.hub_s3_bucket = 'dev-aap-hub';
   base.component_config.aap.hub_s3_region = 'us-east-1';
-  base.component_config.aap.hub_s3_endpoint = 'https://minio-api-minio.apps.ocp-dev.dev.rhlab';
+  base.component_config.aap.hub_s3_endpoint = 'https://minio-api-minio.apps.dev.example.com';
   assert.equal(operationReviewCanContinue('install-aap', base, helpers), true);
   const recap = buildOperationRecap('install-aap', base, helpers);
   assert.match(recap.lines.join('\n'), /Hub S3 endpoint:/);
 
   const redacted = exportPreflightPayload(base, { includeSecrets: false });
   assert.equal(redacted.component_config.aap.hub_s3_secret, 'hub-s3-secret');
-  assert.equal(redacted.component_config.aap.hub_s3_endpoint, 'https://minio-api-minio.apps.ocp-dev.dev.rhlab');
+  assert.equal(redacted.component_config.aap.hub_s3_endpoint, 'https://minio-api-minio.apps.dev.example.com');
   // Name/endpoint are not credential leaves — ensure access keys never appear from this path.
   assert.equal(redacted.component_config.aap['s3-access-key-id'], undefined);
 });

@@ -138,7 +138,7 @@ test('target: refuses ports and addresses the operator has not allowed', () => {
   }
   // Private lab space is allowed: Keycloak normally lives there.
   assert.equal(normalizeKeycloakTarget({ url: 'https://10.1.2.3', realm: 'r' }, POLICY).ok, true);
-  assert.equal(normalizeKeycloakTarget({ url: 'https://192.168.0.5', realm: 'r' }, POLICY).ok, true);
+  assert.equal(normalizeKeycloakTarget({ url: 'https://203.0.113.5', realm: 'r' }, POLICY).ok, true);
   const listed = { ...POLICY, allowedHosts: ['.apps.example.test'] };
   assert.equal(normalizeKeycloakTarget({ url: 'https://keycloak.apps.example.test', realm: 'r' }, listed).ok, true);
   assert.equal(normalizeKeycloakTarget({ url: 'https://evil.example.org', realm: 'r' }, listed).ok, false);

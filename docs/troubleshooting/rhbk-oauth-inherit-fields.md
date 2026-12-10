@@ -19,13 +19,13 @@ The RHBK tab showed fields for options that were not checked, including Realm an
 - RHBK tab shows one Keycloak host and OAuth Effective uses another
 - Client-only still shows install storage, replicas, TLS, or metrics
 - Realm creation fields appear when Realm is unchecked
-- ADO | Deploy RHBK Client succeeded, but Configure OAuth/RHBK failed because the client was not found in realm rhlab
+- ADO | Deploy RHBK Client succeeded, but Configure OAuth/RHBK failed because the client was not found in realm myrealm
 - RHBK hostname is a different cluster than the OAuth hostname
-- RHBK realm field is blank while OAuth realm is rhlab
+- RHBK realm field is blank while OAuth realm is myrealm
 
 ## Root cause
 
-RHBK OpenShift install fields were shown whenever Standalone was off, not when **Install RHBK** was checked. OAuth treated `openshift.oauth_rhbk.keycloak_hostname`, realm, and admin values as overrides of the RHBK connection. A leftover OAuth hostname/realm therefore searched a different Keycloak than `ADO | Deploy RHBK Client`. A blank RHBK realm was filled from the environment name (`Dev`) or `rhlab`, so Client-only could create the client in a realm the operator never typed.
+RHBK OpenShift install fields were shown whenever Standalone was off, not when **Install RHBK** was checked. OAuth treated `openshift.oauth_rhbk.keycloak_hostname`, realm, and admin values as overrides of the RHBK connection. A leftover OAuth hostname/realm therefore searched a different Keycloak than `ADO | Deploy RHBK Client`. A blank RHBK realm was filled from the environment name (`Dev`) or `myrealm`, so Client-only could create the client in a realm the operator never typed.
 
 ## Resolution
 

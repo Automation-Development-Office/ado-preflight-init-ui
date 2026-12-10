@@ -1,6 +1,6 @@
 ---
 component: install-aap-postgres
-keywords: aap postgres, postgresql storageclass, managed postgres, nfs-csi postgres, synology-iscsi, platform_manifest_overrides database, postgres probe timeout, wait for database, create postgresql users
+keywords: aap postgres, postgresql storageclass, managed postgres, nfs-csi postgres, example-iscsi, platform_manifest_overrides database, postgres probe timeout, wait for database, create postgresql users
 status: source-fixed
 ---
 
@@ -47,7 +47,7 @@ A fresh **unified** AAP install normally uses **one managed PostgreSQL** Statefu
 
 1. Install AAP → **General** → **Database Configuration**.
 2. Choose **Managed PostgreSQL**.
-3. **PostgreSQL StorageClass (Optional)** — leave blank to inherit **General** StorageClass; set a value only to override for Postgres (lab: `synology-iscsi-storage`).
+3. **PostgreSQL StorageClass (Optional)** — leave blank to inherit **General** StorageClass; set a value only to override for Postgres (lab: `example-iscsi-storage`).
 4. Resolution order: explicit override → General → leave unset (Operator/cluster default). ADO never invents a class when both are blank.
 5. Set **Database size** (lab: `20Gi`).
 6. Configure Hub content separately (NFS file or S3/MinIO).
@@ -70,17 +70,17 @@ Diagnostic (read-only):
   oc whoami --show-server
 
   echo "===== AAP DATABASE CONFIGURATION ====="
-  oc -n aap-chad get ansibleautomationplatform \
+  oc -n aap get ansibleautomationplatform \
     -o json | jq '.items[] | {
       name: .metadata.name,
       database: .spec.database
     }'
 
   echo "===== POSTGRESQL PODS ====="
-  oc -n aap-chad get pods -o wide | grep -Ei 'postgres|NAME'
+  oc -n aap get pods -o wide | grep -Ei 'postgres|NAME'
 
   echo "===== POSTGRESQL PVCs ====="
-  oc -n aap-chad get pvc -o wide
+  oc -n aap get pvc -o wide
 
   echo "===== AVAILABLE STORAGE CLASSES ====="
   oc get storageclass

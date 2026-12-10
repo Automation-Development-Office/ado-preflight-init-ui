@@ -121,7 +121,7 @@ test('RHBK selected: leftover OpenShift connection overrides are ignored', () =>
 test('two Keycloak hostnames still resolve Client and OAuth to the RHBK target', () => {
   const state = rhbkRun();
   state.component_config.rhbk.hostname = 'keycloak.apps.ocp-dev.example.test';
-  state.component_config.rhbk.realm = 'rhlab';
+  state.component_config.rhbk.realm = 'myrealm';
   Object.assign(state.openshift.oauth_rhbk, {
     keycloak_hostname: 'keycloak.apps.ocp.prod.example.test',
     realm: 'other',
@@ -130,7 +130,7 @@ test('two Keycloak hostnames still resolve Client and OAuth to the RHBK target',
   });
   const settings = resolveOpenShiftOauthSettings(state, WITH_RHBK);
   assert.equal(settings.hostname, 'keycloak.apps.ocp-dev.example.test');
-  assert.equal(settings.realm, 'rhlab');
+  assert.equal(settings.realm, 'myrealm');
   assert.equal(settings.clientId, 'OpenshiftDev');
   assert.deepEqual(validateOidcInputs(state, WITH_RHBK), []);
 });
@@ -406,7 +406,7 @@ test('RHBK checkboxes show only the selected option plus shared connection', () 
 test('import drops leftover OAuth connection overrides when RHBK is selected', () => {
   const state = rhbkRun();
   Object.assign(state.openshift.oauth_rhbk, {
-    keycloak_hostname: 'keycloak.apps.ocp.prod.rhlab',
+    keycloak_hostname: 'keycloak.apps.cluster.example.com',
     realm: 'other',
     admin_user: 'otheradmin',
     admin_password: 'other-pass',
@@ -458,7 +458,7 @@ test('Grafana OIDC inherits issuer from RHBK and does not invent a realm', () =>
   assert.deepEqual(validateGrafanaOidcSettings(state, GRAFANA_WITH_RHBK), []);
 });
 
-test('Grafana OIDC with RHBK and a blank realm fails and does not invent rhlab', () => {
+test('Grafana OIDC with RHBK and a blank realm fails and does not invent myrealm', () => {
   const state = rhbkRun({
     component_options: { openshift: ['oauth_rhbk'], rhbk: ['client'], grafana: ['oidc'] },
     component_config: {
@@ -476,7 +476,7 @@ test('Grafana OIDC with RHBK and a blank realm fails and does not invent rhlab',
   const errors = validateGrafanaOidcSettings(state, GRAFANA_WITH_RHBK);
   assert.equal(kinds(errors).join(','), 'missing-realm');
   assert.match(errors[0].message, /Set the RHBK realm/);
-  assert.equal(errors[0].message.includes('rhlab'), false);
+  assert.equal(errors[0].message.includes('myrealm'), false);
   assert.equal(errors[0].message.includes('Dev'), false);
 });
 

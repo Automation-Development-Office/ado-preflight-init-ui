@@ -60,7 +60,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | PostgreSQL user | `component_config.grafana.postgres_user` | `grafana` | No | — |
 | PostgreSQL password | `component_config.grafana.postgres_password` | — (secret; never shown) | No | — |
 | VM hostname | `component_config.grafana.standalone_hostname` | — | No | — |
-| IP note (inventory) | `component_config.grafana.standalone_ip_note` | `192.168.0.66` (sample value, replace) | No | — |
+| IP note (inventory) | `component_config.grafana.standalone_ip_note` | — | No | — |
 | Admin user | `component_config.grafana.standalone_admin_user` | `admin` | No | — |
 | Admin password | `component_config.grafana.standalone_admin_password` | — (secret; never shown) | No | — |
 | HTTP port | `component_config.grafana.standalone_http_port` | `3000` | No | — |
@@ -137,7 +137,7 @@ Values the bundled collection resolves for `grafana` (`components_defaults` in t
 | `grafana_database_provision` | `true` |
 | `grafana_database_type` | `sqlite` |
 | `grafana_datasource` | `OpenshiftProd` |
-| `grafana_dev_prometheus_url` | `https://thanos-querier-openshift-monitoring.{{ bootstrap_resolve_component_app_…` |
+| `grafana_dev_prometheus_url` | `https://thanos-querier-openshift-monitoring.{{ bootstrap_resolve_comp…` |
 | `grafana_folder` | `Applications` |
 | `grafana_group_cluster_dashboards` | `true` |
 | `grafana_hostname` | `grafana.{{ bootstrap_resolve_component_app_domain }}` |

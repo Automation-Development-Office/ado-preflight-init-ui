@@ -32,7 +32,7 @@ function saved(extra = {}) {
     domain: 'e2e.test',
     aap: {
       enabled: true,
-      hostname: 'https://aap-chad.example',
+      hostname: 'https://aap.example',
       organization: 'DEV',
       admin_password: 'CANARY-es-admin-pw',
       vault_password: 'CANARY-es-vault-pw',
@@ -88,7 +88,7 @@ test('Configure AAP only with a saved VM: the summary lists the AAP operation an
   assert.ok(model.included.every((op) => !/virt/i.test(op.label)), 'the VM is not in the run');
   assert.ok(model.excluded.some((name) => /virt/i.test(name)), 'the VM is listed as saved, not in this run');
   assert.deepEqual(model.targets.map((t) => t.id), ['aap'], 'only the AAP is a target');
-  assert.equal(model.targets[0].value, 'https://aap-chad.example');
+  assert.equal(model.targets[0].value, 'https://aap.example');
 });
 
 test('Configure AAP only: Planned Automation is the reviewed operations, not the saved selection', () => {

@@ -14,7 +14,7 @@ let tmp;
 const CLASSES = [
   { name: 'nfs-csi', default: true, provisioner: 'nfs.csi.k8s.io' },
   { name: 'seaweedfs-rwx', default: false, provisioner: 'seaweedfs-csi-driver' },
-  { name: 'synology-iscsi-storage', default: false, provisioner: 'csi.san.synology.com' }
+  { name: 'example-iscsi-storage', default: false, provisioner: 'csi.example-iscsi.example.com' }
 ];
 
 test.beforeAll(async () => {
@@ -92,7 +92,7 @@ test('Default Storage Class open list shows all three discovered classes while n
   await expect(page.getByTestId('storage-class-select-menu')).toBeVisible({ timeout: 5_000 });
   await expect(page.getByTestId('storage-class-option-nfs-csi')).toBeVisible();
   await expect(page.getByTestId('storage-class-option-seaweedfs-rwx')).toBeVisible();
-  await expect(page.getByTestId('storage-class-option-synology-iscsi-storage')).toBeVisible();
+  await expect(page.getByTestId('storage-class-option-example-iscsi-storage')).toBeVisible();
   await page.screenshot({
     path: 'test-results/focused/storage-class-select-open-all-three.png',
     fullPage: true
@@ -102,6 +102,72 @@ test('Default Storage Class open list shows all three discovered classes while n
   await expect(select.getByRole('combobox')).toHaveValue('seaweedfs-rwx');
   await page.screenshot({
     path: 'test-results/focused/storage-class-select-seaweedfs.png',
+    fullPage: true
+  });
+
+  // Re-open: full list again, selection preserved, menu usable width.
+  await select.getByRole('combobox').click();
+  const menu = page.getByTestId('storage-class-select-menu');
+  await expect(menu).toBeVisible();
+  await expect(page.getByTestId('storage-class-option-nfs-csi')).toBeVisible();
+  await expect(page.getByTestId('storage-class-option-seaweedfs-rwx')).toBeVisible();
+  await expect(page.getByTestId('storage-class-option-example-iscsi-storage')).toBeVisible();
+  const menuBox = await menu.boundingBox();
+  expect(menuBox?.width || 0).toBeGreaterThanOrEqual(200);
+  // No legacy datalist on the AAP Default Storage Class field.
+  await expect(page.locator('datalist[id*="aap-storage"], datalist[id*="aap.storage"]')).toHaveCount(0);
+
+  await page.getByTestId('storage-class-option-example-iscsi-storage').click();
+  await expect(select.getByRole('combobox')).toHaveValue('example-iscsi-storage');
+  await field.getByRole('button', { name: 'Refresh' }).click();
+  await expect(field).toContainText(/3 found/i, { timeout: 10_000 });
+  await expect(select.getByRole('combobox')).toHaveValue('example-iscsi-storage');
+  await page.screenshot({
+    path: 'test-results/focused/storage-class-select-after-refresh-preserve.png',
+    fullPage: true
+  });
+});
+
+test('Default Storage Class stays usable in a narrow Install AAP column', async ({ page }) => {
+  await page.route('**/api/openshift/storageclasses', async (route) => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    return route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ storageClasses: CLASSES, rwxEvidence: {} })
+    });
+  });
+
+  // Import and open Install AAP at desktop width first (narrow nav click is flaky),
+  // then shrink before exercising the storage field layout.
+  await page.setViewportSize({ width: 1280, height: 900 });
+  await page.goto(`${harness.url}/`);
+  await page.getByRole('button', { name: /^Import JSON$/i }).click();
+  await page.locator('input[type="file"][accept="application/json,.json"]').setInputFiles(previewFile());
+  await expect(page.locator('.ado-tool-link', { hasText: 'Install AAP' })).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press('Escape');
+  await page.locator('.ado-tool-link', { hasText: 'Install AAP' }).click();
+  await page.getByRole('button', { name: '2 Configure' }).click();
+  await expect(page.getByText('Default Storage Class')).toBeVisible({ timeout: 15_000 });
+  await page.setViewportSize({ width: 400, height: 900 });
+
+  const field = page.locator('#component_config\\.aap\\.storage-field');
+  await field.getByRole('button', { name: 'Refresh' }).click();
+  await expect(field).toContainText(/3 found/i, { timeout: 10_000 });
+  const select = field.getByTestId('storage-class-select');
+  await expect(select.getByRole('combobox')).toHaveValue('nfs-csi');
+  const selectBox = await select.boundingBox();
+  expect(selectBox?.width || 0).toBeGreaterThanOrEqual(150);
+  await select.getByRole('combobox').click();
+  const menu = page.getByTestId('storage-class-select-menu');
+  await expect(menu).toBeVisible();
+  const menuBox = await menu.boundingBox();
+  expect(menuBox?.width || 0).toBeGreaterThanOrEqual(200);
+  await expect(page.getByTestId('storage-class-option-nfs-csi')).toBeVisible();
+  await expect(page.getByTestId('storage-class-option-seaweedfs-rwx')).toBeVisible();
+  await expect(page.getByTestId('storage-class-option-example-iscsi-storage')).toBeVisible();
+  await page.screenshot({
+    path: 'test-results/focused/storage-class-select-narrow-viewport.png',
     fullPage: true
   });
 });

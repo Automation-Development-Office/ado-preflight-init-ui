@@ -36,7 +36,7 @@ function base({
       provision: []
     },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.dev.example.com:6443',
       oauth_rhbk: { client_id: 'OpenshiftDev' }
     },
     aap,
@@ -130,7 +130,7 @@ test('Configure-only NFS still Run OpenShift Bootstrap', () => {
     options: ['storage_class'],
     extra: {
       openshift: {
-        api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+        api_host: 'https://api.dev.example.com:6443',
         storage_class_nfs: true,
         storage_class_iscsi: false,
         install_nfs_during_bootstrap: true

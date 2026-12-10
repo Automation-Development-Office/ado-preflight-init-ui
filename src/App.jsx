@@ -147,8 +147,8 @@ import PriorRunNotice from './PriorRunNotice.jsx';
 import LeaveOutSavedActions from './LeaveOutSavedActions.jsx';
 import RunScopeSelector from './RunScopeSelector.jsx';
 import {
+  appsDomainAfterClusterChange,
   appsDomainFillWhenIdle,
-  appsDomainFollowingSuggestion,
   appsDomainFromInfrastructure,
   appsDomainState,
   cleanAppsDomain,
@@ -1246,8 +1246,8 @@ function defaultRhbkRealm(source) {
   if (realm) return realm;
   const env = String(source?.environment || 'prod').trim().toLowerCase();
   if (env === 'dev') return 'Dev';
-  if (env === 'prod') return 'rhlab';
-  return env ? env.charAt(0).toUpperCase() + env.slice(1) : 'rhlab';
+  if (env === 'prod') return 'Prod';
+  return env ? env.charAt(0).toUpperCase() + env.slice(1) : '';
 }
 
 function buildRhbkIssuerUrl(source) {
@@ -1548,7 +1548,7 @@ function clearStandaloneWhenComponentsSelected(copy) {
   }
 }
 
-/** Derive https://host/realms/rhlab from OIDC auth/token URLs. */
+/** Derive https://host/realms/<realm> from OIDC auth/token URLs. */
 function keycloakRealmUrlFromOidcUrl(url) {
   const raw = String(url || '').trim();
   if (!raw) return '';
@@ -1582,7 +1582,7 @@ function defaultOnboardKeycloak(aap) {
   return {
     create_groups: false,
     base_url: keycloakBaseUrlFromOidcUrl(authUrl) || '',
-    realm: keycloakRealmNameFromOidcUrl(authUrl) || 'rhlab',
+    realm: keycloakRealmNameFromOidcUrl(authUrl) || '',
     admin_username: 'admin',
     admin_password: '',
     verify_ssl: false
@@ -1735,8 +1735,8 @@ const agentInstallerDefaults = {
   enabled: false,
   profile_name: 'default',
   topology: 'ha',
-  cluster_name: 'ocp-dev',
-  base_domain: 'dev.rhlab',
+  cluster_name: '',
+  base_domain: '',
   // New forms start on the recommended exact 4.22 patch from the shared catalog (not 5.0).
   // A saved or imported value is never replaced by this.
   openshift_version: (recommendedDefaultRelease()?.version || resolveLatestPatch(defaultReleaseMinor())?.version || defaultReleaseMinor()),
@@ -1746,13 +1746,13 @@ const agentInstallerDefaults = {
   platform: 'baremetal',
   publish: 'External',
   network_type: 'OVNKubernetes',
-  machine_network_cidr: '192.168.2.0/24',
+  machine_network_cidr: '',
   cluster_network_cidr: '10.128.0.0/14',
   cluster_network_host_prefix: 24,
   service_network_cidr: '172.30.0.0/16',
-  api_vip: '192.168.2.20',
-  ingress_vip: '192.168.2.21',
-  rendezvous_ip: '192.168.2.10',
+  api_vip: '',
+  ingress_vip: '',
+  rendezvous_ip: '',
   boot_artifacts_base_url: '',
   ntp_sources: '',
   pull_secret: '',
@@ -2104,7 +2104,7 @@ const defaults = {
   // included; prod is selected by default for Contoller JT surveys.
   additional_environments: ['prod'],
   additional_environments_create_group_vars: false,
-  domain: 'prod.rhlab',
+  domain: '',
 
   ansible: {
     verbosity: 0,
@@ -2240,7 +2240,7 @@ const defaults = {
       standalone_admin_user: 'admin',
       standalone_admin_password: '',
       standalone_http_port: 3000,
-      standalone_ip_note: '192.168.0.66',
+      standalone_ip_note: '',
       standalone_rpm_path: '',
       standalone_rpm_url: '',
       standalone_tls_crt: '',
@@ -2380,7 +2380,7 @@ const defaults = {
       inventory_host_filter: '',
       oidc: {
         client_id: 'ado-satellite',
-        realm: 'rhlab',
+        realm: '',
         keycloak_url: '',
         issuer: '',
         client_secret: '',
@@ -2534,7 +2534,7 @@ const defaults = {
       instance_name: 'chad-lab',
       gitlab_host: '',
       catalog_url: '',
-      keycloak_realm: 'rhlab',
+      keycloak_realm: '',
       keycloak_client_id: 'rhdh',
       gitlab_token: '',
       oidc_client_secret: ''
@@ -2559,7 +2559,7 @@ const defaults = {
       standalone_edition: 'ce',
       standalone_http_port: 80,
       standalone_https_port: 443,
-      standalone_ip_note: '192.168.0.65',
+      standalone_ip_note: '',
       standalone_rpm_path: '',
       standalone_rpm_url: '',
       standalone_tls_crt: '',
@@ -2583,12 +2583,12 @@ const defaults = {
       s3_hostname: 'minio.minio.svc',
       s3_port: 9000,
       s3_minio_namespace: 'minio',
-      s3_access_key: 'minioadmin',
+      s3_access_key: '',
       s3_secret_key: '',
       s3_is_secure: false,
       oidc_enabled: true,
       oidc_client_id: 'quay',
-      keycloak_realm: 'rhlab',
+      keycloak_realm: '',
       oidc_client_secret: '',
       fetch_oidc_secret_from_rhbk: true
     },
@@ -2603,7 +2603,7 @@ const defaults = {
       oidc_enabled: true,
       oidc_client_id: 'minio',
       oidc_display_name: 'Keycloak',
-      keycloak_realm: 'rhlab',
+      keycloak_realm: '',
       keycloak_hostname: '',
       keycloak_admin_user: 'admin',
       keycloak_admin_password: '',
@@ -2618,7 +2618,7 @@ const defaults = {
     bookstack: {
       hostname: 'bookstack',
       namespace: 'bookstack',
-      storage_class: 'synology-nfs-csi',
+      storage_class: '',
       route_host: '',
       admin_password: '',
       oidc_enabled: true,
@@ -2718,12 +2718,12 @@ const defaults = {
 
   aap: {
     enabled: true,
-    hostname: 'https://aap-aap.apps.ocp.prod.rhlab',
+    hostname: '',
     version: '27',
     organization: 'ADO',
     inventory: 'ADO-inventory',
     project: 'ADO-project',
-    git_url: 'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git',
+    git_url: '',
     git_branch: 'main',
     execution_environment: 'ee-supported-rhel9',
     vault_credential_name: 'ADO-vault',
@@ -2791,10 +2791,10 @@ const defaults = {
       email: '',
       is_superuser: false
     },
-    galaxy_credentials: buildDefaultGalaxyCredentials('ADO', 'https://aap-aap.apps.ocp.prod.rhlab'),
+    galaxy_credentials: buildDefaultGalaxyCredentials('ADO', ''),
     container_registry_credential: buildDefaultContainerRegistryCredential(
       'ADO',
-      'https://aap-aap.apps.ocp.prod.rhlab'
+      ''
     ),
     additional_credentials: [],
     machine_credential: {
@@ -2813,8 +2813,8 @@ const defaults = {
   },
 
   openshift: {
-    api_host: 'https://api.ocp.prod.rhlab:6443',
-    apps_domain: 'apps.ocp.prod.rhlab',
+    api_host: '',
+    apps_domain: '',
     apps_domain_manual: false,
     skip_tls_verify: true,
     admin_username: 'admin',
@@ -2840,7 +2840,7 @@ const defaults = {
     integrated_registry_default_route: true,
     nfs_server: '',
     nfs_share: '',
-    nfs_storage_class_name: 'synology-nfs-csi',
+    nfs_storage_class_name: '',
     nfs_driver_version: '4.11.0',
     nfs_version: '4.1',
     nfs_create_test_namespace: true,
@@ -2851,7 +2851,7 @@ const defaults = {
     iscsi_dsm_https: false,
     iscsi_dsm_username: '',
     iscsi_dsm_password: '',
-    iscsi_storage_class_name: 'synology-iscsi-storage',
+    iscsi_storage_class_name: '',
     iscsi_location: '/volume1',
     iscsi_is_default: true,
     iscsi_install_snapshotter: true,
@@ -2871,10 +2871,10 @@ const defaults = {
     },
     ldap_auth: {
       idp_name: 'LDAP_IDM',
-      connection_url: 'ldap://idm.server.lab',
+      connection_url: '',
       bind_dn: 'cn=Directory Manager',
       bind_credential: '',
-      users_dn: 'cn=users,cn=accounts,dc=server,dc=lab',
+      users_dn: '',
       username_ldap_attribute: 'uid',
       mapping_method: 'claim',
       insecure: false
@@ -3037,7 +3037,7 @@ class ErrorBoundary extends React.Component {
 
 function App() {
   // Restore browser-local form draft on first paint. Defaults alone look like a
-  // "surviving" env/domain (prod / prod.rhlab) but wipe platforms — do not use
+  // "surviving" env/domain values but wipe platforms — do not use
   // defaults when a draft exists. Bootstrap run state is separate (server APIs).
   const [wizardData, setWizardData] = useState(() => initialWizardFormState(defaults));
   const [quickAction, setQuickAction] = useState(null);
@@ -3270,7 +3270,9 @@ function App() {
   // value the user chose is left alone), whether the field has focus (a cleared field stays empty
   // until the user leaves it), and the result of "Detect from cluster". None of this is saved.
   const appsSuggestionRef = useRef(null);
+  const appsApiHostRef = useRef(null);
   const appsDomainEditingRef = useRef(false);
+  const aapDiscoveryApiHostRef = useRef(null);
   const [appsDomainFocused, setAppsDomainFocused] = useState(false);
   const [appsDomainDetect, setAppsDomainDetect] = useState({ status: 'idle' });
   // Imported connection suggestions the user chose to keep separate (session only).
@@ -5126,22 +5128,35 @@ function App() {
     const previous = appsSuggestionRef.current;
     appsSuggestionRef.current = next;
     const editing = appsDomainEditingRef.current;
+    const previousApiHost = appsApiHostRef.current;
+    const nextApiHost = String(data.openshift?.api_host || '');
+    appsApiHostRef.current = nextApiHost;
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
       if (!copy.openshift) copy.openshift = {};
       let appsChanged = false;
-      // The suggestion moved (API URL or infrastructure domain edited). A value that still equals
-      // the old suggestion follows it; anything the user chose, pasted or imported stays.
-      if (!editing && previous !== null && previous !== next) {
-        const follow = appsDomainFollowingSuggestion({
+      // The suggestion moved (API URL or infrastructure domain edited).
+      // Non-manual apps_domain always tracks the selected OpenShift API host.
+      // Manual overrides are kept only when they still belong to the new cluster;
+      // a previous cluster's override is invalidated (never retained silently).
+      if (!editing && previous !== null && (previous !== next || previousApiHost !== nextApiHost)) {
+        const result = appsDomainAfterClusterChange({
           current: copy.openshift.apps_domain,
-          previous,
-          next
+          manual: copy.openshift.apps_domain_manual === true,
+          previousApiHost,
+          nextApiHost,
+          domain: copy.domain
         });
-        if (follow.followed && follow.changed) {
-          copy.openshift.apps_domain = follow.value;
-          copy.openshift.apps_domain_manual = payloadManualFlag({ value: follow.value, domain: copy.domain });
-          appsChanged = true;
+        if (result.action !== 'unchanged') {
+          if ((copy.openshift.apps_domain || '') !== (result.value || '')
+            || (copy.openshift.apps_domain_manual === true) !== Boolean(result.manual)) {
+            copy.openshift.apps_domain = result.value;
+            copy.openshift.apps_domain_manual = Boolean(result.manual);
+            appsChanged = true;
+          }
+          if (result.action === 'invalidate' && copy.component_config?.aap) {
+            copy.component_config.aap.clean_reinstall_confirm_api_host = '';
+          }
         }
       }
       appsChanged = applyDerivedAppsDomain(copy, { editing }) || appsChanged;
@@ -5157,6 +5172,28 @@ function App() {
     data.component_apps?.rhel,
     data.component_config?.dev_hub?.instance_name
   ]);
+
+  // Cluster change invalidates Install AAP discovery / cleanup authorization for the prior API.
+  useEffect(() => {
+    const apiHost = String(data.openshift?.api_host || '').trim();
+    const prev = aapDiscoveryApiHostRef.current;
+    aapDiscoveryApiHostRef.current = apiHost;
+    if (prev === null || prev === apiHost) return;
+    setAapInstallDiscovery({
+      busy: false,
+      error: '',
+      inventory: null,
+      recommended: null,
+      cleanupPlan: null,
+      readiness: null,
+      cleanupBusy: false,
+      cleanupResult: null,
+      cleanupHistory: []
+    });
+    setAapInstallGuidedStage(null);
+    setAapInstallContinueAcknowledged(false);
+    setAapInstallVerify(null);
+  }, [data.openshift?.api_host]);
 
   useEffect(() => {
     if (!isRhbkSelected(data)) return;
@@ -5275,8 +5312,8 @@ function App() {
 
   /**
    * Typing, pasting, replacing and clearing the whole field all work: while the user types only
-   * whitespace is dropped (never a dot, which is what used to make "apps.ocp-dev.dev.rhlab"
-   * impossible to type past "apps.ocp-dev"). The full value is cleaned and validated on blur.
+   * whitespace is dropped (never a dot, which is what used to make "apps.cluster.example.com"
+   * impossible to type past "apps.dev"). The full value is cleaned and validated on blur.
    */
   const setOpenShiftAppsDomain = value => {
     // Whatever "Detect from cluster" said about the earlier value no longer describes this one.
@@ -7504,7 +7541,7 @@ function App() {
           payload.openshift.nfs_server = nfsServer;
           payload.openshift.nfs_share = nfsShare;
           if (!String(payload.openshift.nfs_storage_class_name || '').trim()) {
-            payload.openshift.nfs_storage_class_name = 'synology-nfs-csi';
+            payload.openshift.nfs_storage_class_name = '';
           }
           if (payload.openshift.nfs_version != null && String(payload.openshift.nfs_version).trim() !== '') {
             payload.openshift.nfs_version = normalizeNfsVersion(payload.openshift.nfs_version, {
@@ -11664,11 +11701,14 @@ function App() {
         ? 'none'
         : 'default';
     const placeholder = fieldOptions.placeholder
-      || (prefer === 'block' ? 'synology-iscsi-storage' : (prefer === 'none' ? '' : 'nfs-csi'));
+      || (prefer === 'block' ? 'block-storage-class' : (prefer === 'none' ? '' : 'storage-class-name'));
+    // Full-row width: span-6 beside Refresh crushed the combobox to ~10px in the
+    // Install AAP column and made the open list unreadable even with 3 classes loaded.
+    const span = Number(fieldOptions.span) > 0 ? Number(fieldOptions.span) : 12;
     return (
-      <GridItem span={6}>
+      <GridItem span={span}>
         <FormGroup id={`${path}-field`} tabIndex={-1} label={labelWithHelp(label, help, '', path)}>
-          <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
             <StorageClassSelect
               id={`${path}-input`}
               aria-label={label}
@@ -11784,7 +11824,7 @@ function App() {
     client: 'Client ID. Example: openshift-console.',
     clientName: 'Human-readable client name. Example: OpenShift Console.',
     redirectUris: 'Allowed redirect URIs. Most apps use https://<hostname>/*. OpenShift oauth-server requires the exact callback https://oauth-openshift.<apps_domain>/oauth2callback/<IdP name> with no trailing /*.',
-    webOrigins: 'Allowed browser origins. Example: https://console-openshift-console.apps.ocp.prod.rhlab.',
+    webOrigins: 'Allowed browser origins. Example: https://console-openshift-console.apps.cluster.example.com.',
     idpName: 'Display name for the identity provider. Example: GitLab.',
     idpAlias: 'Identity provider alias used in URLs. Example: gitlab.',
     idpProvider: 'Provider type. Example: oidc or saml.',
@@ -11800,10 +11840,10 @@ function App() {
     description: 'Optional description for the generated client scope.',
     federationName: 'Federation provider name. Example: IDM LDAP.',
     federationProvider: 'Federation provider type. Example: ldap.',
-    ldapUrl: 'LDAP URL. Example: ldap://idm.server.lab.',
-    bindDn: 'Bind DN for LDAP lookups. Example: uid=svc-keycloak,cn=users,cn=accounts,dc=server,dc=lab.',
+    ldapUrl: 'LDAP URL. Example: ldap://idm.example.com.',
+    bindDn: 'Bind DN for LDAP lookups. Example: uid=svc-keycloak,cn=users,cn=accounts,dc=example,dc=com.',
     bindPassword: 'LDAP bind password. Stored in vault output.',
-    usersDn: 'LDAP users DN. Example: cn=users,cn=accounts,dc=server,dc=lab.',
+    usersDn: 'LDAP users DN. Example: cn=users,cn=accounts,dc=example,dc=com.',
     userAttribute: 'User attribute used for the token claim. Example: memberOf.',
     tokenClaimType: 'Token claim type. Example: String or JSON.',
     standaloneZip: (
@@ -11819,22 +11859,22 @@ function App() {
     standaloneZipSource: (
       <>
         <p><strong>HTTP / Satellite URL:</strong> Keycloak host downloads the zip (example
-        <code>http://sat.server.lab/pub/rhbk-26.6.5.zip</code>).</p>
+        <code>http://satellite.example.com/pub/rhbk-26.6.5.zip</code>).</p>
         <p><strong>Git repo:</strong> Keycloak host clones the repo and uses the zip path inside it.</p>
         <p><strong>Upload:</strong> stage zip into bootstrap <code>files/</code>; Contoller copies it to the host.</p>
       </>
     ),
-    standaloneZipUrl: 'HTTP(S) URL the Keycloak host can reach. Satellite example: http://sat.server.lab/pub/rhbk.zip',
+    standaloneZipUrl: 'HTTP(S) URL the Keycloak host can reach. Satellite example: http://satellite.example.com/pub/rhbk.zip',
     standaloneZipGitRepo: 'Git clone URL containing the RHBK zip. Example: https://gitlab.example.com/lab/rhbk-artifacts.git',
     standaloneZipGitPath: 'Path to the zip inside the repo. Example: rhbk-26.6.5.zip or dist/rhbk.zip',
     standaloneZipGitBranch: 'Optional branch or tag. Default: repo default branch.'
   };
 
   const idmHelp = {
-    hostname: 'Primary IdM server hostname. Example: idm-trust.dev.rhlab.',
-    domain: 'DNS domain for IdM. Example: dev.rhlab.',
-    realm: 'Kerberos realm, usually the domain in uppercase. Example: DEV.RHLAB.',
-    replicaHostname: 'Replica host to install when IdM Replica Install is selected. Example: idm-replica.server.lab.',
+    hostname: 'Primary IdM server hostname. Example: idm.example.com.',
+    domain: 'DNS domain for IdM. Example: example.com.',
+    realm: 'Kerberos realm, usually the domain in uppercase. Example: EXAMPLE.COM.',
+    replicaHostname: 'Replica host to install when IdM Replica Install is selected. Example: idm-replica.example.com.',
     replicaDns: 'Install integrated DNS services on the replica.',
     replicaCa: 'Install certificate services on the replica.',
     dnsForwarders: 'Configure automatic DNS forwarders for IdM DNS.',
@@ -11845,7 +11885,7 @@ function App() {
     directoryManagerPassword: 'Directory Manager password. Stored in generated vault files.',
     adDomain: 'Active Directory DNS domain / forest. Example: ad.lab.',
     adDcHostname: 'AD domain controller FQDN. Example: adwindows.ad.lab.',
-    adDcIp: 'AD domain controller IP used for IdM DNS forward zone. Example: 192.168.0.61.',
+    adDcIp: 'AD domain controller IP used for IdM DNS forward zone.',
     adAdmin: 'AD Domain Admin used by ipa trust-add. Example: Administrator.',
     adAdminPassword: 'AD Domain Admin password. Stored in vault_ad_trust_admin_password.',
     adTwoWay: 'Two-way trust requires AD DNS to resolve the IdM domain (conditional forwarder to the IdM IP). One-way still lets AD users access IdM/Linux.',
@@ -11857,14 +11897,14 @@ function App() {
   const rhelHelp = {
     complianceProfile: 'Compliance profile used by generated RHEL compliance jobs. Example: PCI-DSS.',
     stigProfile: 'STIG profile used by generated RHEL hardening jobs. Example: RHEL 9 STIG.',
-    hostname: 'Primary RHEL host to include in the RHEL inventory. Example: rhel01.server.lab.',
-    hosts: 'Additional RHEL hosts, one per line. Example: rhel02.server.lab.'
+    hostname: 'Primary RHEL host to include in the RHEL inventory. Example: rhel01.example.com.',
+    hosts: 'Additional RHEL hosts, one per line. Example: rhel02.example.com.'
   };
 
   const patchingHelp = {
     inventoryMode: `Choose whether bootstrap should create ${(data.aap?.organization || 'ADO')}-RHEL-Inventory or point patching job templates at an inventory that already exists in AAP.`,
     inventoryName: 'Exact AAP inventory name to reuse. Example: Lab-Managed-Hosts. Bootstrap will not create this inventory or add hosts to it.',
-    hostname: `Primary managed host for patching jobs. Added to ${(data.aap?.organization || 'ADO')}-RHEL-Inventory. Example: rhel01.server.lab.`,
+    hostname: `Primary managed host for patching jobs. Added to ${(data.aap?.organization || 'ADO')}-RHEL-Inventory. Example: rhel01.example.com.`,
     hosts: `Additional managed hosts for patching, one per line. These are created in ${(data.aap?.organization || 'ADO')}-RHEL-Inventory so Register Host / Patch Host job templates have targets.`
   };
 
@@ -11880,7 +11920,7 @@ function App() {
   };
 
   const openshiftVirtHelp = {
-    apiHost: 'OpenShift API server URL for the virtualization cluster. Example: https://api.ocp.prod.rhlab:6443.',
+    apiHost: 'OpenShift API server URL for the virtualization cluster. Example: https://api.cluster.example.com:6443.',
     apiToken: 'OpenShift token used to create the VM. Stored in generated vault files.',
     skipTls: 'Skip OpenShift API certificate validation for self-signed or lab certificates.',
     sshPublicKey: 'SSH public key (ssh-rsa / ssh-ed25519), not a private key. Attached to the VM job template and added to launch-time cloud-init.',
@@ -11888,7 +11928,7 @@ function App() {
     namespace: 'OpenShift namespace for the VM. Example: ado-built-vm.',
     dataSource: 'KubeVirt DataSource name (usually rhel9) in the OS images namespace.',
     cpuMemory: 'Use instance type custom to apply CPU cores and memory below.',
-    disk: 'Root disk size and StorageClass. Example: 40Gi on synology-nfs-csi.',
+    disk: 'Root disk size and StorageClass. Example: 40Gi on a cluster StorageClass.',
     networkMode: 'masquerade uses the pod network. bridge attaches a Multus NAD for LAN IPs (lab: br-ex-network).',
     multus: 'NetworkAttachmentDefinition as namespace/name. Example: ado-built-vm/br-ex-network.',
     staticIp: 'Optional guest static IPv4 for bridge networking. Leave blank for DHCP / cloud-init default.',
@@ -11901,7 +11941,7 @@ function App() {
     guestOsVersion: 'Boot image (DataSource) for the chosen operating system. Choosing one also sets its VM preference.',
     series: 'Instance type series provided by OpenShift Virtualization. General Purpose (U series) fits most VMs.',
     size: 'Instance type size with its CPU and memory.',
-    storageClass: 'StorageClass for the VM root disk. Discovered classes are suggested; the cluster default is shown after discovery. Example: synology-nfs-csi.',
+    storageClass: 'StorageClass for the VM root disk. Discovered classes are suggested; the cluster default is shown after discovery.',
     prerequisite: 'Read-only check of the OpenShift Virtualization operator and its HyperConverged resource on the cluster above. It never installs or changes anything. Installing OpenShift Virtualization is done with the OpenShift Virtualization component under the OpenShift platform.'
   };
 
@@ -11914,8 +11954,8 @@ function App() {
   };
 
   const openshiftHelp = {
-    apiHost: 'OpenShift API server URL. Example: https://api.ocp.prod.rhlab:6443.',
-    appsDomain: 'Autofilled as apps.<Base Infrastructure Domain>. Example: ocp.prod.rhlab → apps.ocp.prod.rhlab. Edit to override; matching the default tracks the base domain again.',
+    apiHost: 'OpenShift API server URL. Example: https://api.cluster.example.com:6443.',
+    appsDomain: 'Autofilled from the OpenShift API URL as apps.<cluster>. Edit to override; matching the suggestion tracks the API host again.',
     skipTls: 'Skip OpenShift API certificate validation for self-signed or lab certificates.',
     token: (
       <div>
@@ -11934,7 +11974,7 @@ echo $TOKEN
     certSource: 'Certificate source used by cert-manager automation: custom certificate, IdM ACME, or AWS PCA.',
     tlsCrt: 'PEM-formatted TLS certificate for the custom certificate source.',
     tlsKey: 'PEM-formatted TLS private key for the custom certificate source.',
-    idmAcmeDirectoryUrl: 'ACME directory URL from IdM. Example: https://idm.server.lab/acme/directory.',
+    idmAcmeDirectoryUrl: 'ACME directory URL from IdM. Example: https://idm.example.com/acme/directory.',
     idmCaBundleFile: 'Path to the IdM CA bundle file used to trust the ACME endpoint.',
     idmCaBundleUpload: 'Upload IdM /etc/ipa/ca.crt. Bootstrap writes it under files/certs/ and embeds the PEM for Contoller jobs.',
     awspcaNamespace: 'Kubernetes namespace for AWS PCA issuer resources. Example: cert-manager.',
@@ -11952,9 +11992,9 @@ echo $TOKEN
     bannerText: 'Text shown in the console banner. Example: Production cluster - approved changes only.',
     bannerBackgroundColor: 'Console banner background color. Example: #1f7a1f.',
     bannerTextColor: 'Console banner text color. Example: #ffffff.',
-    nfsServer: 'NFS server hostname or IP for the CSI StorageClass. Example: 192.168.0.6.',
+    nfsServer: 'NFS server hostname or IP for the CSI StorageClass.',
     nfsShare: 'NFS export path. Example: /volume1/openshift.',
-    nfsStorageClass: 'StorageClass name to create. Default: synology-nfs-csi. App forms can Refresh discovered class names after install. If you change NFS version, use a new name (for example nfs-csi-v3) - existing StorageClass mountOptions are not updated in place.',
+    nfsStorageClass: 'StorageClass name to create. Leave blank until you choose a name. App forms can Refresh discovered class names after install. If you change NFS version, use a new name (for example nfs-csi-v3) — existing StorageClass mountOptions are not updated in place.',
     nfsVersion: (
       <div>
         <p>
@@ -11983,17 +12023,17 @@ echo $TOKEN
         </p>
       </div>
     ),
-    iscsiDsmHost: 'Synology DSM IP or hostname for iSCSI CSI. Example: 192.168.0.6.',
+    iscsiDsmHost: 'DSM / storage array IP or hostname for iSCSI CSI.',
     iscsiDsmUser: 'DSM username with storage admin rights. Stored in vault.',
     iscsiDsmPassword: 'DSM password. Stored in vault.',
-    iscsiStorageClass: 'StorageClass name to create. Default: synology-iscsi-storage.',
-    agentClusterName: 'OpenShift cluster name used in install-config metadata. Example: ocp-dev.',
-    agentBaseDomain: 'Base DNS domain for the cluster. Example: dev.rhlab.',
+    iscsiStorageClass: 'StorageClass name to create. Leave blank until you choose a name.',
+    agentClusterName: 'OpenShift cluster name used in install-config metadata. Example: ocp-cluster.',
+    agentBaseDomain: 'Base DNS domain for the cluster. Example: cluster.example.com.',
     agentPullSecret: 'Red Hat pull secret JSON. Paste it here, or upload the pull-secret file.',
     agentTrustBundle: 'PEM CA bundle added to install-config.yaml. Paste it here, or upload a .pem or .crt file.',
     agentSshKey: 'Public SSH key for the core user. Paste it here, or upload a .pub file. Example: ssh-ed25519 AAAA...',
     agentVip: 'Virtual IP address inside the machine network CIDR.',
-    agentNetworkCidr: 'CIDR block used by bare metal nodes. Example: 192.168.2.0/24.',
+    agentNetworkCidr: 'CIDR block used by bare metal nodes. Example: 192.0.2.0/24.',
     agentRendezvousIp: 'IP address of the first control-plane host used by the agent installer.',
     agentNodeStatic: 'Static networking writes NMState config into agent-config.yaml. DHCP uses the MAC/interface only.',
     agentMac: 'Type 12 hex digits (112233445566) or colon-separated (11:22:33:44:55:66). Colons are added automatically when missing.',
@@ -13227,8 +13267,7 @@ replace: console=tty0`}</pre>
                 BookStack / NetBox / Quay / MinIO / Dev Hub fields. GitLab is not added
                 automatically: no GitLab OIDC role consumes a Keycloak client. Grafana
                 is not added automatically when Grafana OIDC is disabled. OpenShift
-                requires the OpenShift OIDC option and uses the exact callback
-                /oauth2callback/&lt;IdP name&gt; (default Keycloak). Quay here is UI
+                requires the OpenShift OIDC option and uses the exact callback /oauth2callback/&lt;IdP name&gt; (default Keycloak). Quay here is UI
                 login, not MinIO S3. Create/manage defaults to Yes (ADO creates or
                 updates the client). Set it to No to use an existing client with this
                 ID without create, update, or delete in Keycloak.
@@ -13427,7 +13466,7 @@ replace: console=tty0`}</pre>
         ? 'Standalone / RHEL is selected, so RHBK uses the RHEL VM install. OpenShift operator fields stay hidden.'
         : platformInstallMode(data, 'rhbk') === 'openshift'
           ? 'OpenShift is selected, so RHBK uses the OpenShift install. The standalone VM option stays hidden. Check Install RHBK to deploy Keycloak; leave it unchecked for an existing Keycloak.'
-          : 'Select which RHBK (Keycloak) resources to configure. Check Install RHBK to deploy Keycloak. Choose Standalone for the RHEL VM zip install (ADO | Install RHBK Standalone) — that hides the OpenShift operator fields. Wire inventory host keycloak-ado / 192.168.0.64 and a machine credential.')}
+          : 'Select which RHBK (Keycloak) resources to configure. Check Install RHBK to deploy Keycloak. Choose Standalone for the RHEL VM zip install (ADO | Install RHBK Standalone) — that hides the OpenShift operator fields. Wire the Keycloak inventory host and a machine credential.')}
       {showExistingConnection && (
         <div style={{ marginTop: '12px', marginBottom: '12px', padding: '14px', border: `1px solid ${borderColor}`, borderRadius: '6px' }}>
           <div style={{ fontWeight: 700, marginBottom: '8px' }}>Existing Keycloak connection</div>
@@ -14550,7 +14589,7 @@ replace: console=tty0`}</pre>
   };
 
   const satelliteHelp = {
-    hostname: 'Satellite server hostname or URL. Example: sat.server.lab or https://sat.server.lab. Hostnames are normalized to https:// for generated Satellite config.',
+    hostname: 'Satellite server hostname or URL. Example: satellite.example.com or https://satellite.example.com. Hostnames are normalized to https:// for generated Satellite config.',
     organization: 'Satellite organization used for activation keys, content, and inventory. Example: Lab.',
     activationKey: 'Activation key used when registering RHEL hosts to Satellite. Example: rhel-9.',
     deploymentVersion: 'Satellite deployment version used for install and repository labels. Example: 6.19.',
@@ -14575,11 +14614,11 @@ replace: console=tty0`}</pre>
     overwriteVars: 'Allow the inventory sync to update variables on existing AAP hosts.',
     updateOnLaunch: 'Run a Satellite inventory sync automatically when a job using this inventory launches.',
     skipTls: 'Disable Satellite certificate validation for self-signed or lab certificates.',
-    oidc: 'Create Keycloak client ado-satellite in realm rhlab and enable Satellite external login (OIDC). Uses the existing RHBK client role.',
-    oidcKeycloakUrl: 'Keycloak base URL. Example: https://keycloak.apps.ocp.prod.rhlab',
-    oidcRealm: 'Existing Keycloak realm. Lab default: rhlab.',
-    oidcClientId: 'Confidential OIDC client id created in Keycloak. Lab default: ado-satellite.',
-    oidcIssuer: 'OIDC issuer URL. Example: https://keycloak.apps.ocp.prod.rhlab/realms/rhlab',
+    oidc: 'Create Keycloak client ado-satellite in the configured realm and enable Satellite external login (OIDC). Uses the existing RHBK client role.',
+    oidcKeycloakUrl: 'Keycloak base URL. Example: https://keycloak.apps.cluster.example.com',
+    oidcRealm: 'Existing Keycloak realm name.',
+    oidcClientId: 'Confidential OIDC client id created in Keycloak. Example: ado-satellite.',
+    oidcIssuer: 'OIDC issuer URL. Example: https://keycloak.apps.cluster.example.com/realms/myrealm',
     oidcClientSecret: 'Optional. Leave empty to fetch the client secret from Keycloak after create.',
     oidcAdminUser: 'Keycloak admin user used by infra.automation_development_office.rhbk_client. Example: admin.',
     oidcAdminPassword: 'Keycloak admin password. Stored in generated vault files.',
@@ -14942,7 +14981,7 @@ replace: console=tty0`}</pre>
       <Grid hasGutter>
         <GridItem span={12}>
           <p style={{ color: mutedTextColor, marginTop: 0 }}>
-            Creates confidential client <code>ado-satellite</code> in existing realm <code>rhlab</code>
+            Creates confidential client <code>ado-satellite</code> in the configured Keycloak realm
             using <code>infra.automation_development_office.rhbk_client</code>, then enables Satellite external login.
           </p>
         </GridItem>
@@ -15098,7 +15137,7 @@ replace: console=tty0`}</pre>
                 <div style={{ fontWeight: 700, marginTop: '8px' }}>Active Directory trust</div>
                 <p style={{ color: mutedTextColor, marginTop: '4px', marginBottom: 0 }}>
                   Creates a two-way IdM↔AD trust. On AD DNS, add a conditional forwarder for the IdM domain
-                  (for example <code>dev.rhlab</code> → IdM IP) before or after running the job.
+                  (for example <code>example.com</code> → IdM IP) before or after running the job.
                 </p>
               </GridItem>
               {renderTextField('AD Domain', 'component_config.idm.ad_domain', 'text', idmHelp.adDomain)}
@@ -16357,7 +16396,7 @@ replace: console=tty0`}</pre>
                     default: Boolean(sc.default)
                   }))}
                   onChange={(next) => set('component_config.openshift_virt.storage_class', next)}
-                  placeholder="nfs-csi"
+                  placeholder="Select or type a StorageClass"
                 />
                 {storageClassProvenance && (
                   <div style={{ marginTop: 4 }}><ProvenanceLabel kind={storageClassProvenance} /></div>
@@ -16437,10 +16476,10 @@ replace: console=tty0`}</pre>
             </GridItem>
             {useStaticIp && (
               <>
-                {renderTextField('Static IP address', 'component_config.openshift_virt.static_ip', 'text', 'Example: 192.168.0.90')}
+                {renderTextField('Static IP address', 'component_config.openshift_virt.static_ip', 'text', 'Example: 192.0.2.90')}
                 {renderTextField('Prefix length', 'component_config.openshift_virt.prefix_length', 'number', 'Example: 24')}
-                {renderTextField('Gateway', 'component_config.openshift_virt.gateway', 'text', 'Example: 192.168.0.1')}
-                {renderTextField('DNS servers', 'component_config.openshift_virt.dns_servers', 'text', 'Comma-separated. Example: 192.168.0.60')}
+                {renderTextField('Gateway', 'component_config.openshift_virt.gateway', 'text', 'Example: 192.0.2.1')}
+                {renderTextField('DNS servers', 'component_config.openshift_virt.dns_servers', 'text', 'Comma-separated DNS servers for the guest.')}
               </>
             )}
           </Grid>
@@ -17554,7 +17593,7 @@ replace: console=tty0`}</pre>
           <TextInput
             value={data.openshift.nfs_server || ''}
             onChange={(_, v) => set('openshift.nfs_server', v)}
-            placeholder="192.168.0.6"
+            placeholder=""
           />
         </FormGroup>
       </GridItem>
@@ -17571,7 +17610,7 @@ replace: console=tty0`}</pre>
         <FormGroup label={labelWithHelp('StorageClass name', openshiftHelp.nfsStorageClass)}>
           <div style={{ display: 'flex', gap: '8px' }}>
             <TextInput
-              value={data.openshift.nfs_storage_class_name || 'synology-nfs-csi'}
+              value={data.openshift.nfs_storage_class_name || ''}
               onChange={(_, v) => set('openshift.nfs_storage_class_name', v)}
             />
             <Button
@@ -17712,7 +17751,7 @@ replace: console=tty0`}</pre>
           <TextInput
             value={data.openshift.iscsi_dsm_host || ''}
             onChange={(_, v) => set('openshift.iscsi_dsm_host', v)}
-            placeholder="192.168.0.6"
+            placeholder=""
           />
         </FormGroup>
       </GridItem>
@@ -17755,7 +17794,7 @@ replace: console=tty0`}</pre>
       <GridItem span={6}>
         <FormGroup label={labelWithHelp('StorageClass name', openshiftHelp.iscsiStorageClass)}>
           <TextInput
-            value={data.openshift.iscsi_storage_class_name || 'synology-iscsi-storage'}
+            value={data.openshift.iscsi_storage_class_name || ''}
             onChange={(_, v) => set('openshift.iscsi_storage_class_name', v)}
           />
         </FormGroup>
@@ -18899,7 +18938,7 @@ replace: console=tty0`}</pre>
                       type="text"
                       value={config.boot_artifacts_base_url || ''}
                       onChange={(_, value) => setAgentInstaller('boot_artifacts_base_url', value)}
-                      placeholder="http://192.168.0.62"
+                      placeholder="http://registry.example.com:5000"
                     />
                     <div style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
                       Optional. When set, openshift-install can write an iPXE script that points at exactly this location.
@@ -20087,7 +20126,7 @@ replace: console=tty0`}</pre>
         <p style={{ color: mutedTextColor, marginBottom: '12px' }}>
           IdM / LDAP settings written to <code>vault_*ldap*</code> as <code>ldap_config</code>
           for the OpenShift LDAP identity provider job. Defaults match lab IdM
-          (<code>idm.server.lab</code>).
+          (<code>idm.example.com</code>).
         </p>
         <Grid hasGutter>
           {renderTextField(
@@ -20100,7 +20139,7 @@ replace: console=tty0`}</pre>
             'LDAP connection URL',
             'openshift.ldap_auth.connection_url',
             'text',
-            'Example: ldap://idm.server.lab or ldaps://idm.server.lab'
+            'Example: ldap://idm.example.com or ldaps://idm.example.com'
           )}
           {renderTextField(
             'Bind DN',
@@ -20224,7 +20263,7 @@ replace: console=tty0`}</pre>
             {quay.oidc_enabled !== false && (
               <>
                 {renderTextField('OIDC client ID', 'component_config.quay.oidc_client_id', 'text', 'Default: quay')}
-                {renderTextField('Keycloak realm', 'component_config.quay.keycloak_realm', 'text', 'Default: rhlab')}
+                {renderTextField('Keycloak realm', 'component_config.quay.keycloak_realm', 'text', 'Required when OIDC is enabled. Enter your Keycloak realm name.')}
                 <GridItem span={12}>
                   <Checkbox
                     id="quay-fetch-oidc-secret"
@@ -20381,7 +20420,7 @@ replace: console=tty0`}</pre>
                       'Realm (required)',
                       'component_config.minio.keycloak_realm',
                       'text',
-                      'Default: rhlab'
+                      'Required when OIDC is enabled. Enter your Keycloak realm name.'
                     )}
                     {renderTextField(
                       'Keycloak admin user (required)',
@@ -21014,7 +21053,7 @@ replace: console=tty0`}</pre>
       requestApplyQuickAction();
       return;
     }
-    // Keep Default Storage Class explicit so Step 5 does not see a blank while the form showed nfs-csi.
+    // Keep Default Storage Class explicit so Step 5 matches the form (empty until chosen/discovered).
     if (action === 'install-aap' && draft?.component_config?.aap) {
       if (!String(draft.component_config.aap.storage || '').trim()) {
         draft.component_config.aap.storage = AAP_INSTALL_COMPONENT_DEFAULTS.storage;
@@ -22496,7 +22535,7 @@ replace: console=tty0`}</pre>
                             {renderStorageClassField(
                               'Default Storage Class',
                               'component_config.aap.storage',
-                              'Fallback for Hub file storage when Override is off. Not used for managed PostgreSQL. Default nfs-csi.'
+                              'Fallback for Hub file storage when Override is off. Not used for managed PostgreSQL. Discover or choose a StorageClass from the selected cluster.'
                             )}
                             <GridItem span={12}>
                               <Checkbox
@@ -24443,7 +24482,7 @@ replace: console=tty0`}</pre>
           'text',
           'Optional catalog-info.yaml URL in GitLab.'
         )}
-        {renderTextField('Keycloak realm', 'component_config.dev_hub.keycloak_realm', 'text', 'Example: rhlab')}
+        {renderTextField('Keycloak realm', 'component_config.dev_hub.keycloak_realm', 'text', 'Example: myrealm')}
         {renderTextField('Keycloak client ID', 'component_config.dev_hub.keycloak_client_id', 'text', 'Default: rhdh')}
         <GridItem span={6}>
           <FormGroup label={labelWithHelp(
@@ -24598,7 +24637,7 @@ replace: console=tty0`}</pre>
           ? 'Standalone / RHEL is selected, so GitLab uses the RHEL Omnibus install. OpenShift operator fields stay hidden.'
           : platformInstallMode(data, 'gitlab') === 'openshift'
             ? 'OpenShift is selected, so GitLab uses the OpenShift install. The standalone VM option stays hidden.'
-            : 'Choose Standalone for the RHEL Omnibus install (ADO | Install GitLab Standalone) — inventory host gitlab-ado / 192.168.0.65. Standalone hides OpenShift operator fields.'
+            : 'Choose Standalone for the RHEL Omnibus install (ADO | Install GitLab Standalone) — inventory host for GitLab. Standalone hides OpenShift operator fields.'
       )}
       {!showStandalone && (
       <Grid hasGutter>
@@ -28511,7 +28550,7 @@ ${vaultYaml}
                           {' '}
                           /
                           {' '}
-                          <code>aap-chad</code>
+                          <code>aap</code>
                           {' '}
                           style installs).
                         </div>
@@ -28584,13 +28623,13 @@ ${vaultYaml}
                             'AAP CR name',
                             'component_config.aap_hub_harden.aap_name',
                             'text',
-                            'AnsibleAutomationPlatform CR. Leave blank to discover (aap, aap-chad, …).'
+                            'AnsibleAutomationPlatform CR. Leave blank to discover (for example aap).'
                           )}
                           {renderTextField(
                             'Hub CR name',
                             'component_config.aap_hub_harden.hub_name',
                             'text',
-                            'AutomationHub CR. Leave blank to discover (aap-hub, aap-chad-hub, …).'
+                            'AutomationHub CR. Leave blank to discover (for example aap-hub).'
                           )}
                         </>
                       )}
@@ -29115,7 +29154,7 @@ ${vaultYaml}
                               <TextInput
                                 value={data.aap.auth.keycloak_oidc.authorization_url || ''}
                                 onChange={(_, v) => set('aap.auth.keycloak_oidc.authorization_url', v)}
-                                placeholder="https://keycloak.apps.ocp.prod.rhlab/realms/rhlab/protocol/openid-connect/auth"
+                                placeholder="https://keycloak.apps.cluster.example.com/realms/myrealm/protocol/openid-connect/auth"
                               />
                             </FormGroup>
                           </GridItem>
@@ -29124,7 +29163,7 @@ ${vaultYaml}
                               <TextInput
                                 value={data.aap.auth.keycloak_oidc.access_token_url || ''}
                                 onChange={(_, v) => set('aap.auth.keycloak_oidc.access_token_url', v)}
-                                placeholder="https://keycloak.apps.ocp.prod.rhlab/realms/rhlab/protocol/openid-connect/token"
+                                placeholder="https://keycloak.apps.cluster.example.com/realms/myrealm/protocol/openid-connect/token"
                               />
                             </FormGroup>
                           </GridItem>
@@ -29387,7 +29426,7 @@ ${vaultYaml}
                                     <TextInput
                                       value={data.aap.onboard.keycloak.base_url || ''}
                                       onChange={(_, v) => set('aap.onboard.keycloak.base_url', v)}
-                                      placeholder="https://keycloak.apps.ocp.prod.rhlab"
+                                      placeholder="https://keycloak.apps.cluster.example.com"
                                     />
                                   </FormGroup>
                                 </GridItem>
@@ -29396,7 +29435,7 @@ ${vaultYaml}
                                     <TextInput
                                       value={data.aap.onboard.keycloak.realm || ''}
                                       onChange={(_, v) => set('aap.onboard.keycloak.realm', v)}
-                                      placeholder="rhlab"
+                                      placeholder="myrealm"
                                     />
                                   </FormGroup>
                                 </GridItem>
@@ -30587,7 +30626,7 @@ ${vaultYaml}
                     || aapCfgGuide.postgres_storage,
                   hubStorage: aapCfgGuide.hub_storage_type === 'S3'
                     ? 'S3'
-                    : (resolveAapHubFileStorageClass(aapCfgGuide) || aapCfgGuide.storage || 'nfs-csi'),
+                    : (resolveAapHubFileStorageClass(aapCfgGuide) || aapCfgGuide.storage || ''),
                   operatorPodsPresent: operatorPresent,
                   cleanupVerified: aapInstallDiscovery.cleanupResult?.cleanupVerified === true
                     || guidedStage === AAP_INSTALL_GUIDED_STAGES.ready

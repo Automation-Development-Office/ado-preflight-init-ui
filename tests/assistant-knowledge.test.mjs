@@ -152,7 +152,7 @@ test('OpenShift OIDC Keycloak TLS, realm, and client errors hit the same entry',
   const follow = answerQuestion('What about a realm that does not exist?', docs, history);
   assert.equal(follow.topic, 'openshift-oidc-keycloak-read');
   assert.match(follow.answer, /does not create/i);
-  const client = answerQuestion("Keycloak client 'OpenshiftDev' not found in realm 'rhlab'", docs, []);
+  const client = answerQuestion("Keycloak client 'OpenshiftDev' not found in realm 'myrealm'", docs, []);
   assert.equal(client.topic, 'openshift-oidc-keycloak-read');
   assert.match(client.answer, /confidential client/);
 });
@@ -287,7 +287,7 @@ test('bundled Ask finds OpenShift OIDC TLS, realm, and missing-client entries', 
   ]);
   assert.equal(follow.topic, 'openshift-oidc-keycloak-read');
   assert.match(follow.answer, /does not create/i);
-  const missingClient = answerQuestion("client didn't exist in rhlab", documents, []);
+  const missingClient = answerQuestion("client didn't exist in myrealm", documents, []);
   assert.equal(missingClient.topic, 'openshift-oidc-keycloak-read');
   assert.match(missingClient.answer, /does not create/i);
 });
@@ -369,7 +369,7 @@ test('a missing bundle is not reported as a search miss', () => {
   assert.match(result.answer, /not a search miss/);
 });
 test('NFS CSI questions are answered from the Storage class component page and cite the role README', () => {
-  for (const q of ['how do I install NFS CSI', 'nfs storage class', 'synology-nfs StorageClass']) {
+  for (const q of ['how do I install NFS CSI', 'nfs storage class', 'example-nfs StorageClass']) {
     const result = answerQuestion(q, documents);
     assert.ok(result.documents.length, `expected docs for: ${q}`);
     assert.equal(result.documents[0].path, 'ado-preflight-ui/docs/components/storage_class.md');

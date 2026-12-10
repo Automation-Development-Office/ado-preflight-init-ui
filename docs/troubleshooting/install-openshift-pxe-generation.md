@@ -1,3 +1,10 @@
+---
+id: install-openshift-pxe-generation
+component: ado-preflight
+status: source-fixed
+keywords: troubleshooting, install, openshift, pxe, generation
+---
+
 # Install OpenShift — PXE generation (O5.3A)
 
 component: ado-preflight-redesign Install OpenShift (PXE boot media)

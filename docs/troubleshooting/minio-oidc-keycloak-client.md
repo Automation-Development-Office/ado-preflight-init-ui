@@ -69,7 +69,7 @@ collection rebuild; UI-only labels need a UI rebuild.
 ## Simpler
 
 MinIO OIDC creates a Keycloak client in the realm your vars name. If the realm is
-wrong (for example vars say `rhlab` but Keycloak has `Dev`), the create fails and
+wrong (for example vars say `myrealm` but Keycloak has `Dev`), the create fails and
 `no_log` hides the detail. Check realm and issuer first. Only for a lab debug run,
 use `-e rhbk_no_log=false` — never a plain `no_log` extra var.
 

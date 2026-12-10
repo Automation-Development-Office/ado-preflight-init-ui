@@ -13,7 +13,7 @@ import { buildAapInstallDiscoveryInventory } from '../../src/aapInstallDiscovery
 
 /** Discovery result for a namespace that holds no AAP resources. */
 export function cleanInstallInventory({
-  apiHost = 'https://api.ocp-dev.dev.rhlab:6443',
+  apiHost = 'https://api.dev.example.com:6443',
   namespace = 'aap'
 } = {}) {
   return buildAapInstallDiscoveryInventory({

@@ -20,7 +20,12 @@ test('RHBK form defaults exporter off and does not auto-check client scopes', ()
   assert.match(appJsx, /login_events_exporter_enabled: false/);
   assert.match(appJsx, /Optional Keycloak monitoring for login\/logout status/);
   assert.match(appJsx, /Check Install RHBK to deploy Keycloak/);
-  assert.match(appJsx, /rhbk: \['install', 'standalone', 'realm', 'client'/);
+  // Available RHBK playbook options live in the catalog; form selection defaults empty.
+  assert.match(
+    readFileSync(new URL('../src/catalogDefinitions.mjs', import.meta.url), 'utf8'),
+    /rhbk: \['install', 'standalone', 'realm', 'client'/
+  );
+  assert.match(appJsx, /rhbk: \[\]/);
   assert.doesNotMatch(
     appJsx,
     /component_options\.rhbk\.push\('client_scopes'\)/

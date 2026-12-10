@@ -41,6 +41,7 @@ Enabling options can add more; the badge always lists the current gaps.
 - AAP admin password
 - OpenShift API host
 - OpenShift API token
+- AAP storage class
 <!-- generated:end required-fields -->
 
 <!-- generated:begin field-reference -->
@@ -67,7 +68,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Preflight JSON path | Default |
 | --- | --- |
 | `component_config.aap.hostname` | — |
-| `component_config.aap.storage` | `nfs-csi` |
+| `component_config.aap.storage` | — |
 | `component_config.aap.admin_password` | — (secret; never shown) |
 | `component_config.aap.license_mode` | `none` |
 | `component_config.aap.license_only` | `false` |

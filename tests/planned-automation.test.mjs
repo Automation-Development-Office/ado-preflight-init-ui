@@ -28,8 +28,8 @@ function baseOcp(overrides = {}) {
     },
     aap: { enabled: false, hostname: '' },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
-      apps_domain: 'apps.ocp-dev.dev.rhlab',
+      api_host: 'https://api.dev.example.com:6443',
+      apps_domain: 'apps.dev.example.com',
       storage_class_nfs: true,
       storage_class_iscsi: false,
       nfs_include_in_workflow: false,
@@ -92,7 +92,7 @@ test('Configure OpenShift summary lists NFS and target API', () => {
   assert.equal(summary.operation.label, 'Configure OpenShift');
   assert.equal(summary.environment, 'dev');
   assert.equal(summary.mode, 'No AAP');
-  assert.equal(summary.target, 'https://api.ocp-dev.dev.rhlab:6443');
+  assert.equal(summary.target, 'https://api.dev.example.com:6443');
   assert.equal(summary.statusLabel, 'Not started');
   assert.ok(summary.items.some((i) => i.id === 'nfs_csi' && i.label === 'Configure NFS Storage'));
   assert.match(summary.footnote, /Configure OpenShift/);
@@ -188,11 +188,11 @@ test('Install AAP OpenShift target is OpenShift API — never existing AAP Contr
           storage: 'nfs-csi'
         }
       },
-      openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443' },
+      openshift: { api_host: 'https://api.dev.example.com:6443' },
       // Lab default / leftover Controller URL — must not become Install target.
       aap: {
         enabled: false,
-        hostname: 'https://aap-aap.apps.ocp.prod.rhlab'
+        hostname: 'https://aap.apps.cluster.example.com'
       }
     },
     preferredOperation: 'install-aap',
@@ -202,8 +202,8 @@ test('Install AAP OpenShift target is OpenShift API — never existing AAP Contr
   assert.ok(summary);
   assert.equal(summary.operation.id, 'install-aap');
   assert.equal(summary.platform, 'OpenShift');
-  assert.equal(summary.target, 'https://api.ocp-dev.dev.rhlab:6443');
-  assert.notEqual(summary.target, 'https://aap-aap.apps.ocp.prod.rhlab');
+  assert.equal(summary.target, 'https://api.dev.example.com:6443');
+  assert.notEqual(summary.target, 'https://aap.apps.cluster.example.com');
   assert.equal(summary.mode, 'Install AAP (local generate)');
   // Draft diverged with no submitted run status → not "Not started" wipe wording.
   assert.equal(summary.statusLabel, 'Submitted run (draft changed)');
@@ -224,8 +224,8 @@ test('Install AAP standalone RHEL target uses standalone hostname', () => {
       component_config: {
         aap: { install_during_bootstrap: true, install_target: 'rhel' }
       },
-      openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443' },
-      aap: { enabled: false, hostname: 'https://aap-aap.apps.ocp.prod.rhlab' }
+      openshift: { api_host: 'https://api.dev.example.com:6443' },
+      aap: { enabled: false, hostname: 'https://aap.apps.cluster.example.com' }
     },
     preferredOperation: 'install-aap'
   });

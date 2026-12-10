@@ -1,6 +1,6 @@
 {
   "environment": "prod",
-  "domain": "prod.rhlab",
+  "domain": "example.com",
   "additional_environments": "",
   "components": ["openshift"],
   "component_apps": {
@@ -29,7 +29,7 @@
       "install_during_bootstrap": false
     },
     "grafana": {
-      "hostname": "grafana.apps.prod.rhlab",
+      "hostname": "grafana.apps.example.com",
       "storage": "gp3-csi",
       "replicas": 1
     },
@@ -39,14 +39,14 @@
     }
   },
   "openshift": {
-    "api_host": "https://api.prod.rhlab:6443",
-    "apps_domain": "apps.prod.rhlab",
+    "api_host": "https://api.example.com:6443",
+    "apps_domain": "apps.example.com",
     "token": "CHANGE_ME_OPENSHIFT_TOKEN",
     "skip_tls_verify": true
   },
   "aap": {
     "enabled": true,
-    "hostname": "https://aap.apps.prod.rhlab",
+    "hostname": "https://aap.apps.example.com",
     "version": "27",
     "organization": "ADO",
     "inventory": "ADO-inventory",

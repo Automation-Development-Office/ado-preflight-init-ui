@@ -1,5 +1,6 @@
 ---
 keywords: persistent installation, PREFLIGHT_ISO_DIR, PREFLIGHT_ISO_PERSISTENT, migrate-install-workspace, restart_pod, PVC, install-tools
+status: source-fixed
 ---
 
 # Install OpenShift — persistent installation workspace (O5.2.3)

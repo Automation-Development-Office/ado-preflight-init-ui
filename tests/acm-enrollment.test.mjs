@@ -544,7 +544,7 @@ test('Option A (plain Agent-Based) is unchanged and has no enrollment', () => {
   const defaults = normalizeAutoshift(undefined);
   assert.equal(defaults.enrollment_method, 'auto');
   assert.equal(defaults.enrollment_attest_hub_path, '');
-  const plain = { openshift: { agent_installer: { install_method: 'agent', cluster_name: 'ocp-dev', base_domain: 'dev.rhlab' } } };
+  const plain = { openshift: { agent_installer: { install_method: 'agent', cluster_name: 'ocp-dev', base_domain: 'dev.example.com' } } };
   const result = validateInstallMethod(plain);
   assert.equal(result.method, 'agent');
   assert.deepEqual(result.errors, []);

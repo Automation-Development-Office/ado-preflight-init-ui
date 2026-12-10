@@ -48,7 +48,7 @@ No labelled text inputs for this component were found in the form source.
 | --- | --- |
 | `component_config.bookstack.hostname` | `bookstack` |
 | `component_config.bookstack.namespace` | `bookstack` |
-| `component_config.bookstack.storage_class` | `synology-nfs-csi` |
+| `component_config.bookstack.storage_class` | — |
 | `component_config.bookstack.route_host` | — |
 | `component_config.bookstack.admin_password` | — (secret; never shown) |
 | `component_config.bookstack.oidc_enabled` | `true` |
@@ -74,14 +74,14 @@ Values the bundled collection resolves for `bookstack` (`components_defaults` in
 | --- | --- |
 | `bookstack_admin_email` | `admin@admin.com` |
 | `bookstack_container_port` | `8080` |
-| `bookstack_db_storage_class` | `synology-nfs-csi` |
+| `bookstack_db_storage_class` | — (empty in Preflight; set for your environment) |
 | `bookstack_namespace` | `bookstack` |
 | `bookstack_oidc_client_id` | `bookstack` |
 | `bookstack_oidc_enabled` | `true` |
-| `bookstack_oidc_issuer` | `https://keycloak.{{ bootstrap_resolve_component_app_domain }}/realms/{{ rhbk_re…` |
+| `bookstack_oidc_issuer` | — (empty in Preflight; set for your environment) |
 | `bookstack_oidc_issuer_discover` | `true` |
 | `bookstack_route_host` | `bookstack.{{ bootstrap_resolve_component_app_domain }}` |
-| `bookstack_storage_class` | `synology-nfs-csi` |
+| `bookstack_storage_class` | — (empty in Preflight; set for your environment) |
 | `bookstack_use_anyuid` | `true` |
 | `name_space` | `bookstack` |
 <!-- generated:end collection-defaults -->

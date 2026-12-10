@@ -1,6 +1,6 @@
 {
   "environment": "prod",
-  "domain": "prod.rhlab",
+  "domain": "example.com",
   "additional_environments": "",
   "components": ["rhel"],
   "component_apps": {
@@ -21,11 +21,11 @@
   },
   "component_config": {
     "rhel": {
-      "hostname": "rhel1.prod.rhlab",
+      "hostname": "rhel1.example.com",
       "hosts": []
     },
     "satellite": {
-      "hostname": "https://satellite.prod.rhlab",
+      "hostname": "https://satellite.example.com",
       "organization": "ADO",
       "activation_key": "rhel-ak",
       "deployment_version": "6.19",
@@ -38,7 +38,7 @@
   },
   "aap": {
     "enabled": true,
-    "hostname": "https://aap.prod.rhlab",
+    "hostname": "https://aap.example.com",
     "version": "27",
     "organization": "ADO",
     "inventory": "ADO-inventory",

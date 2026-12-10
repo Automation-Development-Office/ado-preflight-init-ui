@@ -17,8 +17,8 @@ import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mj
 const installTarget = () => 'openshift';
 
 const emptyDiscovery = buildAapInstallDiscoveryInventory({
-  apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-  namespace: 'aap-chad',
+  apiHost: 'https://api.dev.example.com:6443',
+  namespace: 'aap',
   platformList: { items: [] },
   pvcList: { items: [] },
   secretList: { items: [] },
@@ -34,14 +34,14 @@ const recapHelpers = {
 function baseSource(aapCfg = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     aap: {
       enabled: false,
       admin_password: 'admin',
       vault_password: 'vault'
     },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.dev.example.com:6443',
       token: 'sha256~dev-token'
     },
     pre_installs: {
@@ -50,7 +50,7 @@ function baseSource(aapCfg = {}) {
     },
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         deployment_version: '2.7',
         install_mode: 'fresh',
         storage: '',
@@ -58,7 +58,7 @@ function baseSource(aapCfg = {}) {
         install_hub: true,
         install_eda: false,
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi',
         ...aapCfg
       }
@@ -76,7 +76,7 @@ test('Controller + Hub S3 does not require Default Storage Class; requires Hub S
     hub_s3_secret: 'hub-s3-secret',
     hub_s3_bucket: 'dev-aap-hub',
     hub_s3_region: 'us-east-1',
-    hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+    hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
   };
   assert.equal(aapInstallNeedsFileStorageClass(cfg), false);
   assert.deepEqual(aapInstallStorageMissing(cfg), []);
@@ -125,7 +125,7 @@ test('Hub file PVC requires explicit Default Storage Class (or Hub override)', (
   const withOverride = {
     ...empty,
     hub_storage_override: true,
-    hub_storage_class: 'synology-nfs-csi'
+    hub_storage_class: 'example-nfs-csi'
   };
   assert.deepEqual(aapInstallStorageMissing(withOverride), []);
 
@@ -146,7 +146,7 @@ test('Hub S3 without global StorageClass is valid when secret is set', () => {
     hub_s3_secret: 'minio-creds',
     hub_s3_bucket: 'dev-aap-hub',
     hub_s3_region: 'us-east-1',
-    hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+    hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
   });
   const recap = buildOperationRecap('install-aap', source, recapHelpers);
   assert.equal(recap.missing.includes('AAP storage class'), false);
@@ -165,11 +165,11 @@ test('draft Next → Review keeps storage and Hub S3 settings (applyQuickDraft)'
     component_config: { aap: { namespace: '', storage: '' } }
   };
   const draft = JSON.parse(JSON.stringify(wizard));
-  draft.openshift.api_host = 'https://api.ocp-dev.dev.rhlab:6443';
+  draft.openshift.api_host = 'https://api.dev.example.com:6443';
   draft.openshift.token = 'tok';
   draft.aap.admin_password = 'admin';
   draft.component_config.aap = {
-    namespace: 'aap-chad',
+    namespace: 'aap',
     storage: 'nfs-csi',
     deployment_version: '2.7',
     install_controller: true,
@@ -179,9 +179,9 @@ test('draft Next → Review keeps storage and Hub S3 settings (applyQuickDraft)'
     hub_s3_secret: 'hub-s3-secret',
     hub_s3_bucket: 'dev-aap-hub',
     hub_s3_region: 'us-east-1',
-    hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+    hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
     database_type: 'managed',
-    postgres_storage: 'synology-iscsi-storage',
+    postgres_storage: 'example-iscsi-storage',
     postgres_storage_size: '20Gi'
   };
   const applied = applyQuickOperationIntent(applyQuickDraft(wizard, draft), 'install-aap');
@@ -208,7 +208,7 @@ test('review extra lines do not claim Hub file class when backend is S3', () => 
     hub_s3_secret: 'hub-s3-secret',
     hub_s3_bucket: 'dev-aap-hub',
     hub_s3_region: 'us-east-1',
-    hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+    hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
     storage: ''
   }).join('\n');
   assert.match(lines, /Hub storage backend: S3/);

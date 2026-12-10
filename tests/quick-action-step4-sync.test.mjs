@@ -37,7 +37,7 @@ function saved() {
       openshift_virt: { vm_name: 'web-01', namespace: 'vms' },
       catalog_operators: { operators: [{ name: 'a' }] }
     },
-    openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443', token: 'sha256~notarealtokentestdata0123456789', apps_domain: 'apps.ocp-dev.dev.rhlab' },
+    openshift: { api_host: 'https://api.dev.example.com:6443', token: 'sha256~notarealtokentestdata0123456789', apps_domain: 'apps.dev.example.com' },
     aap: { organization: 'DEV' }
   };
 }

@@ -16,11 +16,11 @@ test('stripAnsi removes CSI color codes', () => {
 
 test('lineHasHardFailure detects NFS immutable PVC messages', () => {
   assert.equal(
-    lineHasHardFailure('FAILED — PVC synology-nfs-pvc has an immutable StorageClass'),
+    lineHasHardFailure('FAILED — PVC example-nfs-pvc has an immutable StorageClass'),
     true
   );
   assert.equal(
-    lineHasHardFailure('PersistentVolumeClaim "synology-nfs-pvc" is invalid:'),
+    lineHasHardFailure('PersistentVolumeClaim "example-nfs-pvc" is invalid:'),
     true
   );
   assert.equal(lineHasHardFailure('HTTP 422 Unprocessable Entity'), true);

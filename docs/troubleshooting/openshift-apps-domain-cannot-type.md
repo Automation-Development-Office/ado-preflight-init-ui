@@ -2,20 +2,20 @@
 id: openshift-apps-domain-cannot-type
 component: ado-preflight-redesign Configure OpenShift (OpenShift Apps Domain field)
 status: source-fixed
-keywords: apps domain, OpenShift Apps Domain, cannot type, stuck at apps.ocp-dev, field resets, apps_domain, apps_domain_manual, Detect from cluster, Reset to suggested, Configure OpenShift
+keywords: apps domain, OpenShift Apps Domain, cannot type, stuck at apps.dev, field resets, apps_domain, apps_domain_manual, Detect from cluster, Reset to suggested, Configure OpenShift
 ---
 
 # OpenShift Apps Domain cannot be typed past a label
 
 ## Problem
 
-In Configure OpenShift or Step 3, the Apps Domain field would not accept a full domain such as `apps.ocp-dev.dev.rhlab`. Typing stopped after `apps.ocp-dev`, and the field could not be cleared.
+In Configure OpenShift or Step 3, the Apps Domain field would not accept a full domain such as `apps.dev.example.com`. Typing stopped after `apps.dev`, and the field could not be cleared.
 
 ## Symptoms
 
-- The cursor stays after `ocp-dev`; the next `.` seems to be ignored.
+- The cursor stays after `dev`; the next `.` seems to be ignored.
 - Deleting the value brings the old value back.
-- The suggested value is `apps.prod.rhlab` (from the infrastructure domain) when the API URL is `https://api.ocp-dev.dev.rhlab:6443`.
+- The suggested value is `apps.cluster.example.com` (from the infrastructure domain) when the API URL is `https://api.dev.example.com:6443`.
 
 ## Error text
 
@@ -48,7 +48,7 @@ oc get ingresses.config.openshift.io cluster -o jsonpath='{.spec.domain}{"\n"}'
 
 ## Verification
 
-Typing `apps.ocp-dev.dev.rhlab` one character at a time leaves the whole value in the field. Switching tabs, saving the draft and reopening keep it. The exported preflight JSON has `openshift.apps_domain` equal to it and `openshift.apps_domain_manual: true`.
+Typing `apps.dev.example.com` one character at a time leaves the whole value in the field. Switching tabs, saving the draft and reopening keep it. The exported preflight JSON has `openshift.apps_domain` equal to it and `openshift.apps_domain_manual: true`.
 
 ## Simpler
 

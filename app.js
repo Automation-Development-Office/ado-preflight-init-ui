@@ -207,7 +207,7 @@ const state = {
   aapFields: {},
   form: {
     env: "dev",
-    domain: "dev.rhlab",
+    domain: "",
     extraEnvs: "prod",
     groupVars: false,
     gitScm: "GitLab",
@@ -225,10 +225,10 @@ const state = {
     aapNamespace: "",
     aapAdminPass: "",
     installTarget: "openshift",
-    ocpHost: "https://api.ocp-dev.dev.rhlab:6443",
+    ocpHost: "",
     ocpToken: "",
     ocpSkipTls: true,
-    appsDomain: "apps.ocp-dev.dev.rhlab",
+    appsDomain: "",
     clusterName: "",
     ocpVersion: "4.18",
     topology: "ha",
@@ -260,7 +260,7 @@ const state = {
   hiddenUntil: 0,
   cursor: 0,
   running: true,
-  kc: { host: "keycloak.apps.ocp-dev.dev.rhlab", realm: "rhlab", client: "OpenshiftDev" }
+  kc: { host: "", realm: "", client: "" }
 };
 
 function toast(message) {

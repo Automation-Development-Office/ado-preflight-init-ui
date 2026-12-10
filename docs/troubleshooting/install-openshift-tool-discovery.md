@@ -1,5 +1,6 @@
 ---
 keywords: installation tools, prerequisites, openshift-install, PREFLIGHT_TOOLS_DIR, readiness, never downloads, O5.2.4
+status: source-fixed
 ---
 
 # Install OpenShift — tool discovery vs installer prerequisites (O5.2.4)

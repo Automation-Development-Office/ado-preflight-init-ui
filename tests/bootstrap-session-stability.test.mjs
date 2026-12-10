@@ -15,25 +15,25 @@ import { buildPlannedAutomationSummary } from '../src/plannedAutomation.mjs';
 function installForm(overrides = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     components: [],
     component_apps: {},
     component_options: {},
     pre_installs: { install_aap: true, aap: { install_target: 'openshift' } },
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         install_mode: 'fresh',
         install_controller: true,
         install_hub: true,
         install_eda: false,
         storage: 'nfs-csi',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         ...overrides.aapCfg
       }
     },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.dev.example.com:6443',
       token: 'tok'
     },
     aap: { enabled: false, admin_password: 'x', vault_password: 'y' },

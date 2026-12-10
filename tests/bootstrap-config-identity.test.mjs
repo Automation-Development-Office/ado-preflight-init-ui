@@ -50,7 +50,7 @@ function baseForm(overrides = {}) {
       apps_domain: 'apps.example.com',
       token: 'sha256~secret',
       storage_class_nfs: true,
-      nfs_server: '192.168.0.6',
+      nfs_server: '203.0.113.10',
       nfs_share: '/volume1/openshift'
     },
     ...overrides

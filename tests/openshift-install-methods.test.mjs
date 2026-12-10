@@ -44,13 +44,13 @@ function nodes(count = 3, { bmc = false } = {}) {
 function source(agent = {}, extra = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     openshift: {
       api_host: 'https://api.hub.example.com:6443',
       token: 'sha256~platform-token-value',
       agent_installer: {
         cluster_name: 'ocp-dev',
-        base_domain: 'dev.rhlab',
+        base_domain: 'dev.example.com',
         openshift_version: '4.20',
         pull_secret: SECRET_PULL,
         ssh_public_key: 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExample user@example',

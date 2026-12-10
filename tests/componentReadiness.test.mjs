@@ -251,7 +251,7 @@ test('AAP install path validates credentials; day-2 AAP is Not validated', () =>
         install_hub: true,
         hub_storage_type: 'file',
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     },
@@ -271,9 +271,9 @@ test('AAP install path validates credentials; day-2 AAP is Not validated', () =>
         hub_s3_secret: 'hub-s3-secret',
         hub_s3_bucket: 'dev-aap-hub',
         hub_s3_region: 'us-east-1',
-        hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+        hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     },

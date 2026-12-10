@@ -67,7 +67,7 @@ It also does **not** mean Contoller apply is skipped. On a live Run Bootstrap wi
 | Item | Value |
 |------|--------|
 | Contoller project | `DEV-project` |
-| SCM URL | `https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git` |
+| SCM URL | `https://gitlab.example.com/example-org/bootstrap-sample.git` |
 | Branch | `summit-connect` |
 | Failure | Patch/Register JT create; workspace had playbooks; Contoller SCM did not |
 

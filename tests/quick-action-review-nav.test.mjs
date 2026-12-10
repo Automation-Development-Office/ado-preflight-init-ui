@@ -73,9 +73,9 @@ test('Install AAP: invalid config blocks Continue; valid OpenShift config allows
         hub_s3_secret: 'minio-creds',
         hub_s3_bucket: 'dev-aap-hub',
         hub_s3_region: 'us-east-1',
-        hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+        hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     }
@@ -193,7 +193,7 @@ test('git check alone does not block Continue for any of the four actions', () =
           install_hub: false,
           install_controller: true,
           database_type: 'managed',
-          postgres_storage: 'synology-iscsi-storage',
+          postgres_storage: 'example-iscsi-storage',
           postgres_storage_size: '20Gi'
         }
       },
@@ -305,18 +305,18 @@ test('no target-cluster confirmation modal; Continue goes straight to execution'
 test('inline DEV/PROD target hints appear in Review lines (not as blockers)', () => {
   assert.deepEqual(openshiftApiTargetHints(''), []);
   assert.match(
-    openshiftApiTargetHints('https://api.ocp.prod.rhlab:6443').join('\n'),
+    openshiftApiTargetHints('https://api.prod.example.com:6443').join('\n'),
     /PROD/
   );
   assert.match(
-    openshiftApiTargetHints('https://api.ocp-dev.dev.rhlab:6443').join('\n'),
+    openshiftApiTargetHints('https://api.dev.example.com:6443').join('\n'),
     /DEV/
   );
 
   const source = {
     environment: 'dev',
     aap: { admin_password: 'a', vault_password: 'v' },
-    openshift: { api_host: 'https://api.ocp.prod.rhlab:6443', token: 't' },
+    openshift: { api_host: 'https://api.prod.example.com:6443', token: 't' },
     pre_installs: { install_aap: true, aap: { install_target: 'openshift' } },
     component_config: {
       aap: {
@@ -327,16 +327,16 @@ test('inline DEV/PROD target hints appear in Review lines (not as blockers)', ()
         hub_s3_secret: 'minio-creds',
         hub_s3_bucket: 'dev-aap-hub',
         hub_s3_region: 'us-east-1',
-        hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+        hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     }
   };
   const helpers = installReadyHelpers(source);
   const recap = buildOperationRecap('install-aap', source, helpers);
-  assert.match(recap.lines.join('\n'), /OpenShift API host: https:\/\/api\.ocp\.prod/);
+  assert.match(recap.lines.join('\n'), /OpenShift API host: https:\/\/api\.prod\.example\.com:6443/);
   assert.match(recap.lines.join('\n'), /Target note:.*PROD/);
   assert.doesNotMatch(recap.lines.join('\n'), /Confirm target cluster before install/);
   // Hint is informational — does not add to missing / block Continue.

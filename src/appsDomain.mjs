@@ -3,7 +3,7 @@
  *
  * Why this module exists. The Apps Domain field used to rewrite what the user typed on every
  * keystroke (it stripped leading and trailing dots), so a dot typed between two labels was
- * discarded the moment it was typed and the cursor could never get past "apps.ocp-dev". The
+ * discarded the moment it was typed and the cursor could never get past "apps.cluster". The
  * field also showed "saved value, else the infrastructure-derived value", so it could not be
  * cleared, and the suggestion came from the infrastructure domain instead of the API URL the user
  * had just entered.
@@ -17,7 +17,7 @@
  *     the infrastructure-derived value" (what server.js and the collection overlay already do).
  */
 
-/** Hostname part of an API URL (`https://api.ocp-dev.dev.rhlab:6443/` -> `api.ocp-dev.dev.rhlab`). */
+/** Hostname part of an API URL (`https://api.cluster.example.com:6443/` -> `api.cluster.example.com`). */
 export function hostnameFromApiUrl(apiUrl) {
   let text = String(apiUrl ?? '').trim();
   if (!text) return '';
@@ -29,18 +29,98 @@ export function hostnameFromApiUrl(apiUrl) {
   }
 }
 
-/** `api.<cluster>.<base>` -> `apps.<cluster>.<base>`. Empty when the host does not follow `api.`. */
-export function appsDomainFromApiUrl(apiUrl) {
+/** Cluster suffix after `api.` (`api.dev.example.com` → `dev.example.com`). Empty when not `api.*`. */
+export function apiClusterSuffix(apiUrl) {
   const host = hostnameFromApiUrl(apiUrl);
   const match = /^api\.(.+)$/.exec(host);
   if (!match) return '';
   const rest = match[1].replace(/^\.+|\.+$/g, '');
-  // "https://api." while the user is still typing: nothing to suggest yet.
   if (!rest || !rest.includes('.')) return '';
+  return rest.toLowerCase();
+}
+
+/** `api.<cluster>.<base>` -> `apps.<cluster>.<base>`. Empty when the host does not follow `api.`. */
+export function appsDomainFromApiUrl(apiUrl) {
+  const rest = apiClusterSuffix(apiUrl);
+  if (!rest) return '';
   return `apps.${rest}`;
 }
 
-/** `prod.rhlab` -> `apps.prod.rhlab`. Same rule the server and the collection overlay use. */
+/**
+ * Whether a stored apps domain belongs to the selected API cluster.
+ * Incomplete inputs (empty apps domain or non-`api.*` host) are not judged as a mismatch yet.
+ *
+ * @returns {{ok: boolean, reason: 'match'|'tail-match'|'incomplete'|'mismatch'}}
+ */
+export function appsDomainConsistentWithApi({ appsDomain, apiHost } = {}) {
+  const domain = cleanAppsDomain(appsDomain).toLowerCase();
+  const suffix = apiClusterSuffix(apiHost);
+  if (!domain || !suffix) return { ok: true, reason: 'incomplete' };
+  if (domain === `apps.${suffix}` || domain === suffix || domain.endsWith(`.${suffix}`)) {
+    return { ok: true, reason: 'match' };
+  }
+  const apiTail = suffix.split('.').slice(-3).join('.');
+  const appsTail = domain.replace(/^apps\./, '').split('.').slice(-3).join('.');
+  if (apiTail && appsTail && apiTail === appsTail) return { ok: true, reason: 'tail-match' };
+  return { ok: false, reason: 'mismatch' };
+}
+
+/**
+ * After the target OpenShift API changes: keep a manual apps domain only when it still
+ * belongs to the new cluster. Otherwise invalidate it and track the new suggestion.
+ * Never silently retain an override from a previous cluster.
+ *
+ * @returns {{value: string, manual: boolean, action: 'track'|'keep'|'invalidate'|'unchanged'}}
+ */
+export function appsDomainAfterClusterChange({
+  current,
+  manual = false,
+  previousApiHost,
+  nextApiHost,
+  domain
+} = {}) {
+  const previousSuggestion = suggestAppsDomain({ apiHost: previousApiHost, domain }).value;
+  const nextSuggestion = suggestAppsDomain({ apiHost: nextApiHost, domain }).value;
+  if (previousSuggestion === nextSuggestion && hostnameFromApiUrl(previousApiHost) === hostnameFromApiUrl(nextApiHost)) {
+    return {
+      value: String(current ?? ''),
+      manual: Boolean(manual),
+      action: 'unchanged'
+    };
+  }
+  if (!manual) {
+    // Tracking the API suggestion is never a user override in the UI sense.
+    return { value: nextSuggestion, manual: false, action: 'track' };
+  }
+  const consistency = appsDomainConsistentWithApi({ appsDomain: current, apiHost: nextApiHost });
+  if (consistency.ok && consistency.reason !== 'incomplete') {
+    const follow = appsDomainFollowingSuggestion({
+      current,
+      previous: previousSuggestion,
+      next: nextSuggestion
+    });
+    if (follow.followed) {
+      return {
+        value: follow.value,
+        manual: false,
+        action: follow.changed ? 'track' : 'keep'
+      };
+    }
+    return { value: String(current ?? ''), manual: true, action: 'keep' };
+  }
+  if (consistency.ok && consistency.reason === 'incomplete') {
+    // Cannot prove mismatch (e.g. IP API URL) — keep the typed value; callers should still warn.
+    return { value: String(current ?? ''), manual: true, action: 'keep' };
+  }
+  // Drop the previous cluster's override; resume tracking the new API suggestion.
+  return {
+    value: nextSuggestion,
+    manual: false,
+    action: 'invalidate'
+  };
+}
+
+/** `cluster.example.com` -> `apps.cluster.example.com`. Same rule the server and the collection overlay use. */
 export function appsDomainFromInfrastructure(domain) {
   const d = String(domain ?? '').trim().replace(/^\.+|\.+$/g, '');
   if (!d) return '';

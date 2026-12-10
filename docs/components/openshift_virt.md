@@ -62,10 +62,10 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Preference | `component_config.openshift_virt.preference` | `rhel.9` | No | Example: rhel.9 |
 | Interface name inside guest | `component_config.openshift_virt.interface_name` | `eth0` | No | Usually eth0 for static cloud-init addressing. |
 | Pod network name | `component_config.openshift_virt.network_name` | `lan` | No | Template network name for masquerade mode (often default or lan). |
-| Static IP address | `component_config.openshift_virt.static_ip` | — | No | Example: 192.168.0.90 |
+| Static IP address | `component_config.openshift_virt.static_ip` | — | No | Example: 192.0.2.90 |
 | Prefix length | `component_config.openshift_virt.prefix_length` | `24` | No | Example: 24 |
-| Gateway | `component_config.openshift_virt.gateway` | — | No | Example: 192.168.0.1 |
-| DNS servers | `component_config.openshift_virt.dns_servers` | — | No | Comma-separated. Example: 192.168.0.60 |
+| Gateway | `component_config.openshift_virt.gateway` | — | No | Example: 192.0.2.1 |
+| DNS servers | `component_config.openshift_virt.dns_servers` | — | No | Comma-separated DNS servers for the guest. |
 
 **Other form-state keys** (set by checkboxes, selects, lists, or filled in automatically). They are saved in the preflight JSON under the paths shown.
 
@@ -77,7 +77,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.openshift_virt.namespace` | `ado-built-vm` |
 | `component_config.openshift_virt.source_kind` | `DataSource` |
 | `component_config.openshift_virt.instance_type` | `custom` |
-| `component_config.openshift_virt.storage_class` | `synology-nfs-csi` |
+| `component_config.openshift_virt.storage_class` | — |
 | `component_config.openshift_virt.network_mode` | `bridge` |
 | `component_config.openshift_virt.multus_network_name` | `ado-built-vm/br-ex-network` |
 | `component_config.openshift_virt.use_static_ip` | `true` |

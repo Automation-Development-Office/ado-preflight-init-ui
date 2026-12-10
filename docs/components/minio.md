@@ -36,6 +36,7 @@ Enabling options can add more; the badge always lists the current gaps.
 
 - Root password
 - Keycloak hostname (MinIO OIDC)
+- Keycloak realm (MinIO OIDC)
 - Keycloak admin password (MinIO OIDC)
 <!-- generated:end required-fields -->
 
@@ -48,7 +49,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | --- | --- | --- | --- | --- |
 | Root user | `component_config.minio.root_user` | `minioadmin` | No | — |
 | Keycloak hostname (required) | `component_config.minio.keycloak_hostname` | — | No | Route host only, no https://. Example: keycloak.apps.example.com |
-| Realm (required) | `component_config.minio.keycloak_realm` | `rhlab` (sample value, replace) | No | Default: rhlab |
+| Realm (required) | `component_config.minio.keycloak_realm` | — | No | Required when OIDC is enabled. Enter your Keycloak realm name. |
 | Keycloak admin user (required) | `component_config.minio.keycloak_admin_user` | `admin` | No | Used to create/update the MinIO client or fetch its secret. |
 | Keycloak admin password (required) | `component_config.minio.keycloak_admin_password` | — (secret; never shown) | No | Stored in vault_minio.yml / vault_rhbk.yml — never logged. |
 | OIDC client ID | `component_config.minio.oidc_client_id` | `minio` | No | Default: minio |
@@ -87,11 +88,11 @@ Values the bundled collection resolves for `minio` (`components_defaults` in the
 
 | Variable | Default |
 | --- | --- |
-| `minio_api_hostname` | `minio-api-{{ name_space | default('minio') }}.{{ bootstrap_resolve_component_ap…` |
-| `minio_console_hostname` | `minio-console-{{ name_space | default('minio') }}.{{ bootstrap_resolve_componen…` |
+| `minio_api_hostname` | `minio-api-{{ name_space | default('minio') }}.{{ bootstrap_resolve_co…` |
+| `minio_console_hostname` | `minio-console-{{ name_space | default('minio') }}.{{ bootstrap_resolv…` |
 | `minio_deployment_name` | `minio` |
 | `minio_keycloak_namespace` | `keycloak` |
-| `minio_keycloak_realm` | `{{ rhbk_realm | default(ocp_rhbk_realm | default('rhlab')) }}` |
+| `minio_keycloak_realm` | — (empty in Preflight; set for your environment) |
 | `minio_oidc_claim_name` | `policy` |
 | `minio_oidc_client_id` | `minio` |
 | `minio_oidc_display_name` | `Keycloak` |

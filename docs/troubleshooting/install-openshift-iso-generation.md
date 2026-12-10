@@ -1,5 +1,6 @@
 ---
 keywords: iso, generate iso, agent create image, installation console, openshift-install, bootable iso
+status: source-fixed
 ---
 
 # Install OpenShift — ISO generation (O5.1b)

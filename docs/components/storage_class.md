@@ -55,7 +55,7 @@ No labelled text inputs for this component were found in the form source.
 | `openshift.install_nfs_during_bootstrap` | `true` |
 | `openshift.nfs_server` | — |
 | `openshift.nfs_share` | — |
-| `openshift.nfs_storage_class_name` | `synology-nfs-csi` |
+| `openshift.nfs_storage_class_name` | — |
 | `openshift.nfs_driver_version` | `4.11.0` |
 | `openshift.nfs_version` | `4.1` |
 | `openshift.nfs_create_test_namespace` | `true` |
@@ -66,7 +66,7 @@ No labelled text inputs for this component were found in the form source.
 | `openshift.iscsi_dsm_https` | `false` |
 | `openshift.iscsi_dsm_username` | — |
 | `openshift.iscsi_dsm_password` | — (secret; never shown) |
-| `openshift.iscsi_storage_class_name` | `synology-iscsi-storage` |
+| `openshift.iscsi_storage_class_name` | — |
 | `openshift.iscsi_location` | `/volume1` |
 | `openshift.iscsi_is_default` | `true` |
 | `openshift.iscsi_install_snapshotter` | `true` |

@@ -58,7 +58,7 @@ function withStorage(fn) {
 
 const defaults = {
   environment: 'prod',
-  domain: 'prod.rhlab',
+  domain: 'example.com',
   components: [],
   component_apps: { openshift: [] },
   aap: { enabled: true, hostname: 'https://aap.example' }
@@ -69,7 +69,7 @@ test('defaults alone look like a surviving env/domain but platforms are empty', 
     clearWizardFormData();
     const restored = initialWizardFormState(defaults);
     assert.equal(restored.environment, 'prod');
-    assert.equal(restored.domain, 'prod.rhlab');
+    assert.equal(restored.domain, 'example.com');
     assert.deepEqual(restored.components, []);
   });
 });
@@ -79,7 +79,7 @@ test('refresh restores platforms and No-AAP mode from draft', () => {
     const draft = {
       ...defaults,
       environment: 'dev',
-      domain: 'dev.rhlab',
+      domain: 'dev.example.com',
       components: ['openshift'],
       component_options: { openshift: ['update_default_ingress'] },
       aap: { ...defaults.aap, enabled: false }
@@ -87,7 +87,7 @@ test('refresh restores platforms and No-AAP mode from draft', () => {
     assert.equal(persistWizardFormData(draft), true);
     const restored = restoreWizardFormData(defaults);
     assert.equal(restored.environment, 'dev');
-    assert.equal(restored.domain, 'dev.rhlab');
+    assert.equal(restored.domain, 'dev.example.com');
     assert.deepEqual(restored.components, ['openshift']);
     assert.equal(restored.aap.enabled, false);
     assert.ok(localStorage.getItem(WIZARD_DRAFT_STORAGE_KEY));
@@ -105,7 +105,7 @@ test('restored draft does not get overwritten by empty default components', () =
     assert.deepEqual(restored.components, ['openshift', 'rhel']);
     assert.deepEqual(restored.component_apps.openshift, ['grafana']);
     // New default keys still fill in.
-    assert.equal(restored.domain, 'prod.rhlab');
+    assert.equal(restored.domain, 'example.com');
   });
 });
 

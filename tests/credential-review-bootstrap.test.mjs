@@ -20,8 +20,8 @@ import {
 import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mjs';
 
 const emptyDiscovery = buildAapInstallDiscoveryInventory({
-  apiHost: 'https://api.ocp.prod.rhlab:6443',
-  namespace: 'aap-chad',
+  apiHost: 'https://api.cluster.example.com:6443',
+  namespace: 'aap',
   platformList: { items: [] },
   pvcList: { items: [] },
   secretList: { items: [] },
@@ -37,23 +37,23 @@ const installHelpers = {
 function installAapSource(overrides = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     aap: {
       enabled: false,
       admin_password: 'admin',
       vault_password: 'vault',
       version: '27',
-      git_url: 'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git'
+      git_url: 'https://gitlab.example.com/example-org/bootstrap-sample.git'
     },
     git: { token: '', auto_push: false },
     openshift: {
-      api_host: 'https://api.ocp.prod.rhlab:6443',
+      api_host: 'https://api.cluster.example.com:6443',
       token: 'ocp-tok'
     },
     pre_installs: { install_aap: true, aap: { install_target: 'openshift' } },
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         install_mode: 'fresh',
         storage: 'nfs-csi',
         install_controller: true,
@@ -62,9 +62,9 @@ function installAapSource(overrides = {}) {
         hub_s3_secret: 'minio-creds',
         hub_s3_bucket: 'dev-aap-hub',
         hub_s3_region: 'us-east-1',
-        hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+        hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     },
@@ -153,7 +153,7 @@ test('Review shows red Hub S3 storage blockers and disables Continue', () => {
   const data = installAapSource({
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         install_mode: 'fresh',
         storage: 'nfs-csi',
         install_controller: true,

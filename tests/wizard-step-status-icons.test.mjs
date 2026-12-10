@@ -22,7 +22,7 @@ const baseHelpers = {
 function installAapReadySource(overrides = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     aap: {
       admin_password: 'admin',
       vault_password: 'vault',
@@ -33,13 +33,13 @@ function installAapReadySource(overrides = {}) {
     },
     git: { url: '', token: '' },
     openshift: {
-      api_host: 'https://api.ocp.prod.rhlab:6443',
+      api_host: 'https://api.cluster.example.com:6443',
       token: 'tok'
     },
     pre_installs: { install_aap: true, aap: { install_target: 'openshift' } },
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         // Discover ran and a mode is chosen (Install AAP gate); the helpers carry the inventory.
         install_mode: 'fresh',
         storage: 'nfs-csi',
@@ -50,9 +50,9 @@ function installAapReadySource(overrides = {}) {
         hub_s3_secret: 'minio-creds',
         hub_s3_bucket: 'dev-aap-hub',
         hub_s3_region: 'us-east-1',
-        hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+        hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     },
@@ -152,7 +152,7 @@ test('wizardExecutionStepStatus maps Bootstrap run state (not visit / not Step 5
 test('full wizard ready: Review complete; Execution numbered until Bootstrap runs', () => {
   const data = {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     deployment_mode: 'disconnected',
     components: ['openshift'],
     component_apps: { openshift: ['grafana'] },

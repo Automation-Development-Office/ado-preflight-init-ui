@@ -4,6 +4,8 @@ import fs from 'node:fs';
 
 import {
   appsDomainAfterApiChange,
+  appsDomainAfterClusterChange,
+  appsDomainConsistentWithApi,
   appsDomainFillWhenIdle,
   appsDomainFollowingSuggestion,
   appsDomainFromApiUrl,
@@ -18,36 +20,36 @@ import {
   validateAppsDomain
 } from '../src/appsDomain.mjs';
 
-const API = 'https://api.ocp-dev.dev.rhlab:6443';
-const APPS = 'apps.ocp-dev.dev.rhlab';
+const API = 'https://api.dev.example.com:6443';
+const APPS = 'apps.dev.example.com';
 
 test('the reported case: the API URL suggests the apps domain', () => {
   assert.equal(appsDomainFromApiUrl(API), APPS);
-  assert.deepEqual(suggestAppsDomain({ apiHost: API, domain: 'prod.rhlab' }), { value: APPS, source: 'api-url' });
+  assert.deepEqual(suggestAppsDomain({ apiHost: API, domain: 'example.com' }), { value: APPS, source: 'api-url' });
 });
 
 test('the API URL wins over the infrastructure domain, which is only the fallback', () => {
-  assert.equal(suggestAppsDomain({ apiHost: API, domain: 'prod.rhlab' }).value, APPS);
-  assert.deepEqual(suggestAppsDomain({ apiHost: '', domain: 'prod.rhlab' }), { value: 'apps.prod.rhlab', source: 'infrastructure' });
-  assert.deepEqual(suggestAppsDomain({ apiHost: 'https://10.0.0.5:6443', domain: 'prod.rhlab' }), { value: 'apps.prod.rhlab', source: 'infrastructure' });
+  assert.equal(suggestAppsDomain({ apiHost: API, domain: 'example.com' }).value, APPS);
+  assert.deepEqual(suggestAppsDomain({ apiHost: '', domain: 'example.com' }), { value: 'apps.example.com', source: 'infrastructure' });
+  assert.deepEqual(suggestAppsDomain({ apiHost: 'https://10.0.0.5:6443', domain: 'example.com' }), { value: 'apps.example.com', source: 'infrastructure' });
   assert.deepEqual(suggestAppsDomain({ apiHost: '', domain: '' }), { value: '', source: '' });
 });
 
 test('API URL spellings: scheme, port, path, case and a missing scheme', () => {
-  assert.equal(appsDomainFromApiUrl('api.ocp-dev.dev.rhlab'), APPS);
-  assert.equal(appsDomainFromApiUrl('HTTPS://API.OCP-DEV.DEV.RHLAB:6443/'), APPS);
-  assert.equal(appsDomainFromApiUrl('https://api.ocp-dev.dev.rhlab/some/path?x=1'), APPS);
+  assert.equal(appsDomainFromApiUrl('api.dev.example.com'), APPS);
+  assert.equal(appsDomainFromApiUrl('HTTPS://API.DEV.EXAMPLE.COM:6443/'), APPS);
+  assert.equal(appsDomainFromApiUrl('https://api.dev.example.com/some/path?x=1'), APPS);
   // Half-typed addresses give nothing instead of a wrong guess.
   assert.equal(appsDomainFromApiUrl('https://api.'), '');
   assert.equal(appsDomainFromApiUrl('https://api.ocp'), '');
-  assert.equal(appsDomainFromApiUrl('https://console.ocp-dev.dev.rhlab'), '');
+  assert.equal(appsDomainFromApiUrl('https://console.dev.example.com'), '');
   assert.equal(appsDomainFromApiUrl(''), '');
 });
 
 test('the infrastructure derivation is the one the server and the collection use', () => {
-  assert.equal(appsDomainFromInfrastructure('prod.rhlab'), 'apps.prod.rhlab');
-  assert.equal(appsDomainFromInfrastructure('apps.prod.rhlab'), 'apps.prod.rhlab');
-  assert.equal(appsDomainFromInfrastructure('.prod.rhlab.'), 'apps.prod.rhlab');
+  assert.equal(appsDomainFromInfrastructure('example.com'), 'apps.example.com');
+  assert.equal(appsDomainFromInfrastructure('apps.example.com'), 'apps.example.com');
+  assert.equal(appsDomainFromInfrastructure('.example.com.'), 'apps.example.com');
   assert.equal(appsDomainFromInfrastructure(''), '');
 });
 
@@ -59,13 +61,13 @@ test('typing character by character keeps every character, including a dot at a 
     assert.equal(field, APPS.slice(0, field.length));
   }
   assert.equal(field, APPS);
-  // The exact stuck point from the bug report: "apps.ocp-dev" then ".".
-  assert.equal(typedAppsDomain('apps.ocp-dev.'), 'apps.ocp-dev.');
+  // The exact stuck point from the bug report: "apps.dev" then ".".
+  assert.equal(typedAppsDomain('apps.dev.'), 'apps.dev.');
   assert.equal(typedAppsDomain('.apps'), '.apps');
 });
 
 test('pasting drops only whitespace, and clearing is allowed', () => {
-  assert.equal(typedAppsDomain('  apps.ocp-dev.dev.rhlab\n'), APPS);
+  assert.equal(typedAppsDomain(`  ${APPS}\n`), APPS);
   assert.equal(typedAppsDomain(''), '');
   assert.equal(typedAppsDomain(undefined), '');
   // The field shows what is stored: no hidden fallback that makes it impossible to clear.
@@ -75,8 +77,8 @@ test('pasting drops only whitespace, and clearing is allowed', () => {
 });
 
 test('the settled value drops a scheme, a path and edge dots, but not case', () => {
-  assert.equal(cleanAppsDomain(' .apps.ocp-dev.dev.rhlab. '), APPS);
-  assert.equal(cleanAppsDomain('https://apps.ocp-dev.dev.rhlab/console'), APPS);
+  assert.equal(cleanAppsDomain(` .${APPS}. `), APPS);
+  assert.equal(cleanAppsDomain(`https://${APPS}/console`), APPS);
   assert.equal(cleanAppsDomain('Apps.Example.COM'), 'Apps.Example.COM');
 });
 
@@ -85,27 +87,27 @@ test('validation covers the whole domain and never runs on a half-typed value in
   assert.equal(validateAppsDomain(APPS).valid, true);
   assert.equal(validateAppsDomain('apps').valid, false);
   assert.match(validateAppsDomain('apps').message, /full apps domain/i);
-  assert.equal(validateAppsDomain('apps..rhlab').valid, false);
-  assert.match(validateAppsDomain('apps..rhlab').message, /two dots/i);
-  assert.equal(validateAppsDomain('-apps.rhlab').valid, false);
+  assert.equal(validateAppsDomain('apps..example.com').valid, false);
+  assert.match(validateAppsDomain('apps..example.com').message, /two dots/i);
+  assert.equal(validateAppsDomain('-apps.example.com').valid, false);
   assert.equal(validateAppsDomain('apps.rh lab').valid, true, 'whitespace is cleaned before it is checked');
   assert.equal(validateAppsDomain('apps.rh_lab').valid, false);
-  assert.equal(validateAppsDomain(`${'a'.repeat(64)}.rhlab`).valid, false);
-  assert.equal(validateAppsDomain(`${'a.'.repeat(130)}rhlab`).valid, false);
+  assert.equal(validateAppsDomain(`${'a'.repeat(64)}.example.com`).valid, false);
+  assert.equal(validateAppsDomain(`${'a.'.repeat(130)}example`).valid, false);
 });
 
 test('state: empty, suggested, manual', () => {
   assert.equal(appsDomainState({ value: '', apiHost: API }), 'empty');
   assert.equal(appsDomainState({ value: APPS, apiHost: API }), 'suggested');
-  assert.equal(appsDomainState({ value: 'APPS.OCP-DEV.DEV.RHLAB', apiHost: API }), 'suggested');
+  assert.equal(appsDomainState({ value: 'APPS.DEV.EXAMPLE.COM', apiHost: API }), 'suggested');
   assert.equal(appsDomainState({ value: 'apps.mine.example.test', apiHost: API }), 'manual');
   assert.equal(appsDomainState({ value: 'apps.mine.example.test', apiHost: '', domain: '' }), 'manual');
 });
 
 test('payload contract is unchanged: manual means non-empty and different from the infrastructure derivation', () => {
-  assert.equal(payloadManualFlag({ value: APPS, domain: 'prod.rhlab' }), true);
-  assert.equal(payloadManualFlag({ value: 'apps.prod.rhlab', domain: 'prod.rhlab' }), false);
-  assert.equal(payloadManualFlag({ value: '', domain: 'prod.rhlab' }), false);
+  assert.equal(payloadManualFlag({ value: APPS, domain: 'example.com' }), true);
+  assert.equal(payloadManualFlag({ value: 'apps.example.com', domain: 'example.com' }), false);
+  assert.equal(payloadManualFlag({ value: '', domain: 'example.com' }), false);
   assert.equal(payloadManualFlag({ value: APPS, domain: '' }), false, 'no derivation to differ from');
 });
 
@@ -113,17 +115,17 @@ test('a suggestion follows the API URL; a value the user chose never does', () =
   const other = 'https://api.other.example.test:6443';
   // Empty or equal to the previous suggestion: follows.
   assert.deepEqual(
-    appsDomainAfterApiChange({ current: APPS, previousApiHost: API, nextApiHost: other, domain: 'prod.rhlab' }),
+    appsDomainAfterApiChange({ current: APPS, previousApiHost: API, nextApiHost: other, domain: 'example.com' }),
     { value: 'apps.other.example.test', changed: true, followed: true }
   );
   assert.equal(appsDomainAfterApiChange({ current: '', previousApiHost: '', nextApiHost: API, domain: '' }).value, APPS);
   // Chosen by the user: stays.
-  const kept = appsDomainAfterApiChange({ current: 'apps.mine.example.test', previousApiHost: API, nextApiHost: other, domain: 'prod.rhlab' });
+  const kept = appsDomainAfterApiChange({ current: 'apps.mine.example.test', previousApiHost: API, nextApiHost: other, domain: 'example.com' });
   assert.deepEqual(kept, { value: 'apps.mine.example.test', changed: false, followed: false });
 });
 
 test('typing the API URL character by character keeps a suggestion in step and never touches a manual value', () => {
-  const domain = 'prod.rhlab';
+  const domain = 'example.com';
   let api = '';
   let apps = '';
   let suggestionFollowed = 0;
@@ -153,7 +155,7 @@ test('deleting back through the API URL does not strand a stale suggestion as a 
   // never the user's own goes with it, and the next one is followed again.
   let apps = APPS;
   let api = API;
-  for (const next of ['https://api.ocp-dev.dev', 'https://api.ocp-dev', '']) {
+  for (const next of ['https://api.dev.example.com', 'https://api.dev', '']) {
     apps = appsDomainFollowingSuggestion({
       current: apps,
       previous: suggestAppsDomain({ apiHost: api, domain: '' }).value,
@@ -167,9 +169,9 @@ test('deleting back through the API URL does not strand a stale suggestion as a 
 });
 
 test('an empty field is filled only when it is not being edited, and never replaces a value', () => {
-  assert.equal(appsDomainFillWhenIdle({ current: '', apiHost: API, domain: 'prod.rhlab', editing: false }), APPS);
-  assert.equal(appsDomainFillWhenIdle({ current: '', apiHost: API, domain: 'prod.rhlab', editing: true }), null);
-  assert.equal(appsDomainFillWhenIdle({ current: 'apps.mine.example.test', apiHost: API, domain: 'prod.rhlab' }), null);
+  assert.equal(appsDomainFillWhenIdle({ current: '', apiHost: API, domain: 'example.com', editing: false }), APPS);
+  assert.equal(appsDomainFillWhenIdle({ current: '', apiHost: API, domain: 'example.com', editing: true }), null);
+  assert.equal(appsDomainFillWhenIdle({ current: 'apps.mine.example.test', apiHost: API, domain: 'example.com' }), null);
   assert.equal(appsDomainFillWhenIdle({ current: '', apiHost: '', domain: '' }), null);
 });
 
@@ -206,7 +208,7 @@ function normalizeOnServer(form) {
 }
 
 const baseForm = (openshift) => ({
-  domain: 'prod.rhlab',
+  domain: 'example.com',
   components: ['openshift'],
   component_apps: { openshift: ['gitops'] },
   component_config: { grafana: { hostname: '' } },
@@ -214,7 +216,7 @@ const baseForm = (openshift) => ({
 });
 
 test('server: an API-derived apps domain with the UI flag set is kept and routes inherit it', () => {
-  const out = normalizeOnServer(baseForm({ apps_domain: APPS, apps_domain_manual: payloadManualFlag({ value: APPS, domain: 'prod.rhlab' }) }));
+  const out = normalizeOnServer(baseForm({ apps_domain: APPS, apps_domain_manual: payloadManualFlag({ value: APPS, domain: 'example.com' }) }));
   assert.equal(out.openshift.apps_domain, APPS);
   assert.equal(out.openshift.apps_domain_manual, true);
 });
@@ -229,11 +231,67 @@ test('server: a typed value is not rewritten, and an empty one is filled as befo
   const typed = normalizeOnServer(baseForm({ apps_domain: 'apps.mine.example.test', apps_domain_manual: true }));
   assert.equal(typed.openshift.apps_domain, 'apps.mine.example.test');
   const empty = normalizeOnServer(baseForm({ apps_domain: '', apps_domain_manual: false }));
-  assert.equal(empty.openshift.apps_domain, 'apps.prod.rhlab');
+  assert.equal(empty.openshift.apps_domain, 'apps.example.com');
 });
 
 test('server: a value equal to the infrastructure derivation is not manual and keeps tracking it', () => {
-  const out = normalizeOnServer(baseForm({ apps_domain: 'apps.prod.rhlab', apps_domain_manual: false }));
-  assert.equal(out.openshift.apps_domain, 'apps.prod.rhlab');
+  const out = normalizeOnServer(baseForm({ apps_domain: 'apps.example.com', apps_domain_manual: false }));
+  assert.equal(out.openshift.apps_domain, 'apps.example.com');
   assert.equal(out.openshift.apps_domain_manual, false);
+});
+
+test('cluster switch invalidates a manual apps domain from the previous cluster', () => {
+  const out = appsDomainAfterClusterChange({
+    current: 'apps.cluster.example.com',
+    manual: true,
+    previousApiHost: 'https://api.cluster.example.com:6443',
+    nextApiHost: 'https://api.dev.example.com:6443',
+    domain: 'example.com'
+  });
+  assert.equal(out.action, 'invalidate');
+  assert.equal(out.value, 'apps.dev.example.com');
+  assert.equal(out.manual, false);
+});
+
+test('intentional apps-domain override kept when still consistent with the new API', () => {
+  const out = appsDomainAfterClusterChange({
+    current: 'apps.custom.dev.example.com',
+    manual: true,
+    previousApiHost: '',
+    nextApiHost: 'https://api.dev.example.com:6443',
+    domain: 'example.com'
+  });
+  assert.equal(out.action, 'keep');
+  assert.equal(out.value, 'apps.custom.dev.example.com');
+  assert.equal(out.manual, true);
+});
+
+test('non-manual apps domain tracks the API when the cluster changes', () => {
+  const out = appsDomainAfterClusterChange({
+    current: 'apps.cluster.example.com',
+    manual: false,
+    previousApiHost: 'https://api.cluster.example.com:6443',
+    nextApiHost: 'https://api.dev.example.com:6443',
+    domain: 'example.com'
+  });
+  assert.equal(out.action, 'track');
+  assert.equal(out.value, 'apps.dev.example.com');
+  assert.equal(out.manual, false);
+});
+
+test('appsDomainConsistentWithApi detects cross-cluster mismatch', () => {
+  assert.equal(
+    appsDomainConsistentWithApi({
+      appsDomain: 'apps.cluster.example.com',
+      apiHost: 'https://api.dev.example.com:6443'
+    }).ok,
+    false
+  );
+  assert.equal(
+    appsDomainConsistentWithApi({
+      appsDomain: 'apps.dev.example.com',
+      apiHost: 'https://api.dev.example.com:6443'
+    }).ok,
+    true
+  );
 });

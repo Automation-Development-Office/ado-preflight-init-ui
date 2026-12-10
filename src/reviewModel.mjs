@@ -118,7 +118,7 @@ export function buildReviewModel({ data, payload, bootstrapStatus = 'idle', vali
             const installDuring = ocp.install_nfs_during_bootstrap !== false
               && ocp.install_nfs_during_bootstrap !== 'false';
             const testPvc = ocp.nfs_create_test_pvc === true || ocp.nfs_create_test_pvc === 'true';
-            const scName = String(ocp.nfs_storage_class_name || ocp.ocp_nfs_storage_class_name || 'nfs-csi').trim();
+            const scName = String(ocp.nfs_storage_class_name || ocp.ocp_nfs_storage_class_name || '').trim();
             const env = String(src.environment || '').trim() || '—';
             add({
               id: 'nfs_csi',
@@ -131,7 +131,7 @@ export function buildReviewModel({ data, payload, bootstrapStatus = 'idle', vali
               validationMessage: '',
               configSummary: [
                 `Install during Bootstrap: ${installDuring ? 'Yes' : 'No'}`,
-                `StorageClass: ${scName || 'nfs-csi'}`,
+                `StorageClass: ${scName || 'Not set — choose or discover from the target cluster'}`,
                 `Target: ${env} OpenShift`,
                 `Test PVC: ${testPvc ? 'Enabled' : 'Disabled'}`
               ].join('; ')
@@ -151,7 +151,7 @@ export function buildReviewModel({ data, payload, bootstrapStatus = 'idle', vali
               validationMessage: '',
               configSummary: [
                 `Install during Bootstrap: ${installDuring ? 'Yes' : 'No'}`,
-                `StorageClass: ${String(ocp.iscsi_storage_class_name || 'synology-iscsi-storage').trim()}`
+                `StorageClass: ${String(ocp.iscsi_storage_class_name || '(unset)').trim()}`
               ].join('; ')
             });
           }

@@ -28,7 +28,7 @@ const load = name => JSON.parse(readFileSync(join(__dirname, 'fixtures', name), 
 function fullConfigureAapPayload() {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     components: ['openshift'],
     component_apps: {
       openshift: ['grafana']
@@ -36,7 +36,7 @@ function fullConfigureAapPayload() {
     git: { auto_push: false, vars_only: false },
     aap: {
       enabled: true,
-      hostname: 'https://aap-chad-aap-chad.apps.ocp.prod.rhlab/',
+      hostname: 'https://aap.apps.cluster.example.com/',
       organization: 'DEV',
       inventory: 'DEV-inventory',
       project: 'DEV-project',
@@ -51,8 +51,8 @@ function fullConfigureAapPayload() {
       machine_credential: { name: 'DEV-machine' }
     },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
-      apps_domain: 'apps.ocp-dev.dev.rhlab'
+      api_host: 'https://api.dev.example.com:6443',
+      apps_domain: 'apps.dev.example.com'
     },
     hub: { update_only: false }
   };
@@ -113,7 +113,7 @@ describe('bootstrap execution plan (Configure AAP scope)', () => {
     const stale = {
       aap: {
         enabled: true,
-        hostname: 'https://aap-chad-aap-chad.apps.ocp.prod.rhlab/',
+        hostname: 'https://aap.apps.cluster.example.com/',
         organization: 'DEV',
         inventory: 'DEV-inventory',
         project: 'DEV-project',
@@ -163,8 +163,8 @@ describe('bootstrap execution plan (Configure AAP scope)', () => {
     assert.equal(planFlags.autoGitPush, false);
 
     const plan = buildBootstrapExecutionPlan(data);
-    assert.ok(plan.lines.some(line => /AAP Controller:.*aap-chad/.test(line)));
-    assert.ok(plan.lines.some(line => /OpenShift API:.*ocp-dev/.test(line)));
+    assert.ok(plan.lines.some(line => /AAP Controller:.*aap/.test(line)));
+    assert.ok(plan.lines.some(line => /OpenShift API:.*dev\.example\.com/.test(line)));
     assert.ok(plan.lines.some(line => /Organization: DEV/.test(line)));
     assert.ok(plan.lines.some(line => /DEV-validated/.test(line)));
     assert.ok(plan.lines.some(line => /Inventory: DEV-inventory/.test(line)));
@@ -244,11 +244,11 @@ describe('bootstrap execution plan (Configure AAP scope)', () => {
     assert.ok(!plan.lines.some(line => /^Project:/i.test(line)));
     assert.ok(!plan.lines.some(line => /Job templates/i.test(line)));
     assert.ok(!plan.lines.some(line => /^Credentials:/i.test(line)));
-    assert.ok(!plan.lines.some(line => /aap-chad/i.test(line)));
+    assert.ok(!plan.lines.some(line => /AAP Controller:|aap\.apps\.cluster\.example\.com/i.test(line)));
     assert.ok(!plan.lines.some(line => /DEV-inventory|DEV-project/i.test(line)));
 
     // Form state still holds Contoller settings for toggle-back.
-    assert.equal(data.aap.hostname, 'https://aap-chad-aap-chad.apps.ocp.prod.rhlab/');
+    assert.equal(data.aap.hostname, 'https://aap.apps.cluster.example.com/');
     assert.equal(data.aap.organization, 'DEV');
     assert.equal(data.aap.inventory, 'DEV-inventory');
   });
@@ -269,7 +269,7 @@ describe('bootstrap execution plan (Configure AAP scope)', () => {
     const plan = buildBootstrapExecutionPlan(using);
     assert.equal(plan.noAap, false);
     assert.match(plan.scopeLabel, /Full ADO Bootstrap/);
-    assert.ok(plan.lines.some(line => /AAP Controller:.*aap-chad/.test(line)));
+    assert.ok(plan.lines.some(line => /AAP Controller:.*aap/.test(line)));
     assert.ok(plan.lines.some(line => /Organization: DEV/.test(line)));
     assert.ok(plan.lines.some(line => /Inventory: DEV-inventory/.test(line)));
     assert.ok(plan.lines.some(line => /Project: DEV-project/.test(line)));

@@ -23,13 +23,13 @@ import {
 import { openshiftConfigureReview } from '../src/openshiftConfigureFlow.mjs';
 import { openshiftConnectionMissing } from '../src/componentReadiness.mjs';
 
-const API = 'https://api.ocp-dev.dev.rhlab:6443';
+const API = 'https://api.dev.example.com:6443';
 const REAL = 'sha256~notarealtokenjusttestdata0123456789abcdefgh';
 
 /** The imported configuration from the report: a VM with its own connection and a redacted token. */
 function imported(extra = {}) {
   return {
-    domain: 'prod.rhlab',
+    domain: 'example.com',
     components: ['openshift', 'provision'],
     component_apps: { provision: ['openshift_virt'] },
     component_config: {
@@ -59,11 +59,11 @@ test('redacted, masked and empty tokens are missing; only a real value is set', 
 });
 
 test('endpoints compare by address, not spelling', () => {
-  assert.equal(normalizeApiEndpoint('API.OCP-dev.dev.rhlab:6443/'), API);
+  assert.equal(normalizeApiEndpoint('API.dev.example.com:6443/'), API);
   assert.equal(normalizeApiEndpoint(`${API}/some/path`), API);
   assert.equal(normalizeApiEndpoint(''), '');
-  assert.equal(sameEndpoint(API, 'https://API.ocp-dev.dev.rhlab:6443'), true);
-  assert.equal(sameEndpoint(API, 'https://api.ocp.prod.rhlab:6443'), false);
+  assert.equal(sameEndpoint(API, 'https://API.dev.example.com:6443'), true);
+  assert.equal(sameEndpoint(API, 'https://api.cluster.example.com:6443'), false);
   assert.equal(sameEndpoint('', ''), false);
 });
 
@@ -131,7 +131,7 @@ test('different endpoints are a conflict and nothing is chosen for the user', ()
   assert.deepEqual(differs.conflict.candidates.map((candidate) => candidate.apiHost), [API]);
 
   // Same cluster in a different spelling is not a conflict.
-  const same = resolveSharedConnection(imported({ openshift: { api_host: 'https://API.ocp-dev.dev.rhlab:6443/', token: REAL } }));
+  const same = resolveSharedConnection(imported({ openshift: { api_host: 'https://API.dev.example.com:6443/', token: REAL } }));
   assert.equal(same.conflict, null);
 });
 
@@ -165,7 +165,7 @@ test('several components with different endpoints and no shared connection: a co
 
   // Two components on the same cluster are one endpoint, not a conflict.
   const sameCluster = imported();
-  sameCluster.component_config.future_component = { api_host: 'https://API.ocp-dev.dev.rhlab:6443/' };
+  sameCluster.component_config.future_component = { api_host: 'https://API.dev.example.com:6443/' };
   assert.equal(resolveSharedConnection(sameCluster, null, { connections }).source, SOURCE.IMPORTED);
 });
 
@@ -252,7 +252,7 @@ test('readiness: a redacted token on the shared connection is a missing token', 
 
 test('Configure OpenShift review: shows the suggestion and the conflict, never a token', () => {
   const review = openshiftConfigureReview(imported());
-  assert.ok(review.lines.some((line) => /Imported connection available: OpenShift Virt VM uses https:\/\/api\.ocp-dev\.dev\.rhlab:6443/.test(line)));
+  assert.ok(review.lines.some((line) => /Imported connection available: OpenShift Virt VM uses https:\/\/api\.dev\.example\.com:6443/.test(line)));
   assert.ok(review.missing.includes('OpenShift API host'));
   assert.ok(review.missing.includes('OpenShift API token'));
   assert.equal(review.lines.join('\n').includes('redacted'), false);
@@ -270,7 +270,7 @@ test('Configure OpenShift review: an invalid apps domain blocks, with the reason
   const base = imported({ openshift: { api_host: API, token: REAL, apps_domain: 'apps' } });
   const bad = openshiftConfigureReview(base);
   assert.ok(bad.missing.some((item) => /apps domain/i.test(item) && /full apps domain/i.test(item)));
-  const ok = openshiftConfigureReview(imported({ openshift: { api_host: API, token: REAL, apps_domain: 'apps.ocp-dev.dev.rhlab' } }));
+  const ok = openshiftConfigureReview(imported({ openshift: { api_host: API, token: REAL, apps_domain: 'apps.dev.example.com' } }));
   assert.deepEqual(ok.missing, []);
   const blank = openshiftConfigureReview(imported({ openshift: { api_host: API, token: REAL, apps_domain: '' } }));
   assert.deepEqual(blank.missing, []);

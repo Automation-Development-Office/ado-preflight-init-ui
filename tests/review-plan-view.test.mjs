@@ -12,7 +12,7 @@ import { buildReviewPlanView } from '../src/reviewPlanView.mjs';
 function base(overrides = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     deployment_mode: 'disconnected',
     components: [],
     component_apps: {},
@@ -38,19 +38,19 @@ describe('review plan view (presentation only)', () => {
       component_options: { openshift: ['update_default_ingress'] },
       component_config: { cert_manager: { update_default_ingress: true } },
       openshift: {
-        api_host: 'https://api.ocp-dev.dev.rhlab:6443',
-        apps_domain: 'apps.ocp-dev.dev.rhlab'
+        api_host: 'https://api.dev.example.com:6443',
+        apps_domain: 'apps.dev.example.com'
       },
       git: {
         auto_push: true,
-        url: 'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git',
+        url: 'https://gitlab.example.com/example-org/bootstrap-sample.git',
         branch: 'summit-connect'
       },
       aap: {
         enabled: false,
         vault_password: 'vault-test',
         vault_credential_name: 'DEV-vault',
-        git_url: 'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git',
+        git_url: 'https://gitlab.example.com/example-org/bootstrap-sample.git',
         git_branch: 'summit-connect'
       }
     });
@@ -80,7 +80,7 @@ describe('review plan view (presentation only)', () => {
     const data = base({
       components: ['rhel'],
       component_apps: { rhel: [] },
-      component_config: { rhel: { hostname: 'rhel.lab.dev.rhlab' } }
+      component_config: { rhel: { hostname: 'rhel.lab.dev.example.com' } }
     });
     const view = buildReviewPlanView({ data });
     const rhel = view.platforms.find((p) => p.id === 'rhel');

@@ -2,7 +2,7 @@
   "scm_tool": "gitlab",
   "environment": "prod",
   "deployment_mode": "disconnected",
-  "domain": "prod.rhlab",
+  "domain": "example.com",
   "additional_environments": ["prod"],
   "components": ["aap"],
   "selected_component_apps": ["aap"],
@@ -22,7 +22,7 @@
   },
   "aap": {
     "enabled": true,
-    "hostname": "https://aap-aap.apps.ocp.prod.rhlab",
+    "hostname": "https://aap.apps.cluster.example.com",
     "version": "26",
     "organization": "ADO",
     "inventory": "ADO-inventory",
@@ -35,16 +35,16 @@
     "oauth_token": ""
   },
   "openshift": {
-    "api_host": "https://api.ocp.prod.rhlab:6443",
+    "api_host": "https://api.cluster.example.com:6443",
     "token": "sha256~TEST_OPENSHIFT_TOKEN_VALUE_NOT_REAL",
     "skip_tls_verify": true
   },
   "component_config": {
     "aap": {
-      "hostname": "aap-chad.apps.ocp.prod.rhlab",
+      "hostname": "aap.apps.cluster.example.com",
       "storage": "",
       "replicas": 1,
-      "namespace": "aap-chad",
+      "namespace": "aap",
       "license_mode": "none",
       "install_during_bootstrap": true,
       "deployment_version": "2.6",

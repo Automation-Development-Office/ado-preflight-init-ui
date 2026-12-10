@@ -1,11 +1,11 @@
 ---
-keywords: satellite install, satellite server, sat.server.lab, rhev-vms, satellite 6.19
+keywords: satellite install, satellite server, satellite.example.com, virt-vms, satellite 6.19
 ---
 
 # Satellite installation
 <!-- help-id: components.satellite.installation -->
 
-> **Status:** In progress — lab test uses the **existing** guest `rhev-vms/sat.server.lab` (`192.168.0.55`). Do **not** provision another Satellite VM.
+> **Status:** In progress — lab test uses the **existing** guest `virt-vms/satellite.example.com` (`203.0.113.55`). Do **not** provision another Satellite VM.
 >
 > Tracker: [lab-test-satellite-rhel-client.md](../coverage/lab-test-satellite-rhel-client.md)
 
@@ -17,9 +17,9 @@ Install and configure Red Hat Satellite **6.19** via existing collection roles a
 
 | Item | Value |
 |------|-------|
-| VM | `sat.server.lab` in namespace `rhev-vms` |
-| IP / DNS | `192.168.0.55` / `sat.server.lab` |
-| Org / activation key | Lab / RHLAB |
+| VM | `satellite.example.com` in namespace `virt-vms` |
+| IP / DNS | `203.0.113.55` / `satellite.example.com` |
+| Org / activation key | Lab / EXAMPLE |
 | Docs minimum | 4 CPU, **20 GiB RAM**, ≥ 4 GiB swap |
 | Observed guest | 4 vCPU, **16 GiB** — resize only after operator approval |
 
@@ -33,7 +33,7 @@ Install and configure Red Hat Satellite **6.19** via existing collection roles a
 
 ## Standalone path
 
-Same generated bootstrap playbooks against the Satellite guest inventory for `sat.server.lab` — UI ≡ CLI for the same preflight JSON.
+Same generated bootstrap playbooks against the Satellite guest inventory for `satellite.example.com` — UI ≡ CLI for the same preflight JSON.
 
 ## Test status
 

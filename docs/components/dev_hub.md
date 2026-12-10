@@ -46,7 +46,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Instance name | `component_config.dev_hub.instance_name` | `chad-lab` | No | Backstage CR name. Example: chad-lab |
 | GitLab host | `component_config.dev_hub.gitlab_host` | — | No | — |
 | Catalog location URL | `component_config.dev_hub.catalog_url` | — | No | Optional catalog-info.yaml URL in GitLab. |
-| Keycloak realm | `component_config.dev_hub.keycloak_realm` | `rhlab` (sample value, replace) | No | Example: rhlab |
+| Keycloak realm | `component_config.dev_hub.keycloak_realm` | — | No | Example: myrealm |
 | Keycloak client ID | `component_config.dev_hub.keycloak_client_id` | `rhdh` | No | Default: rhdh |
 | OIDC client secret (optional) | `component_config.dev_hub.oidc_client_secret` | — (secret; never shown) | No | Leave empty to fetch from Keycloak after Deploy RHBK Client. |
 
@@ -80,7 +80,7 @@ Values the bundled collection resolves for `dev_hub` (`components_defaults` in t
 | `dev_hub_hostname` | `backstage-chad-lab-rhdh.{{ bootstrap_resolve_component_app_domain }}` |
 | `dev_hub_instance_name` | `chad-lab` |
 | `dev_hub_keycloak_client_id` | `rhdh` |
-| `dev_hub_keycloak_realm` | `rhlab` |
+| `dev_hub_keycloak_realm` | — (empty in Preflight; set for your environment) |
 | `name_space` | `rhdh` |
 | `operator_channel` | `fast` |
 | `operator_csv_contains` | `rhdh-operator` |

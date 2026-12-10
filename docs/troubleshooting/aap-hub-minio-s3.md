@@ -33,7 +33,7 @@ Form fields `hub_s3_endpoint`, `hub_s3_bucket`, and `hub_s3_region` are written 
 - Hub install fails or Hub cannot store content after Install AAP with S3 selected.
 - Review shows Hub S3 secret name but install still points at empty or wrong object storage.
 - Detect finds `minio/minio-creds` but Hub cannot use it (wrong key names).
-- Detect finds `aap-chad/hub-s3-secret` without `s3-endpoint` (MinIO needs the endpoint key).
+- Detect finds `aap/hub-s3-secret` without `s3-endpoint` (MinIO needs the endpoint key).
 
 ## Root cause
 
@@ -45,7 +45,7 @@ Form fields `hub_s3_endpoint`, `hub_s3_bucket`, and `hub_s3_region` are written 
 
 1. Install MinIO on the **same** OpenShift cluster you will install AAP on (do not mix DEV MinIO with PROD API).
 2. Create a dedicated bucket (example: `dev-aap-hub`).
-3. Note the API route (example: `https://minio-api-minio.apps.ocp-dev.dev.rhlab`).
+3. Note the API route (example: `https://minio-api-minio.apps.dev.example.com`).
 
 ## Create `hub-s3-secret` (safe oc)
 
@@ -54,7 +54,7 @@ Use a subshell so a failed `oc` cannot exit your interactive shell (`set -e` saf
 ```bash
 (
   set -euo pipefail
-  NS="${AAP_NS:-aap-chad}"
+  NS="${AAP_NS:-aap}"
   SECRET_NAME="${HUB_S3_SECRET:-hub-s3-secret}"
   ENDPOINT="${MINIO_ENDPOINT:?set MINIO_ENDPOINT}"
   BUCKET="${MINIO_BUCKET:?set MINIO_BUCKET}"
@@ -100,7 +100,7 @@ Review shows Secret name, endpoint, bucket, region, and notes that the CR only c
 ```bash
 (
   set -euo pipefail
-  NS="${AAP_NS:-aap-chad}"
+  NS="${AAP_NS:-aap}"
   SECRET_NAME="${HUB_S3_SECRET:-hub-s3-secret}"
   oc -n "$NS" get secret "$SECRET_NAME" -o jsonpath='{range $k,$v := .data}{$k}{"\n"}{end}'
 )

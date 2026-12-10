@@ -83,7 +83,7 @@ export function shouldShowActiveFailureUi({
 
 /**
  * Whether starting a new Bootstrap / Run AAP Install / playbook run must be blocked.
- * Overlapping installs against the same target (e.g. aap-chad) are unsafe.
+ * Overlapping installs against the same target AAP/OpenShift namespace are unsafe.
  *
  * Uses UI status and the submitted result so a wrongly demoted idle UI cannot
  * re-enable Run while the prior execution is still running.

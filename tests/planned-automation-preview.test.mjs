@@ -11,7 +11,7 @@ test('NFS Install during Bootstrap preview warns about cluster mutation', () => 
   const data = {
     environment: 'dev',
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.dev.example.com:6443',
       install_nfs_during_bootstrap: true,
       nfs_server: '192.168.2.7',
       nfs_share: '/volume1/OpenShiftDev',

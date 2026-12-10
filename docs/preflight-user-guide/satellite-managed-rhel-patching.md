@@ -24,7 +24,7 @@ Apply package updates on a managed RHEL host through Satellite-backed repos usin
 ## AAP path
 
 1. Launch JT with survey (reboot / cache / package list as needed).
-2. **Limit** = `ado-rhel9-client.server.lab`.
+2. **Limit** = `ado-rhel9-client.example.com`.
 3. Confirm job host list is exactly that host; verify packages on the guest.
 
 ## Standalone path

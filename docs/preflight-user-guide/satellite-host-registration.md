@@ -25,7 +25,7 @@ Register (or deregister) a RHEL managed host to Satellite using `infra.ado.rhel_
 
 1. Host onboarded; Machine credential attached.
 2. Launch JT with survey `state=present`, `env=<env>`.
-3. Set **Limit** = `ado-rhel9-client.server.lab`.
+3. Set **Limit** = `ado-rhel9-client.example.com`.
 4. Verify on Satellite UI/API that the host appears.
 
 ## Standalone path

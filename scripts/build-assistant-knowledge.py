@@ -12,6 +12,52 @@ SECRET_LINE = re.compile(
     r'(-----BEGIN [A-Z ]*PRIVATE KEY-----|ghp_[A-Za-z0-9]{20,}|github_pat_|Bearer\s+eyJ[A-Za-z0-9._-]{20,})'
 )
 
+# Personal lab infrastructure must not ship in the Ask/Assistant bundle, including
+# examples that arrive from the vendored collection tarball READMEs.
+_LAB_REPLACEMENTS = (
+    ('aap-chad-aap-chad.apps.ocp.prod.rhlab', 'aap.apps.cluster.example.com'),
+    ('aap-hub-aap.apps.ocp.prod.rhlab', 'hub.apps.cluster.example.com'),
+    ('aap-aap.apps.ocp.prod.rhlab', 'aap.apps.cluster.example.com'),
+    ('aap-chad.apps.ocp.prod.rhlab', 'aap.apps.cluster.example.com'),
+    ('gitlab-git.apps.ocp.prod.rhlab/redhat-lab/', 'gitlab.example.com/example-org/'),
+    ('gitlab-git.apps.ocp.prod.rhlab', 'gitlab.example.com'),
+    ('https://api.ocp-dev.dev.rhlab:6443', 'https://api.dev.example.com:6443'),
+    ('https://api.ocp.prod.rhlab:6443', 'https://api.cluster.example.com:6443'),
+    ('apps.ocp-dev.dev.rhlab', 'apps.dev.example.com'),
+    ('apps.ocp.prod.rhlab', 'apps.cluster.example.com'),
+    ('api.ocp-dev.dev.rhlab', 'api.dev.example.com'),
+    ('api.ocp.prod.rhlab', 'api.cluster.example.com'),
+    ('ocp-dev.dev.rhlab', 'dev.example.com'),
+    ('ocp.prod.rhlab', 'cluster.example.com'),
+    ('satlabtest.server.lab', 'satellite-test.example.com'),
+    ('sat.server.lab', 'satellite.example.com'),
+    ('idm.server.lab', 'idm.example.com'),
+    ('portal.rhlabchad.com', 'portal.example.com'),
+    ('synology-nfs-csi', 'example-nfs-csi'),
+    ('synology-iscsi-storage', 'example-iscsi-storage'),
+    ('prod.rhlab', 'example.com'),
+    ('dev.rhlab', 'dev.example.com'),
+    ('aap-chad', 'aap'),
+    ('rhev-vms', 'virt-vms'),
+)
+
+_LAB_REALM_RE = re.compile(r'\brhlab\b', re.IGNORECASE)
+
+
+def sanitize_lab_infra(text: str) -> str:
+    """Replace personal lab hostnames/realms with synthetic equivalents for shipping."""
+    out = text
+    for old, new in _LAB_REPLACEMENTS:
+        if old in out:
+            out = out.replace(old, new)
+    out = _LAB_REALM_RE.sub('myrealm', out)
+    # Product JT titles / banners that still name the personal lab.
+    out = out.replace('Keycloak RHLAB', 'Keycloak')
+    out = out.replace('Hello! RHLAB OpenShift', 'Hello! Example OpenShift')
+    out = out.replace('Lab / RHLAB', 'Lab / EXAMPLE')
+    out = out.replace('RHLAB', 'EXAMPLE')
+    return out
+
 
 def version_key(path):
     nums = tuple(int(part) for part in re.findall(r'\d+', Path(path).name))
@@ -37,6 +83,7 @@ def iter_archives(directory):
 def add_doc(documents, seen, doc_path, text):
     if SECRET_LINE.search(text):
         raise SystemExit(f'Refusing to index possible secret material in {doc_path}')
+    text = sanitize_lab_infra(text)
     key = doc_path.replace('\\', '/')
     if key in seen:
         return

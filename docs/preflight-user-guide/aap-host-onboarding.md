@@ -35,7 +35,7 @@ Add a provisioned RHEL guest to the Controller managed-host inventory so Registe
 2. Set hosts to:
 
 ```text
-ado-rhel9-client.server.lab
+ado-rhel9-client.example.com
 ```
 
 3. Ensure Machine credential fields are populated (name defaults to `<org>-machine`).
@@ -46,9 +46,9 @@ Optional: `component_config.patching.inventory_mode: existing` + `inventory_name
 ## AAP path
 
 1. Bootstrap / Controller apply with the host list above.
-2. Controller → Inventories → `DEV-RHEL-Inventory` → confirm host present.
+2. Controller → Inventories → `EXAMPLE-RHEL-Inventory` → confirm host present.
 3. Confirm `DEV-machine` (or org-prefixed name) exists and is referenced by Register/Patch JTs.
-4. Launch a safe connectivity check (or Register later) with **Limit** = `ado-rhel9-client.server.lab`.
+4. Launch a safe connectivity check (or Register later) with **Limit** = `ado-rhel9-client.example.com`.
 
 ### Standalone path (still uses AAP API)
 
@@ -58,7 +58,7 @@ From the Preflight environment / generated bootstrap repo, run the same scaffold
 
 | Check | Expected |
 |-------|----------|
-| Controller host | `ado-rhel9-client.server.lab` in `DEV-RHEL-Inventory` |
+| Controller host | `ado-rhel9-client.example.com` in `EXAMPLE-RHEL-Inventory` |
 | Group | Listed under `rhel_servers` when static hosts were generated |
 | Machine cred | Job can authenticate as `cloud-user` |
 | Limit | Job with Limit set touches only this host |
@@ -75,11 +75,11 @@ Tracker: [lifecycle-test-matrix.md](../coverage/lifecycle-test-matrix.md)
 
 ## Step 0 Controller evidence (2026-11-10, live API)
 
-Verified on `https://aap-chad-aap-chad.apps.ocp.prod.rhlab` after Preflight `:8099` bootstrap (`auto_push=false`). Bootstrap HTTP start ≠ object success — each row was read back from Controller.
+Verified on `https://aap.apps.cluster.example.com` after Preflight `:8099` bootstrap (`auto_push=false`). Bootstrap HTTP start ≠ object success — each row was read back from Controller.
 
 | Object | Name | ID | Verify result |
 |--------|------|----|---------------|
-| Inventory | `DEV-RHEL-Inventory` | 13 | **Present** (org DEV) |
+| Inventory | `EXAMPLE-RHEL-Inventory` | 13 | **Present** (org DEV) |
 | Hosts | — | — | **None** (intentional for Step 0) |
 | Group `rhel_servers` | — | — | **Absent** — collection omits empty groups when `hosts: []` (intentional; do not invent hosts) |
 | Machine credential | `DEV-machine` | 60 | **Present** — Machine type, `cloud-user`, ssh key field set |
@@ -96,4 +96,4 @@ Full Step 0 object matrix: [lifecycle-test-matrix.md](../coverage/lifecycle-test
 
 ## Rollback
 
-Remove the Controller host from `DEV-RHEL-Inventory` only. Do not delete shared inventory/org/project/EE.
+Remove the Controller host from `EXAMPLE-RHEL-Inventory` only. Do not delete shared inventory/org/project/EE.

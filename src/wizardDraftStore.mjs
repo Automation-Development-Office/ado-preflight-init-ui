@@ -5,7 +5,7 @@
  * Run History). Refresh restores the form; it must never re-run Bootstrap.
  *
  * Environment/domain appearing after a cold start without a draft are the
- * App defaults (prod / prod.rhlab) — not proof that persistence worked.
+ * App defaults (empty environment-agnostic form) — not proof that persistence worked.
  */
 
 export const WIZARD_DRAFT_STORAGE_KEY = 'ado-preflight-init-wizard-draft-v1';

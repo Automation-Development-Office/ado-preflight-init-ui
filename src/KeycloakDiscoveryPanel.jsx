@@ -292,7 +292,7 @@ export function KeycloakDiscoveryPanel({
                 data-testid="kc-realm"
                 value={realm}
                 onChange={(_, v) => setRealm(v)}
-                placeholder="rhlab"
+                placeholder="myrealm"
               />
             </FormGroup>
           </GridItem>

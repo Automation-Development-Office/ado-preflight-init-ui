@@ -4,7 +4,7 @@
   "additional_environments": [
     "prod"
   ],
-  "domain": "prod.rhlab",
+  "domain": "example.com",
   "ansible": {
     "verbosity": 0,
     "extra_args": ""
@@ -52,12 +52,12 @@
   },
   "aap": {
     "enabled": true,
-    "hostname": "https://aap-chad-aap-chad.apps.ocp.prod.rhlab",
+    "hostname": "https://aap.apps.cluster.example.com",
     "version": "27",
     "organization": "ADO",
     "inventory": "ADO-inventory",
     "project": "ADO-project",
-    "git_url": "https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git",
+    "git_url": "https://gitlab.example.com/example-org/bootstrap-sample.git",
     "git_branch": "main",
     "execution_environment": "ADO-ee",
     "vault_credential_name": "REDACTED_FOR_TEST",
@@ -93,12 +93,12 @@
     "hub_force_ado_collection_update": true,
     "hub_update_collection_only": true,
     "standalone_run": true,
-    "hub_hostname": "aap-chad-aap-chad.apps.ocp.prod.rhlab",
+    "hub_hostname": "aap.apps.cluster.example.com",
     "hub_push_ee": true,
     "hub_ee_source_image": "docker-archive:/opt/ado-ee/ado-ee.docker.tar",
     "hub_ee_name": "ado-ee",
     "hub_ee_tag": "latest",
-    "hub_ee_registry": "aap-chad-aap-chad.apps.ocp.prod.rhlab",
+    "hub_ee_registry": "aap.apps.cluster.example.com",
     "hub_ee_pull": false,
     "hub_ee_create_execution_environment": true,
     "hub_ee_execution_environment_name": "ADO-ee",
@@ -118,7 +118,7 @@
       "enabled": true,
       "name": "ADO-EE",
       "credential_type": "Container Registry",
-      "host": "https://aap-chad-aap-chad.apps.ocp.prod.rhlab",
+      "host": "https://aap.apps.cluster.example.com",
       "username": "",
       "password": "",
       "verify_ssl": true
@@ -173,8 +173,8 @@
   "selected_component_apps": [],
   "hub": {
     "name": "ADO-hub",
-    "hostname": "aap-chad-aap-chad.apps.ocp.prod.rhlab",
-    "registry": "aap-chad-aap-chad.apps.ocp.prod.rhlab",
+    "hostname": "aap.apps.cluster.example.com",
+    "registry": "aap.apps.cluster.example.com",
     "publish_ado_collection": true,
     "publish_preflight_collections": true,
     "publish_preflight_collection_names": [

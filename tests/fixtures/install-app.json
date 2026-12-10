@@ -4,7 +4,7 @@
   "additional_environments": [
     "prod"
   ],
-  "domain": "prod.rhlab",
+  "domain": "example.com",
   "ansible": {
     "verbosity": 0,
     "extra_args": ""
@@ -26,10 +26,10 @@
   },
   "component_config": {
     "aap": {
-      "hostname": "aap-chad.apps.ocp.prod.rhlab",
+      "hostname": "aap.apps.cluster.example.com",
       "storage": "",
       "replicas": 1,
-      "namespace": "aap-chad",
+      "namespace": "aap",
       "license_mode": "none",
       "subscription_manifest_file": "",
       "subscription_manifest_content_base64": "",
@@ -62,12 +62,12 @@
   },
   "aap": {
     "enabled": true,
-    "hostname": "https://aap-aap.apps.ocp.prod.rhlab",
+    "hostname": "https://aap.apps.cluster.example.com",
     "version": "26",
     "organization": "ADO",
     "inventory": "ADO-inventory",
     "project": "ADO-project",
-    "git_url": "https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git",
+    "git_url": "https://gitlab.example.com/example-org/bootstrap-sample.git",
     "git_branch": "main",
     "execution_environment": "ee-supported-rhel9",
     "vault_credential_name": "REDACTED_FOR_TEST",
@@ -99,7 +99,7 @@
         "id": "validated",
         "name": "ADO-validated",
         "credential_type": "Ansible Galaxy/Automation Hub API Token",
-        "url": "https://aap-aap.apps.ocp.prod.rhlab/api/galaxy/content/validated/",
+        "url": "https://aap.apps.cluster.example.com/api/galaxy/content/validated/",
         "auth_url": "",
         "token": "",
         "enabled": true,
@@ -109,7 +109,7 @@
         "id": "published",
         "name": "ADO-published",
         "credential_type": "Ansible Galaxy/Automation Hub API Token",
-        "url": "https://aap-aap.apps.ocp.prod.rhlab/api/galaxy/content/published/",
+        "url": "https://aap.apps.cluster.example.com/api/galaxy/content/published/",
         "auth_url": "",
         "token": "",
         "enabled": true,
@@ -119,7 +119,7 @@
         "id": "community",
         "name": "ADO-community",
         "credential_type": "Ansible Galaxy/Automation Hub API Token",
-        "url": "https://aap-aap.apps.ocp.prod.rhlab/api/galaxy/content/community/",
+        "url": "https://aap.apps.cluster.example.com/api/galaxy/content/community/",
         "auth_url": "",
         "token": "",
         "enabled": true,
@@ -129,7 +129,7 @@
         "id": "certified",
         "name": "ADO-certified",
         "credential_type": "Ansible Galaxy/Automation Hub API Token",
-        "url": "https://aap-aap.apps.ocp.prod.rhlab/api/galaxy/content/rh-certified/",
+        "url": "https://aap.apps.cluster.example.com/api/galaxy/content/rh-certified/",
         "auth_url": "",
         "token": "",
         "enabled": true,
@@ -150,7 +150,7 @@
       "enabled": true,
       "name": "ADO-EE",
       "credential_type": "Container Registry",
-      "host": "https://aap-aap.apps.ocp.prod.rhlab",
+      "host": "https://aap.apps.cluster.example.com",
       "username": "",
       "password": "",
       "verify_ssl": true
@@ -170,7 +170,7 @@
     "vault_password": "REDACTED_FOR_TEST"
   },
   "openshift": {
-    "api_host": "https://api.ocp.prod.rhlab:6443",
+    "api_host": "https://api.cluster.example.com:6443",
     "token": "REDACTED_FOR_TEST",
     "skip_tls_verify": true,
     "kubeconfig_content": ""
@@ -187,7 +187,7 @@
       "rhn_password": ""
     },
     "openshift_agent": {
-      "api_host": "https://api.ocp.prod.rhlab:6443",
+      "api_host": "https://api.cluster.example.com:6443",
       "pull_secret": "",
       "ssh_public_key": ""
     }

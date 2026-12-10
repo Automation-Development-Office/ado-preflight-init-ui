@@ -562,7 +562,7 @@ export function grafanaOidcRequested(state, { isSelected }) {
   return grafanaOidcIsEnabled(state);
 }
 
-/** https://<rhbk-host>/realms/<rhbk-realm>. Does not invent Dev / rhlab. */
+/** https://<rhbk-host>/realms/<rhbk-realm>. Does not invent a realm name. */
 export function buildRhbkIssuerUrl(state) {
   const rhbk = cfgOf(state, 'rhbk');
   const appsDomain = text(state?.openshift?.apps_domain);
@@ -1011,7 +1011,7 @@ export const MINIO_OIDC_WELL_KNOWN = '/.well-known/openid-configuration';
 /** Issuer base URL: https://<host>/realms/<realm> */
 export function buildMinioOidcIssuerUrl(hostname, realm) {
   const host = normalizeKeycloakHost(hostname);
-  const realmName = text(realm) || 'rhlab';
+  const realmName = text(realm);
   if (!host) return '';
   return `https://${host}/realms/${realmName}`;
 }
@@ -1074,7 +1074,7 @@ export function resolveMinioKeycloakSettings(state, { isSelected }) {
       host: normalizeKeycloakHost(
         text(rhbk.hostname) || (appsDomain ? `keycloak.${appsDomain}` : '')
       ),
-      realm: text(rhbk.realm) || text(cfg.keycloak_realm) || 'rhlab',
+      realm: text(rhbk.realm) || text(cfg.keycloak_realm) || '',
       user: text(rhbk.admin_user) || 'admin'
     }
     : { host: '', realm: '', user: '' };
@@ -1104,7 +1104,7 @@ export function resolveMinioKeycloakSettings(state, { isSelected }) {
     : parseVerifySsl(verifyRaw);
 
   const hostname = ownHost || inherited.host;
-  const realm = ownRealm || inherited.realm || 'rhlab';
+  const realm = ownRealm || inherited.realm || '';
   const nested = cfg.oidc && typeof cfg.oidc === 'object' ? cfg.oidc : {};
   const explicitDiscovery = text(
     cfg.oidc_config_url || cfg.minio_oidc_config_url || nested.config_url

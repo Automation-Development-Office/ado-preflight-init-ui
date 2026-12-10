@@ -54,7 +54,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | MinIO access key | `component_config.quay.s3_access_key` | — (secret; never shown) | No | Copied from the MinIO tab root user when present |
 | MinIO secret key | `component_config.quay.s3_secret_key` | — (secret; never shown) | No | Copied from the MinIO tab root password when present. Quay S3 only, not Keycloak. |
 | OIDC client ID | `component_config.quay.oidc_client_id` | `quay` | No | Default: quay |
-| Keycloak realm | `component_config.quay.keycloak_realm` | `rhlab` (sample value, replace) | No | Default: rhlab |
+| Keycloak realm | `component_config.quay.keycloak_realm` | — | No | Required when OIDC is enabled. Enter your Keycloak realm name. |
 | OIDC client secret | `component_config.quay.oidc_client_secret` | — (secret; never shown) | No | — |
 
 **Other form-state keys** (set by checkboxes, selects, lists, or filled in automatically). They are saved in the preflight JSON under the paths shown.
@@ -107,7 +107,7 @@ Values the bundled collection resolves for `quay` (`components_defaults` in the 
 | `quay_admin_user` | `quayadmin` |
 | `quay_hostname` | `quay.{{ bootstrap_resolve_component_app_domain }}` |
 | `quay_image` | `registry.redhat.io/quay/quay-rhel8:v3.15.4` |
-| `quay_keycloak_realm` | `rhlab` |
+| `quay_keycloak_realm` | — (empty in Preflight; set for your environment) |
 | `quay_oidc_client_id` | `quay` |
 | `quay_oidc_enabled` | `true` |
 | `quay_oidc_service_id` | `keycloak` |

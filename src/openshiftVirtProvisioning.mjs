@@ -38,7 +38,7 @@ export const OPENSHIFT_VIRT_FORM_DEFAULTS = {
   cpu_cores: 2,
   memory: '4Gi',
   root_disk_size: '40Gi',
-  storage_class: 'synology-nfs-csi',
+  storage_class: '',
   network_mode: 'bridge',
   network_name: 'lan',
   multus_network_name: 'ado-built-vm/br-ex-network',
@@ -67,6 +67,7 @@ export const STALE_SATELLITE_MARKERS = {
   provision_openshift_virt_namespace: ['default']
 };
 
+/** Synthetic Phase-A launch fixture (tests / matcher only — not form defaults). */
 export const PHASE_A_LAUNCH_TARGET = {
   vm_name: 'ado-rhel9-client',
   namespace: 'ado-built-vm',
@@ -75,13 +76,13 @@ export const PHASE_A_LAUNCH_TARGET = {
   cpu_cores: 2,
   memory: '4Gi',
   root_disk_size: '40Gi',
-  storage_class: 'synology-nfs-csi',
+  storage_class: 'test-storage-class',
   network_mode: 'bridge',
   multus_network_name: 'ado-built-vm/br-ex-network',
-  static_ip: '192.168.0.90',
+  static_ip: '192.0.2.90',
   prefix_length: 24,
-  gateway: '192.168.0.1',
-  dns_servers: '192.168.0.60',
+  gateway: '192.0.2.1',
+  dns_servers: '192.0.2.53',
   use_static_ip: true,
   instance_type: 'custom',
   preference: 'rhel.9'
@@ -318,7 +319,7 @@ export function mapOpenshiftVirtFormToAnsibleVars(formData = {}, opts = {}) {
     provision_openshift_virt_cpu_cores: asInt(cfg.cpu_cores, 2),
     provision_openshift_virt_memory: trim(cfg.memory) || '4Gi',
     provision_openshift_virt_root_disk_size: trim(cfg.root_disk_size) || '40Gi',
-    provision_openshift_virt_storage_class: trim(cfg.storage_class) || 'synology-nfs-csi',
+    provision_openshift_virt_storage_class: trim(cfg.storage_class) || '',
     provision_openshift_virt_network_mode: networkMode,
     provision_openshift_virt_network_name: trim(cfg.network_name) || 'lan',
     provision_openshift_virt_multus_network_name: trim(cfg.multus_network_name),
@@ -429,7 +430,7 @@ export function validateOpenshiftVirtLaunchConfig(formData = {}, opts = {}) {
   }
   if (v.provision_openshift_virt_static_ip) {
     if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(v.provision_openshift_virt_static_ip)) {
-      errors.push('Static IP must look like an IPv4 address (example: 192.168.0.90).');
+      errors.push('Static IP must look like an IPv4 address (example: 192.0.2.90).');
     }
     if (!v.provision_openshift_virt_gateway) {
       warnings.push('Static IP is set without a gateway.');
@@ -509,7 +510,7 @@ export function buildControllerLaunchPayload(formData = {}, opts = {}) {
       surveyOmitsNetworkMode: true,
       surveyOmitsMultusNetworkName: true,
       playbookDefaultNetworkMode: 'masquerade',
-      playbookDefaultMultus: 'rhev-vms/br-ex-network',
+      playbookDefaultMultus: 'ado-built-vm/br-ex-network',
       envGenSatelliteDefaults: true,
       authFromStep1EnvironmentFiles: true,
       mitigation:

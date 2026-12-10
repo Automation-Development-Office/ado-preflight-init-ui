@@ -14,7 +14,7 @@ Hub now uses a **dedicated PostgreSQL** instance:
 | Resource | Name |
 |----------|------|
 | StatefulSet / Service | `aap-hub-dedicated-postgres` |
-| PVC | `aap-hub-dedicated-postgres-data` (20Gi, `synology-nfs-csi`) |
+| PVC | `aap-hub-dedicated-postgres-data` (20Gi, `example-nfs-csi`) |
 | Admin secret | `aap-hub-dedicated-postgres-admin` |
 | Hub DB secret | `external-hub-postgres-configuration` (`type: unmanaged`) |
 
@@ -37,8 +37,8 @@ competes for Controller Postgres connections or shared buffers.
 
 ## Verify
 ```bash
-curl -sk -o /dev/null -w 'hub=%{http_code}\n' https://aap-hub-aap.apps.ocp.prod.rhlab/api/galaxy/
-curl -sk -o /dev/null -w 'ctrl=%{http_code}\n' https://aap-aap.apps.ocp.prod.rhlab/api/controller/v2/ping/
+curl -sk -o /dev/null -w 'hub=%{http_code}\n' https://hub.apps.cluster.example.com/api/galaxy/
+curl -sk -o /dev/null -w 'ctrl=%{http_code}\n' https://aap.apps.cluster.example.com/api/controller/v2/ping/
 
 # Hub sessions should be on dedicated PG, not shared:
 oc -n aap exec aap-postgres-15-0 -- \

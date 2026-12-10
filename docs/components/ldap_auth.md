@@ -46,10 +46,10 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Field | Preflight JSON path | Default | Required now | Help shown in the UI |
 | --- | --- | --- | --- | --- |
 | LDAP IdP display name | `openshift.ldap_auth.idp_name` | `LDAP_IDM` | No | Identity provider name in OAuth cluster config. Example: LDAP_IDM, IdM. |
-| LDAP connection URL | `openshift.ldap_auth.connection_url` | `ldap://idm.server.lab` (sample value, replace) | Yes | Example: ldap://idm.server.lab or ldaps://idm.server.lab |
+| LDAP connection URL | `openshift.ldap_auth.connection_url` | — | Yes | Example: ldap://idm.example.com or ldaps://idm.example.com |
 | Bind DN | `openshift.ldap_auth.bind_dn` | `cn=Directory Manager` | No | Service bind DN. Example: cn=Directory Manager |
 | Bind password | `openshift.ldap_auth.bind_credential` | — (secret; never shown) | Yes | Bind credential stored in vault ldap_config.bindCredential |
-| Users DN | `openshift.ldap_auth.users_dn` | `cn=users,cn=accounts,dc=server,dc=lab` | No | Search base for users. Example: cn=users,cn=accounts,dc=server,dc=lab |
+| Users DN | `openshift.ldap_auth.users_dn` | — | No | Search base for users. Example: cn=users,cn=accounts,dc=server,dc=lab |
 | Username LDAP attribute | `openshift.ldap_auth.username_ldap_attribute` | `uid` | No | Attribute used as preferredUsername. Default: uid |
 
 **Other form-state keys** (set by checkboxes, selects, lists, or filled in automatically). They are saved in the preflight JSON under the paths shown.

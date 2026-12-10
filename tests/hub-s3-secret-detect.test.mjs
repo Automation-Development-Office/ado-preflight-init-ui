@@ -82,7 +82,7 @@ test('select candidates prefer minio/minio-creds and keep incompatible named sec
     [
       {
         name: 'unrelated',
-        namespace: 'aap-chad',
+        namespace: 'aap',
         keys: ['token']
       },
       {
@@ -92,12 +92,12 @@ test('select candidates prefer minio/minio-creds and keep incompatible named sec
       },
       {
         name: 'hub-s3-secret',
-        namespace: 'aap-chad',
+        namespace: 'aap',
         keys: [...AAP_HUB_S3_REQUIRED_KEYS, 's3-endpoint']
       },
       {
         name: 'hub-s3-no-endpoint',
-        namespace: 'aap-chad',
+        namespace: 'aap',
         keys: AAP_HUB_S3_REQUIRED_KEYS
       },
       {
@@ -106,7 +106,7 @@ test('select candidates prefer minio/minio-creds and keep incompatible named sec
         keys: ['foo']
       }
     ],
-    { aapNamespace: 'aap-chad' }
+    { aapNamespace: 'aap' }
   );
   assert.equal(candidates[0].namespace, DEFAULT_MINIO_NAMESPACE);
   assert.equal(candidates[0].name, DEFAULT_MINIO_SECRET_NAME);
@@ -163,7 +163,7 @@ test('copy validation requires confirm; overwrite is separate when destination e
     sourceName: 'minio-creds',
     sourceNamespace: 'minio',
     destName: DEFAULT_HUB_S3_DEST_SECRET,
-    destNamespace: 'aap-chad',
+    destNamespace: 'aap',
     confirm: false,
     destExists: false
   });
@@ -173,7 +173,7 @@ test('copy validation requires confirm; overwrite is separate when destination e
     sourceName: 'minio-creds',
     sourceNamespace: 'minio',
     destName: DEFAULT_HUB_S3_DEST_SECRET,
-    destNamespace: 'aap-chad',
+    destNamespace: 'aap',
     confirm: true,
     overwrite: false,
     destExists: true
@@ -185,7 +185,7 @@ test('copy validation requires confirm; overwrite is separate when destination e
     sourceName: 'minio-creds',
     sourceNamespace: 'minio',
     destName: DEFAULT_HUB_S3_DEST_SECRET,
-    destNamespace: 'aap-chad',
+    destNamespace: 'aap',
     confirm: true,
     overwrite: true,
     destExists: true
@@ -196,14 +196,14 @@ test('copy validation requires confirm; overwrite is separate when destination e
     sourceName: 'minio-creds',
     sourceNamespace: 'minio',
     destName: 'secret/minio-creds',
-    destNamespace: 'aap-chad',
+    destNamespace: 'aap',
     confirm: true
   });
   assert.equal(slash.ok, false);
 });
 
 test('detect namespaces are AAP ns + minio', () => {
-  assert.deepEqual(hubS3DetectNamespaces('aap-chad'), ['aap-chad', 'minio']);
+  assert.deepEqual(hubS3DetectNamespaces('aap'), ['aap', 'minio']);
   assert.deepEqual(hubS3DetectNamespaces(''), ['minio']);
 });
 
@@ -234,11 +234,11 @@ test('App wires Detect Secret UI and API routes; field stays a Secret name', () 
 test('MinIO endpoint discovery prefers Route/Service from cluster objects — never invents DEV hosts', () => {
   const resolved = resolveDiscoveredMinioEndpoints({
     services: [{ name: 'minio', namespace: 'minio', ports: [{ name: 'api', port: 9000 }] }],
-    routes: [{ name: 'minio-api', namespace: 'minio', host: 'minio-api-minio.apps.ocp-dev.dev.rhlab', tls: true }],
+    routes: [{ name: 'minio-api', namespace: 'minio', host: 'minio-api-minio.apps.dev.example.com', tls: true }],
     draftEndpoint: '',
     preferInternal: false
   });
-  assert.equal(resolved.endpoint, 'https://minio-api-minio.apps.ocp-dev.dev.rhlab');
+  assert.equal(resolved.endpoint, 'https://minio-api-minio.apps.dev.example.com');
   assert.equal(resolved.endpointSource, 'route');
   assert.ok(resolved.candidates.some((c) => c.source === 'service'));
 });
@@ -246,7 +246,7 @@ test('MinIO endpoint discovery prefers Route/Service from cluster objects — ne
 test('discovery plan marks bucket manual when not discovered; Use Existing when dest compatible', () => {
   const plan = buildHubS3DiscoveryPlan({
     sourceCandidate: { namespace: 'minio', name: 'minio-creds' },
-    destNamespace: 'aap-chad',
+    destNamespace: 'aap',
     destName: 'hub-s3-secret',
     destExists: true,
     destCompatible: true,
@@ -317,7 +317,7 @@ test('S3 region field: MinIO defaults to us-east-1 in Advanced; AWS requires exp
 test('discovery plan verifies listed buckets and preserves filled draft when overwrite off', () => {
   const plan = buildHubS3DiscoveryPlan({
     sourceCandidate: { namespace: 'minio', name: 'minio-creds' },
-    destNamespace: 'aap-chad',
+    destNamespace: 'aap',
     destName: 'hub-s3-secret',
     destExists: true,
     destCompatible: true,

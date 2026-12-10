@@ -18,11 +18,11 @@ import {
 test('operation key scopes to api + namespace + plan digest', () => {
   assert.equal(
     buildCleanupOperationKey({
-      apiHost: 'https://api.ocp-dev.dev.rhlab:6443/',
-      namespace: 'aap-chad',
+      apiHost: 'https://api.dev.example.com:6443/',
+      namespace: 'aap',
       planDigest: 'aap-clean-abc'
     }),
-    'https://api.ocp-dev.dev.rhlab:6443::aap-chad::aap-clean-abc'
+    'https://api.dev.example.com:6443::aap::aap-clean-abc'
   );
 });
 
@@ -63,16 +63,16 @@ test('client lock blocks double-click before React state updates', () => {
 test('store rejects parallel start for same scope while running', () => {
   const store = new AapCleanupOperationStore();
   const key = buildCleanupOperationKey({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-    namespace: 'aap-chad',
+    apiHost: 'https://api.dev.example.com:6443',
+    namespace: 'aap',
     planDigest: 'digest-1'
   });
   const a = store.begin({
     key,
     operationId: 'op-1',
     idempotencyKey: 'op-1',
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-    namespace: 'aap-chad',
+    apiHost: 'https://api.dev.example.com:6443',
+    namespace: 'aap',
     planDigest: 'digest-1'
   });
   assert.equal(a.started, true);
@@ -80,8 +80,8 @@ test('store rejects parallel start for same scope while running', () => {
     key,
     operationId: 'op-2',
     idempotencyKey: 'op-2',
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-    namespace: 'aap-chad',
+    apiHost: 'https://api.dev.example.com:6443',
+    namespace: 'aap',
     planDigest: 'digest-1'
   });
   assert.equal(b.started, false);
@@ -93,7 +93,7 @@ test('store replays completed result for same idempotency key', () => {
   const store = new AapCleanupOperationStore();
   const key = buildCleanupOperationKey({
     apiHost: 'https://api.example:6443',
-    namespace: 'aap-chad',
+    namespace: 'aap',
     planDigest: 'digest-2'
   });
   const a = store.begin({
@@ -101,7 +101,7 @@ test('store replays completed result for same idempotency key', () => {
     operationId: 'op-a',
     idempotencyKey: 'idem-a',
     apiHost: 'https://api.example:6443',
-    namespace: 'aap-chad',
+    namespace: 'aap',
     planDigest: 'digest-2'
   });
   assert.equal(a.started, true);
@@ -111,7 +111,7 @@ test('store replays completed result for same idempotency key', () => {
     operationId: 'op-a',
     idempotencyKey: 'idem-a',
     apiHost: 'https://api.example:6443',
-    namespace: 'aap-chad',
+    namespace: 'aap',
     planDigest: 'digest-2'
   });
   assert.equal(replay.started, false);
@@ -127,7 +127,7 @@ test('new idempotency after verified may start a new operation (no silent second
   const store = new AapCleanupOperationStore();
   const key = buildCleanupOperationKey({
     apiHost: 'https://api.example:6443',
-    namespace: 'aap-chad',
+    namespace: 'aap',
     planDigest: 'digest-3'
   });
   store.begin({
@@ -135,7 +135,7 @@ test('new idempotency after verified may start a new operation (no silent second
     operationId: 'op-old',
     idempotencyKey: 'idem-old',
     apiHost: 'https://api.example:6443',
-    namespace: 'aap-chad',
+    namespace: 'aap',
     planDigest: 'digest-3'
   });
   store.complete(key, { cleanupVerified: true, ok: true });
@@ -144,7 +144,7 @@ test('new idempotency after verified may start a new operation (no silent second
     operationId: 'op-new',
     idempotencyKey: 'idem-new',
     apiHost: 'https://api.example:6443',
-    namespace: 'aap-chad',
+    namespace: 'aap',
     planDigest: 'digest-3'
   });
   // New click after success is allowed to start; server then fail-closes with alreadyClear.
@@ -156,8 +156,8 @@ test('history line never claims success for incomplete cleanup', () => {
   const line = formatCleanupOperationHistoryLine(
     {
       operationId: createCleanupOperationId(),
-      apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-      namespace: 'aap-chad'
+      apiHost: 'https://api.dev.example.com:6443',
+      namespace: 'aap'
     },
     {
       cleanupVerified: false,
@@ -171,7 +171,7 @@ test('history line never claims success for incomplete cleanup', () => {
 
 test('verified history line includes ready-for-fresh message', () => {
   const line = formatCleanupOperationHistoryLine(
-    { namespace: 'aap-chad', operationId: 'op-x' },
+    { namespace: 'aap', operationId: 'op-x' },
     { cleanupVerified: true, deleted: [{ alreadyGone: false }], failed: [] }
   );
   assert.match(line, /Cleanup verified — ready for Fresh Install/);

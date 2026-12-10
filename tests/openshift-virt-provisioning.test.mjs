@@ -36,14 +36,14 @@ function phaseAForm(overrides = {}, formOverrides = {}) {
       oauth_token: 'token'
     },
     openshift: {
-      api_host: 'https://api.ocp.prod.rhlab:6443',
+      api_host: 'https://api.cluster.example.com:6443',
       token: 'form-token-must-not-launch',
       skip_tls_verify: true
     },
     component_config: {
       openshift_virt: {
         ...applyPhaseATargetToVirtConfig({}),
-        api_host: 'https://api.ocp.prod.rhlab:6443',
+        api_host: 'https://api.cluster.example.com:6443',
         api_token: 'form-token-must-not-launch',
         ssh_public_key: 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQC test@host',
         skip_tls_verify: true,
@@ -118,14 +118,14 @@ test('Phase-A matcher requires env=prod from Step 1', () => {
 test('readEnvOpenShiftApiHost uses Step 1 env files; never returns tokens', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ado-virt-env-'));
   try {
-    makeEnvDir(root, 'prod', 'https://api.ocp.prod.rhlab:6443');
-    makeEnvDir(root, 'dev', 'https://api.ocp-dev.dev.rhlab:6443');
+    makeEnvDir(root, 'prod', 'https://api.cluster.example.com:6443');
+    makeEnvDir(root, 'dev', 'https://api.dev.example.com:6443');
     const prod = readEnvOpenShiftApiHost(root, 'prod');
     const dev = readEnvOpenShiftApiHost(root, 'dev');
     assert.equal(prod.ok, true);
-    assert.equal(prod.apiHost, 'https://api.ocp.prod.rhlab:6443');
+    assert.equal(prod.apiHost, 'https://api.cluster.example.com:6443');
     assert.equal(prod.sourceFile, 'infra_config_vars.yml');
-    assert.equal(dev.apiHost, 'https://api.ocp-dev.dev.rhlab:6443');
+    assert.equal(dev.apiHost, 'https://api.dev.example.com:6443');
     assert.equal(Object.prototype.hasOwnProperty.call(prod, 'token'), false);
 
     const missing = readEnvOpenShiftApiHost(root, 'staging');
@@ -133,7 +133,7 @@ test('readEnvOpenShiftApiHost uses Step 1 env files; never returns tokens', () =
 
     const validation = validateOpenshiftVirtLaunchConfig(phaseAForm(), { repoDir: root });
     assert.equal(validation.ok, true, validation.errors.join('; '));
-    assert.equal(validation.effective.summary.apiHost, 'https://api.ocp.prod.rhlab:6443');
+    assert.equal(validation.effective.summary.apiHost, 'https://api.cluster.example.com:6443');
     assert.ok(validation.warnings.some((w) => /token is ignored/i.test(w)));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
@@ -143,11 +143,11 @@ test('readEnvOpenShiftApiHost uses Step 1 env files; never returns tokens', () =
 test('readEnvOpenShiftApiHost falls back to legacy vars_openshift.yml', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ado-virt-env-legacy-'));
   try {
-    makeEnvDir(root, 'prod', 'https://api.ocp.prod.rhlab:6443', { legacyVarsOpenShift: true });
+    makeEnvDir(root, 'prod', 'https://api.cluster.example.com:6443', { legacyVarsOpenShift: true });
     const prod = readEnvOpenShiftApiHost(root, 'prod');
     assert.equal(prod.ok, true);
     assert.equal(prod.sourceFile, 'vars_openshift.yml');
-    assert.equal(prod.apiHost, 'https://api.ocp.prod.rhlab:6443');
+    assert.equal(prod.apiHost, 'https://api.cluster.example.com:6443');
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
@@ -202,7 +202,8 @@ test('server contracts: scoped JT launch only; no Generate auto-launch; Step 1 e
 
 test('Containerfile ships virt orchestrator module only (no parallel env engine)', () => {
   const df = fs.readFileSync(path.join(HERE, '..', 'Containerfile'), 'utf8');
-  assert.match(df, /openshiftVirtProvisioning\.mjs/);
+  // Runtime image copies the whole src/ tree (includes openshiftVirtProvisioning.mjs).
+  assert.match(df, /COPY --chown=1001:0 src \.\/src|COPY src \.\/src/);
   assert.doesNotMatch(df, /adoEnvironmentContract/);
   assert.equal(fs.existsSync(path.join(HERE, '..', 'src', 'openshiftVirtProvisioning.mjs')), true);
   assert.equal(fs.existsSync(path.join(HERE, '..', 'src', 'adoEnvironmentContract.mjs')), false);

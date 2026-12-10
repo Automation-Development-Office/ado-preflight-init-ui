@@ -25,11 +25,12 @@ import { aapInstallReview } from '../src/aapInstallerFlow.mjs';
 
 const root = dirname(fileURLToPath(import.meta.url));
 
-test('defaults: Controller+Hub on, EDA off, General storage nfs-csi', () => {
+test('defaults: Controller+Hub on, EDA off, empty General storage', () => {
   assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.install_controller, true);
   assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.install_hub, true);
   assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.install_eda, false);
-  assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.storage, 'nfs-csi');
+  // Storage class is operator-selected / discovered — never a lab default.
+  assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.storage, '');
   assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.hub_storage_override, false);
   assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.minimal_footprint, false);
 });
@@ -221,15 +222,15 @@ test('Hub storage inherits General unless override is set', () => {
   const overridden = {
     storage: 'nfs-csi',
     hub_storage_override: true,
-    hub_storage_class: 'synology-iscsi-storage'
+    hub_storage_class: 'example-iscsi-storage'
   };
-  assert.equal(resolveAapHubFileStorageClass(overridden), 'synology-iscsi-storage');
+  assert.equal(resolveAapHubFileStorageClass(overridden), 'example-iscsi-storage');
 });
 
 test('Hub storage assessment: NFS heuristic is likely (yellow); RWX evidence is compatible', () => {
   const classes = [
     { name: 'nfs-csi', provisioner: 'nfs.csi.k8s.io' },
-    { name: 'synology-iscsi-storage', provisioner: 'csi.san.synology.com' },
+    { name: 'example-iscsi-storage', provisioner: 'csi.example-iscsi.example.com' },
     { name: 'mystery-sc', provisioner: 'vendor.example.com/mystery' }
   ];
   const nfs = assessHubFileStorageCompatibility({
@@ -255,7 +256,7 @@ test('Hub storage assessment: NFS heuristic is likely (yellow); RWX evidence is 
   assert.equal(verified.verified, true);
 
   const iscsi = assessHubFileStorageCompatibility({
-    className: 'synology-iscsi-storage',
+    className: 'example-iscsi-storage',
     storageClasses: classes,
     storageType: 'file'
   });
@@ -294,7 +295,7 @@ test('JSON round-trip preserves component and storage selections', () => {
         install_hub: true,
         install_eda: false,
         hub_storage_override: true,
-        hub_storage_class: 'synology-iscsi-storage',
+        hub_storage_class: 'example-iscsi-storage',
         hub_storage_size: '40Gi'
       }
     }
@@ -304,7 +305,7 @@ test('JSON round-trip preserves component and storage selections', () => {
   assert.equal(cfg.minimal_footprint, true);
   assert.equal(cfg.install_hub, true);
   assert.equal(cfg.install_eda, false);
-  assert.equal(resolveAapHubFileStorageClass(cfg), 'synology-iscsi-storage');
+  assert.equal(resolveAapHubFileStorageClass(cfg), 'example-iscsi-storage');
 });
 
 test('Review lists components, minimal profile, and Hub storage warnings', () => {
@@ -316,7 +317,7 @@ test('Review lists components, minimal profile, and Hub storage warnings', () =>
     install_hub: true,
     install_eda: false,
     hub_storage_override: true,
-    hub_storage_class: 'synology-iscsi-storage'
+    hub_storage_class: 'example-iscsi-storage'
   };
   const review = aapInstallReview({
     pre_installs: { install_aap: true, aap: { install_target: 'openshift' } },
@@ -326,7 +327,7 @@ test('Review lists components, minimal profile, and Hub storage warnings', () =>
       aap: {
         ...cfg,
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     }
@@ -337,14 +338,14 @@ test('Review lists components, minimal profile, and Hub storage warnings', () =>
   assert.match(blob, /EDA=no/);
   assert.match(blob, /Minimal footprint: yes/);
   assert.match(blob, /create_preload_data=false/);
-  assert.match(blob, /PostgreSQL StorageClass: synology-iscsi-storage/);
+  assert.match(blob, /PostgreSQL StorageClass: example-iscsi-storage/);
 
   const withClasses = aapInstallReviewExtraLines({
     ...cfg,
-    postgres_storage: 'synology-iscsi-storage'
+    postgres_storage: 'example-iscsi-storage'
   }, {
     storageClasses: [
-      { name: 'synology-iscsi-storage', provisioner: 'csi.san.synology.com' }
+      { name: 'example-iscsi-storage', provisioner: 'csi.example-iscsi.example.com' }
     ]
   }).join('\n');
   assert.match(withClasses, /Hub storage check: incompatible/);

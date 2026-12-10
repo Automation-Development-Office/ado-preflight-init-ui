@@ -170,11 +170,12 @@ export function openshiftApiTargetHints(apiHost = '') {
   const host = String(apiHost || '').trim().toLowerCase();
   if (!host) return [];
   const lines = [];
-  if (/ocp\.prod\.|apps\.ocp\.prod\./.test(host)) {
+  // Environment-agnostic: only label from generic .prod. / .dev. DNS segments — never a personal lab hostname.
+  if (/(^|[.-])prod([.-]|$)/.test(host) || /\.prod\./.test(host)) {
     lines.push(
       'Target note: API host looks like OpenShift PROD — MinIO and AAP install destinations must match this cluster (not DEV).'
     );
-  } else if (/ocp-dev\.|apps\.ocp-dev\./.test(host)) {
+  } else if (/(^|[.-])dev([.-]|$)/.test(host) || /\.dev\./.test(host)) {
     lines.push(
       'Target note: API host looks like OpenShift DEV — MinIO and AAP install destinations must match this cluster (not PROD).'
     );

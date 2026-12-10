@@ -38,11 +38,11 @@ function fakeGet(table) {
 
 test('the cluster ingress configuration is the preferred answer', async () => {
   const { get, calls } = fakeGet({
-    [INGRESS_DOMAIN_PATH]: { ok: true, body: { spec: { domain: 'apps.ocp-dev.dev.rhlab' } } }
+    [INGRESS_DOMAIN_PATH]: { ok: true, body: { spec: { domain: 'apps.dev.example.com' } } }
   });
   const result = await detectIngressDomain({ get });
   assert.equal(result.status, 'found');
-  assert.equal(result.domain, 'apps.ocp-dev.dev.rhlab');
+  assert.equal(result.domain, 'apps.dev.example.com');
   assert.equal(result.source, 'ingress-config');
   assert.deepEqual(calls, [INGRESS_DOMAIN_PATH], 'the second read is not made when the first answered');
 });
@@ -50,11 +50,11 @@ test('the cluster ingress configuration is the preferred answer', async () => {
 test('when the ingress configuration is not readable, the console route gives the same domain', async () => {
   const { get, calls } = fakeGet({
     [INGRESS_DOMAIN_PATH]: { ok: false, kind: 'forbidden', status: 403 },
-    [CONSOLE_ROUTE_PATH]: { ok: true, body: { spec: { host: 'console-openshift-console.apps.ocp-dev.dev.rhlab' } } }
+    [CONSOLE_ROUTE_PATH]: { ok: true, body: { spec: { host: 'console-openshift-console.apps.dev.example.com' } } }
   });
   const result = await detectIngressDomain({ get });
   assert.equal(result.status, 'found');
-  assert.equal(result.domain, 'apps.ocp-dev.dev.rhlab');
+  assert.equal(result.domain, 'apps.dev.example.com');
   assert.equal(result.source, 'console-route');
   assert.deepEqual(calls, [INGRESS_DOMAIN_PATH, CONSOLE_ROUTE_PATH]);
 });
@@ -175,13 +175,13 @@ async function detect(body) {
 
 test('endpoint: permission granted returns the domain; one GET, token only in the header', { skip: !haveCert }, async () => {
   const api = await startFakeApi((url) => (
-    url === INGRESS_DOMAIN_PATH ? { status: 200, body: { spec: { domain: 'apps.ocp-dev.dev.rhlab' } } } : { status: 404, body: {} }
+    url === INGRESS_DOMAIN_PATH ? { status: 200, body: { spec: { domain: 'apps.dev.example.com' } } } : { status: 404, body: {} }
   ));
   try {
     const { status, json } = await detect({ api_host: `https://127.0.0.1:${api.port}`, token: TOKEN, skip_tls_verify: true });
     assert.equal(status, 200);
     assert.equal(json.status, 'found');
-    assert.equal(json.domain, 'apps.ocp-dev.dev.rhlab');
+    assert.equal(json.domain, 'apps.dev.example.com');
     assert.equal(json.source, 'ingress-config');
     assert.deepEqual(api.requests.map((request) => `${request.method} ${request.url}`), [`GET ${INGRESS_DOMAIN_PATH}`]);
     assert.equal(api.requests[0].authorization, `Bearer ${TOKEN}`);

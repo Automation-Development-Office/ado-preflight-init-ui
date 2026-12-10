@@ -25,8 +25,8 @@ import { startFocusedHarness } from './focusedHarness.mjs';
 const here = path.dirname(fileURLToPath(import.meta.url));
 const base = JSON.parse(fs.readFileSync(path.join(here, '..', 'fixtures', 'focused-run.json'), 'utf8'));
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ocp-ux-'));
-const API_URL = 'https://api.ocp-dev.dev.rhlab:6443';
-const SUGGESTED = 'apps.ocp-dev.dev.rhlab';
+const API_URL = 'https://api.dev.example.com:6443';
+const SUGGESTED = 'apps.dev.example.com';
 const TOKEN = 'CANARY-fake-e2e-ocp-token';
 
 let harness;
@@ -48,7 +48,7 @@ function writeForm(name, patch) {
 /** Saved form with OpenShift selected, a saved VM that has its own connection, and no shared URL. */
 function openshiftForm(name, { openshift = {}, virt = {}, options = [] } = {}) {
   return writeForm(name, {
-    domain: 'prod.rhlab',
+    domain: 'example.com',
     components: ['openshift', 'provision'],
     component_apps: { openshift: [], provision: ['openshift_virt'] },
     component_options: { openshift: options },
@@ -135,10 +135,10 @@ test('apps domain: suggested from the API URL, and every character, paste, repla
   await apps.fill('');
   await expect(apps).toHaveValue('');
   await apps.focus();
-  await apps.pressSequentially('apps.ocp-dev.', { delay: 15 });
-  await expect(apps).toHaveValue('apps.ocp-dev.');
-  await apps.pressSequentially('dev.rhlab', { delay: 15 });
-  await expect(apps).toHaveValue('apps.ocp-dev.dev.rhlab');
+  await apps.pressSequentially('apps.dev.', { delay: 15 });
+  await expect(apps).toHaveValue('apps.dev.');
+  await apps.pressSequentially('dev.example.com', { delay: 15 });
+  await expect(apps).toHaveValue('apps.dev.example.com');
 
   // Paste over everything, then clear it.
   await apps.fill('apps.pasted.example.test');
@@ -226,7 +226,7 @@ test('detect from cluster: read only; fills a suggestion, offers (never forces) 
     const apps = appsField(page);
 
     // The field holds a suggestion, so the cluster's own answer replaces it.
-    await expect(apps).toHaveValue('apps.prod.rhlab');
+    await expect(apps).toHaveValue('apps.cluster.example.com');
     await page.getByTestId('apps-domain-detect').click();
     await expect(page.getByTestId('apps-domain-detect-result')).toContainText(/Detected/i);
     await expect(apps).toHaveValue('apps.detected.example.test');

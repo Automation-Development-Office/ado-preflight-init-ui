@@ -72,7 +72,7 @@ Values the bundled collection resolves for `netbox` (`components_defaults` in th
 | `netbox_namespace` | `netbox` |
 | `netbox_oidc_client_id` | `netbox` |
 | `netbox_oidc_enabled` | `true` |
-| `netbox_oidc_issuer` | `https://keycloak.{{ bootstrap_resolve_component_app_domain }}/realms/{{ rhbk_re…` |
+| `netbox_oidc_issuer` | — (empty in Preflight; set for your environment) |
 <!-- generated:end collection-defaults -->
 
 <!-- generated:begin connectivity -->

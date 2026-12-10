@@ -20,7 +20,7 @@ import { openshiftConnectionMissing } from '../src/componentReadiness.mjs';
 import { cleanInstallInventory, installReadyHelpers, withInstallMode } from './helpers/installAapDiscovery.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const API = 'https://api.ocp-dev.dev.rhlab:6443';
+const API = 'https://api.dev.example.com:6443';
 
 function validInstall(overrides = {}) {
   return {
@@ -35,7 +35,7 @@ function validInstall(overrides = {}) {
         install_controller: true,
         install_hub: false,
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     },

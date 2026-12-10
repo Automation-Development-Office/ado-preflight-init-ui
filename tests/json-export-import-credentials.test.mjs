@@ -29,7 +29,7 @@ const OCP = 'sha256~OCP-ROUNDTRIP';
 function liveConfig(overrides = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     aap: {
       enabled: false,
       admin_password: 'admin-secret',
@@ -44,13 +44,13 @@ function liveConfig(overrides = {}) {
       url: 'https://gitlab.example/group/repo.git'
     },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.dev.example.com:6443',
       token: OCP
     },
     pre_installs: { install_aap: true, aap: { install_target: 'openshift' } },
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         storage: 'nfs-csi',
         install_controller: true,
         install_hub: true,

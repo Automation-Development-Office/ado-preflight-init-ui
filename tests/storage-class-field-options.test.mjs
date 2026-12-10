@@ -36,12 +36,12 @@ test('three discovered classes with nfs-csi selected still lists every class', (
     classes: [
       { name: 'nfs-csi', default: true },
       { name: 'seaweedfs-rwx', default: false },
-      { name: 'synology-iscsi-storage', default: false }
+      { name: 'example-iscsi-storage', default: false }
     ]
   });
   assert.deepEqual(
     options.map((o) => o.name),
-    ['nfs-csi', 'seaweedfs-rwx', 'synology-iscsi-storage']
+    ['nfs-csi', 'seaweedfs-rwx', 'example-iscsi-storage']
   );
   assert.equal(options.find((o) => o.name === 'nfs-csi').default, true);
   // Opening the menu with an empty filter must not hide non-default classes.
@@ -49,7 +49,7 @@ test('three discovered classes with nfs-csi selected still lists every class', (
   assert.equal(visible.length, 3);
   assert.deepEqual(
     visible.map((o) => o.name),
-    ['nfs-csi', 'seaweedfs-rwx', 'synology-iscsi-storage']
+    ['nfs-csi', 'seaweedfs-rwx', 'example-iscsi-storage']
   );
 });
 
@@ -59,7 +59,7 @@ test('typeahead filter only applies when the operator types', () => {
     classes: [
       { name: 'nfs-csi', default: true },
       { name: 'seaweedfs-rwx' },
-      { name: 'synology-iscsi-storage' }
+      { name: 'example-iscsi-storage' }
     ]
   });
   assert.deepEqual(
@@ -67,12 +67,12 @@ test('typeahead filter only applies when the operator types', () => {
     ['nfs-csi']
   );
   assert.deepEqual(
-    filterVisibleStorageClassOptions(options, 'synology').map((o) => o.name),
-    ['synology-iscsi-storage']
+    filterVisibleStorageClassOptions(options, 'iscsi').map((o) => o.name),
+    ['example-iscsi-storage']
   );
   assert.deepEqual(
     filterVisibleStorageClassOptions(options, '   ').map((o) => o.name),
-    ['nfs-csi', 'seaweedfs-rwx', 'synology-iscsi-storage']
+    ['nfs-csi', 'seaweedfs-rwx', 'example-iscsi-storage']
   );
 });
 
@@ -130,11 +130,11 @@ test('blank and null class lists are safe', () => {
 test('postgres refresh prefers block SC when empty; never overrides', () => {
   const classes = [
     { name: 'nfs-csi', provisioner: 'nfs.csi.k8s.io', default: true },
-    { name: 'synology-iscsi-storage', provisioner: 'csi.san.synology.com' }
+    { name: 'example-iscsi-storage', provisioner: 'csi.example-iscsi.example.com' }
   ];
   assert.equal(
     resolvePostgresStorageClassAfterLookup({ current: '', classes }),
-    'synology-iscsi-storage'
+    'example-iscsi-storage'
   );
   assert.equal(
     resolvePostgresStorageClassAfterLookup({ current: 'nfs-csi', classes }),
@@ -190,5 +190,8 @@ test('App uses StorageClassSelect typeahead instead of datalist filtering', asyn
   assert.match(selectSource, /filterVisibleStorageClassOptions/);
   assert.match(selectSource, /setFilterText\(''\)/);
   assert.match(selectSource, /storage-class-select-menu/);
+  assert.match(selectSource, /createPortal/);
+  assert.match(selectSource, /minWidth: '12rem'/);
+  assert.match(block, /span=\{span\}/);
   assert.doesNotMatch(selectSource, /<datalist/);
 });

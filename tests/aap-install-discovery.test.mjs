@@ -16,9 +16,9 @@ import {
 } from '../src/aapInstallComponents.mjs';
 import { assessAapInstallReadiness } from '../src/aapInstallReadiness.mjs';
 
-function emptyNs(namespace = 'aap-chad') {
+function emptyNs(namespace = 'aap') {
   return buildAapInstallDiscoveryInventory({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.dev.example.com:6443',
     namespace,
     platformList: { items: [] },
     controllerList: { items: [] },
@@ -35,13 +35,13 @@ function emptyNs(namespace = 'aap-chad') {
 
 function conflictedNs() {
   return buildAapInstallDiscoveryInventory({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-    namespace: 'aap-chad',
+    apiHost: 'https://api.dev.example.com:6443',
+    namespace: 'aap',
     platformList: {
       items: [{
         apiVersion: 'aap.ansible.com/v1alpha1',
         kind: 'AnsibleAutomationPlatform',
-        metadata: { name: 'aap-chad', namespace: 'aap-chad', uid: 'uid-plat-1' },
+        metadata: { name: 'aap', namespace: 'aap', uid: 'uid-plat-1' },
         spec: {
           controller: { disabled: false },
           hub: { disabled: false, storage_type: 'file', file_storage_storage_class: 'nfs-csi' },
@@ -62,11 +62,11 @@ function conflictedNs() {
     pvcList: {
       items: [{
         metadata: {
-          name: 'postgres-15-aap-chad-postgres-15-0',
-          namespace: 'aap-chad',
+          name: 'postgres-15-aap-postgres-15-0',
+          namespace: 'aap',
           uid: 'uid-pvc-1',
           ownerReferences: [{
-            kind: 'AnsibleAutomationPlatform', name: 'aap-chad', uid: 'uid-plat-1'
+            kind: 'AnsibleAutomationPlatform', name: 'aap', uid: 'uid-plat-1'
           }]
         },
         spec: { storageClassName: 'nfs-csi', volumeName: 'pvc-vol-1', accessModes: ['ReadWriteOnce'] },
@@ -76,8 +76,8 @@ function conflictedNs() {
     secretList: {
       items: [{
         metadata: {
-          name: 'aap-chad-db-fields-encryption-secret',
-          namespace: 'aap-chad',
+          name: 'aap-db-fields-encryption-secret',
+          namespace: 'aap',
           uid: 'uid-sec-1'
         },
         type: 'Opaque',
@@ -87,7 +87,7 @@ function conflictedNs() {
     podList: {
       items: [
         {
-          metadata: { name: 'aap-chad-gateway-abc', namespace: 'aap-chad', uid: 'uid-gw' },
+          metadata: { name: 'aap-gateway-abc', namespace: 'aap', uid: 'uid-gw' },
           status: {
             phase: 'Pending',
             initContainerStatuses: [{
@@ -101,7 +101,7 @@ function conflictedNs() {
         {
           metadata: {
             name: 'eda-server-operator-controller-manager-xyz',
-            namespace: 'aap-chad',
+            namespace: 'aap',
             uid: 'uid-eda-op'
           },
           status: { phase: 'Running', containerStatuses: [{ name: 'manager', ready: true }] }
@@ -111,7 +111,7 @@ function conflictedNs() {
     routeList: { items: [] },
     csvList: {
       items: [{
-        metadata: { name: 'aap-operator.v2.7.0', namespace: 'aap-chad', uid: 'uid-csv' },
+        metadata: { name: 'aap-operator.v2.7.0', namespace: 'aap', uid: 'uid-csv' },
         spec: { displayName: 'Ansible Automation Platform' },
         status: { phase: 'Succeeded' }
       }]
@@ -197,8 +197,8 @@ test('existing PVC + encryption + gateway crash recommends Clean Reinstall and b
 
 test('permission denied discovery blocks destructive modes', () => {
   const inv = buildAapInstallDiscoveryInventory({
-    namespace: 'aap-chad',
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    namespace: 'aap',
+    apiHost: 'https://api.dev.example.com:6443',
     errors: [{ path: '/secrets', error: 'OpenShift token was rejected. Check the token and RBAC.', status: 403 }],
     platformList: { items: [] },
     pvcList: { items: [] },
@@ -230,8 +230,8 @@ test('scrub export never keeps clean-reinstall authorization', () => {
     clean_reinstall_confirmed: true,
     clean_reinstall_plan_digest: 'aap-clean-abc',
     clean_reinstall_confirm_api_host: 'https://api.example:6443',
-    clean_reinstall_confirm_namespace: 'aap-chad',
-    clean_reinstall_confirm_phrase: 'DELETE aap-chad'
+    clean_reinstall_confirm_namespace: 'aap',
+    clean_reinstall_confirm_phrase: 'DELETE aap'
   });
   assert.equal(scrubbed.install_mode, 'clean_reinstall');
   assert.equal(scrubbed.clean_reinstall_confirmed, undefined);
@@ -269,13 +269,13 @@ test('readiness fails on Gateway CrashLoop even if platform CR exists', () => {
 
 test('Gateway running without Controller/Hub is partial readiness failure', () => {
   const inv = buildAapInstallDiscoveryInventory({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-    namespace: 'aap-chad',
+    apiHost: 'https://api.dev.example.com:6443',
+    namespace: 'aap',
     platformList: {
       items: [{
         apiVersion: 'aap.ansible.com/v1alpha1',
         kind: 'AnsibleAutomationPlatform',
-        metadata: { name: 'aap-chad', namespace: 'aap-chad', uid: 'uid-1' },
+        metadata: { name: 'aap', namespace: 'aap', uid: 'uid-1' },
         spec: {
           controller: { disabled: false },
           hub: { disabled: false },
@@ -297,7 +297,7 @@ test('Gateway running without Controller/Hub is partial readiness failure', () =
     secretList: { items: [] },
     podList: {
       items: [{
-        metadata: { name: 'aap-chad-gateway-abc', namespace: 'aap-chad', uid: 'g1' },
+        metadata: { name: 'aap-gateway-abc', namespace: 'aap', uid: 'g1' },
         status: {
           phase: 'Running',
           containerStatuses: [{ name: 'api', ready: true, state: { running: {} } }]
@@ -329,19 +329,19 @@ test('missing discovery inventory blocks mode gate', () => {
 
 test('cleanup plan does not delete by broad name prefix alone', () => {
   const inv = buildAapInstallDiscoveryInventory({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-    namespace: 'aap-chad',
+    apiHost: 'https://api.dev.example.com:6443',
+    namespace: 'aap',
     platformList: { items: [] },
     pvcList: {
       items: [{
-        metadata: { name: 'unrelated-app-data', namespace: 'aap-chad', uid: 'u1' },
+        metadata: { name: 'unrelated-app-data', namespace: 'aap', uid: 'u1' },
         spec: { storageClassName: 'nfs-csi' },
         status: { phase: 'Bound' }
       }]
     },
     secretList: {
       items: [{
-        metadata: { name: 'unrelated-token', namespace: 'aap-chad', uid: 'u2' },
+        metadata: { name: 'unrelated-token', namespace: 'aap', uid: 'u2' },
         data: { token: 'eA==' }
       }]
     },

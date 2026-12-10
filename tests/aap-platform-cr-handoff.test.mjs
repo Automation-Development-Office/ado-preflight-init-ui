@@ -46,14 +46,14 @@ test('legacy root-level database is nested under spec for aap_utilities', () => 
 test('aap_utilities root combine simulation yields valid spec.database', () => {
   const db = buildAapPlatformDatabaseOverride({
     storage: 'nfs-csi',
-    postgres_storage: 'synology-iscsi-storage',
+    postgres_storage: 'example-iscsi-storage',
     postgres_storage_size: '20Gi'
   });
   const overrides = buildPlatformManifestOverridesForUtilities(db);
   const base = {
     apiVersion: 'aap.ansible.com/v1alpha1',
     kind: 'AnsibleAutomationPlatform',
-    metadata: { name: 'aap-chad', namespace: 'aap-chad' },
+    metadata: { name: 'aap', namespace: 'aap' },
     spec: {
       controller: { disabled: false },
       hub: { disabled: false, storage_type: 'file', file_storage_storage_class: 'nfs-csi' },
@@ -64,7 +64,7 @@ test('aap_utilities root combine simulation yields valid spec.database', () => {
   const merged = simulateAapUtilitiesPlatformCrMerge(base, overrides);
   const assessment = assessPlatformCrDatabaseHandoff(merged, {
     expectDatabase: true,
-    expectPostgresStorageClass: 'synology-iscsi-storage',
+    expectPostgresStorageClass: 'example-iscsi-storage',
     expectPostgresSize: '20Gi'
   });
   assert.equal(assessment.ok, true, assessment.blockers.join('; '));
@@ -78,7 +78,7 @@ test('root-level database (pre-fix shape) fails CRD handoff assessment', () => {
   const bad = {
     apiVersion: 'aap.ansible.com/v1alpha1',
     kind: 'AnsibleAutomationPlatform',
-    metadata: { name: 'aap-chad' },
+    metadata: { name: 'aap' },
     spec: { controller: { disabled: false } },
     database: {
       postgres_storage_class: 'nfs-csi',
@@ -97,7 +97,7 @@ test('expected components emit spec-nested overrides matching Controller/Hub/EDA
     install_hub: true,
     install_eda: false,
     storage: 'nfs-csi',
-    postgres_storage: 'synology-iscsi-storage',
+    postgres_storage: 'example-iscsi-storage',
     postgres_storage_size: '20Gi',
     hub_storage_type: 'file'
   });
@@ -112,15 +112,15 @@ test('expected components emit spec-nested overrides matching Controller/Hub/EDA
     metadata: { name: 'aap' },
     spec: {}
   }, overrides);
-  assert.equal(merged.spec.database.postgres_storage_class, 'synology-iscsi-storage');
+  assert.equal(merged.spec.database.postgres_storage_class, 'example-iscsi-storage');
 });
 
 test('DEV last-applied mis-nesting is detected by handoff assessor', () => {
-  // Shape observed on api.ocp-dev.dev.rhlab aap-chad last-applied annotation.
+  // Shape observed on api.dev.example.com aap last-applied annotation.
   const lastApplied = {
     apiVersion: 'aap.ansible.com/v1alpha1',
     kind: 'AnsibleAutomationPlatform',
-    metadata: { name: 'aap-chad', namespace: 'aap-chad' },
+    metadata: { name: 'aap', namespace: 'aap' },
     database: {
       postgres_storage_class: 'nfs-csi',
       storage_requirements: { requests: { storage: '20Gi' } }

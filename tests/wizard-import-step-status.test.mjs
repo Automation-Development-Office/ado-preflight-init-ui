@@ -42,7 +42,7 @@ function richImport(overrides = {}) {
   };
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     deployment_mode: 'disconnected',
     components: ['openshift', 'rhel', 'patching', 'satellite', 'aws', 'provision'],
     component_apps: apps,

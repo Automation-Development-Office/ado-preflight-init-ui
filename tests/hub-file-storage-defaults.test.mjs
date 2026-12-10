@@ -17,17 +17,25 @@ import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets } from 
 
 const classes = [
   { name: 'nfs-csi', provisioner: 'nfs.csi.k8s.io', default: true },
-  { name: 'synology-iscsi-storage', provisioner: 'csi.san.synology.com' }
+  { name: 'example-iscsi-storage', provisioner: 'csi.example-iscsi.example.com' }
 ];
 
-test('new Install AAP defaults: Hub file, override off, 20Gi, General nfs-csi', () => {
+test('new Install AAP defaults: Hub file, override off, 20Gi, empty General storage', () => {
   assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.hub_storage_type, 'file');
   assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.hub_storage_override, false);
   assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.hub_storage_size, '20Gi');
-  assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.storage, 'nfs-csi');
+  // Storage class is discovered/selected — never invent a lab default.
+  assert.equal(AAP_INSTALL_COMPONENT_DEFAULTS.storage, '');
   assert.equal(
     resolveAapHubFileStorageClass({
       storage: AAP_INSTALL_COMPONENT_DEFAULTS.storage,
+      hub_storage_override: false
+    }),
+    ''
+  );
+  assert.equal(
+    resolveAapHubFileStorageClass({
+      storage: 'nfs-csi',
       hub_storage_override: false
     }),
     'nfs-csi'
@@ -59,7 +67,7 @@ test('applyQuickOperationIntent seeds Hub file defaults without clobbering impor
   const fresh = applyQuickOperationIntent({
     environment: 'dev',
     aap: {},
-    component_config: { aap: { namespace: 'aap-chad', install_hub: true } }
+    component_config: { aap: { namespace: 'aap', install_hub: true } }
   }, 'install-aap');
   assert.equal(fresh.component_config.aap.hub_storage_type, 'file');
   assert.equal(fresh.component_config.aap.hub_storage_override, false);
@@ -70,7 +78,7 @@ test('applyQuickOperationIntent seeds Hub file defaults without clobbering impor
     aap: {},
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         install_hub: true,
         hub_storage_type: 'S3',
         hub_s3_secret: 'hub-s3-secret',
@@ -89,7 +97,7 @@ test('iSCSI Hub file is red blocker; NFS heuristic is yellow warning only', () =
     {
       install_hub: true,
       hub_storage_type: 'file',
-      storage: 'synology-iscsi-storage'
+      storage: 'example-iscsi-storage'
     },
     { storageClasses: classes }
   );
@@ -153,7 +161,7 @@ test('JSON round-trip preserves explicit S3 and blank-file inheritance', () => {
         hub_s3_bucket: 'b',
         hub_s3_region: 'us-east-1',
         hub_s3_endpoint: 'https://minio.example',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     }

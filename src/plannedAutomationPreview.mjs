@@ -165,7 +165,7 @@ export function plannedItemSettings(id, data = {}) {
       'API host': redactLeaf('api_host', ocp.api_host),
       'NFS server': redactLeaf('nfs_server', ocp.nfs_server),
       'NFS share': redactLeaf('nfs_share', ocp.nfs_share),
-      'StorageClass name': redactLeaf('nfs_storage_class_name', ocp.nfs_storage_class_name || 'synology-nfs-csi'),
+      'StorageClass name': redactLeaf('nfs_storage_class_name', ocp.nfs_storage_class_name || '(unset)'),
       'NFS version': (() => {
         const v = String(ocp.nfs_version || '4.1').trim();
         if (!v || v.toLowerCase() === 'auto') return 'Auto (no explicit nfsvers)';

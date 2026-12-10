@@ -84,7 +84,7 @@ The cluster apps/routes domain (for example `apps.cluster.example`).
 ### What does it do?
 When set, routed component hostnames autofill as `<prefix>.<apps_domain>` unless you override a hostname manually.
 
-You can type, paste, replace or clear the field. While it is empty and you have not typed a value, Preflight suggests one from the API URL (`https://api.ocp-dev.dev.rhlab:6443` suggests `apps.ocp-dev.dev.rhlab`) and shows it as the placeholder. A value you type is yours: changing the API URL, switching tabs, saving the draft or importing never replaces it.
+You can type, paste, replace or clear the field. While it is empty and you have not typed a value, Preflight suggests one from the API URL (`https://api.dev.example.com:6443` suggests `apps.dev.example.com`) and shows it as the placeholder. A value you type is yours: changing the API URL, switching tabs, saving the draft or importing never replaces it.
 
 - **Detect from cluster** reads `ingresses.config.openshift.io/cluster` (a read-only GET, with a fallback to the console route host). It needs the API token. If your value differs from the cluster's, Preflight shows the detected domain and **Use detected domain**. It never overwrites what you typed.
 - **Reset to suggested** drops your value and goes back to the suggestion.

@@ -24,12 +24,12 @@ import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mj
 
 const storageClasses = [
   { name: 'nfs-csi', provisioner: 'nfs.csi.k8s.io', default: true },
-  { name: 'synology-iscsi-storage', provisioner: 'csi.san.synology.com', default: false }
+  { name: 'example-iscsi-storage', provisioner: 'csi.example-iscsi.example.com', default: false }
 ];
 
 const emptyDiscovery = buildAapInstallDiscoveryInventory({
-  apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-  namespace: 'aap-chad',
+  apiHost: 'https://api.dev.example.com:6443',
+  namespace: 'aap',
   platformList: { items: [] },
   pvcList: { items: [] },
   secretList: { items: [] },
@@ -40,14 +40,14 @@ const emptyDiscovery = buildAapInstallDiscoveryInventory({
 function baseSource(aapCfg = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     aap: {
       enabled: false,
       admin_password: 'admin',
       vault_password: 'vault'
     },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.dev.example.com:6443',
       token: 'sha256~dev-token'
     },
     pre_installs: {
@@ -56,7 +56,7 @@ function baseSource(aapCfg = {}) {
     },
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         deployment_version: '2.7',
         install_mode: 'fresh',
         storage: 'nfs-csi',
@@ -67,7 +67,7 @@ function baseSource(aapCfg = {}) {
         hub_s3_secret: 'hub-s3-secret',
         hub_s3_bucket: 'dev-aap-hub',
         hub_s3_region: 'us-east-1',
-        hub_s3_endpoint: 'https://minio-api-minio.apps.ocp-dev.dev.rhlab',
+        hub_s3_endpoint: 'https://minio-api-minio.apps.dev.example.com',
         database_type: 'managed',
         postgres_storage: '',
         postgres_storage_size: '20Gi',
@@ -88,9 +88,9 @@ test('resolution: explicit → general → unset (never invents nfs-csi)', () =>
   assert.deepEqual(
     resolveAapPostgresStorageClassResolution({
       storage: 'nfs-csi',
-      postgres_storage: 'synology-iscsi-storage'
+      postgres_storage: 'example-iscsi-storage'
     }),
-    { className: 'synology-iscsi-storage', source: 'explicit' }
+    { className: 'example-iscsi-storage', source: 'explicit' }
   );
   assert.deepEqual(
     resolveAapPostgresStorageClassResolution({
@@ -101,10 +101,10 @@ test('resolution: explicit → general → unset (never invents nfs-csi)', () =>
   );
   assert.deepEqual(
     resolveAapPostgresStorageClassResolution({
-      storage: 'synology-iscsi-storage',
+      storage: 'example-iscsi-storage',
       postgres_storage: ''
     }),
-    { className: 'synology-iscsi-storage', source: 'general' }
+    { className: 'example-iscsi-storage', source: 'general' }
   );
   assert.deepEqual(
     resolveAapPostgresStorageClassResolution({ storage: '', postgres_storage: '' }),
@@ -169,7 +169,7 @@ test('explicit StorageClass missing from cluster Refresh is a red blocker', () =
   ]);
   assert.deepEqual(
     aapInstallDatabaseMissing(
-      { postgres_storage: 'synology-iscsi-storage' },
+      { postgres_storage: 'example-iscsi-storage' },
       { storageClasses }
     ),
     []
@@ -210,9 +210,9 @@ test('Review lines show inherited vs explicit vs unset', () => {
 
   const explicit = aapInstallReviewExtraLines({
     storage: 'nfs-csi',
-    postgres_storage: 'synology-iscsi-storage'
+    postgres_storage: 'example-iscsi-storage'
   }).join('\n');
-  assert.match(explicit, /PostgreSQL StorageClass: synology-iscsi-storage \(explicit override\)/);
+  assert.match(explicit, /PostgreSQL StorageClass: example-iscsi-storage \(explicit override\)/);
 
   const unset = aapInstallReviewExtraLines({
     storage: '',
@@ -265,7 +265,7 @@ test('JSON export/import preserves blank postgres_storage', () => {
 
 test('expectedAapOcpInstallComponents inherits General when override blank', () => {
   const expected = expectedAapOcpInstallComponents({
-    storage: 'synology-iscsi-storage',
+    storage: 'example-iscsi-storage',
     postgres_storage: '',
     hub_storage_type: 'S3'
   });
@@ -273,6 +273,6 @@ test('expectedAapOcpInstallComponents inherits General when override blank', () 
   assert.equal(overrides.database, undefined);
   assert.equal(
     overrides.spec.database.postgres_storage_class,
-    'synology-iscsi-storage'
+    'example-iscsi-storage'
   );
 });

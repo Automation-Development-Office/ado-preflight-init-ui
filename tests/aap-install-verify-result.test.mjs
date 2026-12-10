@@ -12,14 +12,14 @@ const healthy = {
   verified_at: '2026-11-15T20:00:00Z',
   overall_status: 'ready',
   cluster: {
-    api_host: 'https://api.ocp-dev.dev.rhlab:6443',
-    namespace: 'aap-chad',
+    api_host: 'https://api.dev.example.com:6443',
+    namespace: 'aap',
     deployment_version: 'stable-2.7'
   },
-  platform: { name: 'aap-chad', status: 'Reconciled' },
+  platform: { name: 'aap', status: 'Reconciled' },
   postgresql: {
-    status: 'Ready · synology-iscsi-storage · 20Gi',
-    storage_class: 'synology-iscsi-storage',
+    status: 'Ready · example-iscsi-storage · 20Gi',
+    storage_class: 'example-iscsi-storage',
     pvc_size: '20Gi',
     ready: true
   },
@@ -28,9 +28,9 @@ const healthy = {
   hub: { status: 'Ready', selected: true, ready: true },
   eda: { status: 'Disabled by configuration', selected: false, ready: true },
   route: {
-    name: 'aap-chad',
-    host: 'aap-chad-aap-chad.apps.ocp-dev.dev.rhlab',
-    url: 'https://aap-chad-aap-chad.apps.ocp-dev.dev.rhlab',
+    name: 'aap',
+    host: 'aap-aap.apps.dev.example.com',
+    url: 'https://aap-aap.apps.dev.example.com',
     admitted: true,
     backend_ready: true,
     http_status: 200,

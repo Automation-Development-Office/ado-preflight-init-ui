@@ -62,7 +62,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Update Cache Timeout | `component_config.satellite.inventory_update_cache_timeout` | `0` | No | — |
 | Inventory Verbosity | `component_config.satellite.inventory_verbosity` | `0` | No | — |
 | Keycloak URL | `component_config.satellite.oidc.keycloak_url` | — | No | — |
-| Realm | `component_config.satellite.oidc.realm` | `rhlab` (sample value, replace) | No | — |
+| Realm | `component_config.satellite.oidc.realm` | — | No | — |
 | Client ID | `component_config.satellite.oidc.client_id` | `ado-satellite` | No | — |
 | Issuer URL | `component_config.satellite.oidc.issuer` | — | No | — |
 | Client secret (optional) | `component_config.satellite.oidc.client_secret` | — (secret; never shown) | No | — |

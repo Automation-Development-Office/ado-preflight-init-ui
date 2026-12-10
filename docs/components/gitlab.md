@@ -54,7 +54,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | PostgreSQL password | `component_config.gitlab.postgres_password` | — (secret; never shown) | No | — |
 | VM hostname | `component_config.gitlab.standalone_hostname` | — | No | — |
 | External URL | `component_config.gitlab.standalone_external_url` | — | No | — |
-| IP note (inventory) | `component_config.gitlab.standalone_ip_note` | `192.168.0.65` (sample value, replace) | No | — |
+| IP note (inventory) | `component_config.gitlab.standalone_ip_note` | — | No | — |
 | Root password | `component_config.gitlab.standalone_root_password` | — (secret; never shown) | Yes | — |
 | HTTP port | `component_config.gitlab.standalone_http_port` | `80` | No | — |
 | HTTPS port | `component_config.gitlab.standalone_https_port` | `443` | No | — |

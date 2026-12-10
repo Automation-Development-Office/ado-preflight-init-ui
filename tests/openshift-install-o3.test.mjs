@@ -266,15 +266,23 @@ test('values the validator silently defaults are reported as missing', () => {
     assert.equal(found.status, 'fail', key);
     assert.equal(cap(handoff, 'cluster').state, 'needs_configuration', key);
   }
-  assert.equal(plain(server.validateAgentInstaller({ ...clone(CONNECTED), cluster_name: '' })).config.cluster_name.length > 0, true, 'the validator invents a name');
+  // Environment-agnostic: empty cluster_name stays empty (no lab invention).
+  assert.equal(
+    plain(server.validateAgentInstaller({ ...clone(CONNECTED), cluster_name: '' })).config.cluster_name,
+    '',
+    'the validator must not invent a lab cluster name'
+  );
 });
 
-test('the form\'s own example values are named, but they do not block', () => {
+test('empty FORM_EXAMPLE_VALUES do not invent an example-values warning', () => {
+  // Preflight ships empty cluster examples; readiness uses SILENTLY_DEFAULTED instead.
   const handoff = handoffOf({ ...clone(CONNECTED), ...FORM_EXAMPLE_VALUES });
   const found = row(handoff, 'cluster', 'example-values');
-  assert.equal(found.status, 'warn');
-  assert.match(found.detail, /cluster_name/);
-  assert.equal(handoffOf(CONNECTED).capabilities.find((item) => item.id === 'cluster').rows.some((r) => r.id === 'example-values'), false);
+  assert.equal(found, undefined);
+  assert.equal(
+    handoffOf(CONNECTED).capabilities.find((item) => item.id === 'cluster').rows.some((r) => r.id === 'example-values'),
+    false
+  );
 });
 
 test('FORM_EXAMPLE_VALUES equals the defaults the form ships with', () => {

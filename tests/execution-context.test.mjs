@@ -22,8 +22,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const emptyDiscovery = buildAapInstallDiscoveryInventory({
-  apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-  namespace: 'aap-chad',
+  apiHost: 'https://api.dev.example.com:6443',
+  namespace: 'aap',
   platformList: { items: [] },
   pvcList: { items: [] },
   secretList: { items: [] },
@@ -39,7 +39,7 @@ const installHelpers = {
 function installAapData(overrides = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     aap: {
       enabled: false,
       admin_password: 'admin',
@@ -48,13 +48,13 @@ function installAapData(overrides = {}) {
     },
     git: { token: '', auto_push: false },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.dev.example.com:6443',
       token: 'ocp-tok'
     },
     pre_installs: { install_aap: true, aap: { install_target: 'openshift' } },
     component_config: {
       aap: {
-        namespace: 'aap-chad',
+        namespace: 'aap',
         install_mode: 'fresh',
         storage: 'nfs-csi',
         install_controller: true,
@@ -108,7 +108,7 @@ test('Install AAP console summary never shows Components: 0 as the selection', (
   assert.match(summary.selectionDetail, /Controller/);
   assert.match(summary.selectionDetail, /Hub/);
   assert.equal(summary.environmentName, 'dev');
-  assert.equal(summary.targetApiHost, 'https://api.ocp-dev.dev.rhlab:6443');
+  assert.equal(summary.targetApiHost, 'https://api.dev.example.com:6443');
   assert.equal(summary.primaryDisabled, false);
   assert.match(summary.primaryLabel, /AAP Install|Bootstrap/i);
 });
@@ -163,7 +163,7 @@ test('default wizard environment is prod — console must not confuse it with ta
   const data = installAapData({ environment: 'prod' });
   const summary = buildBootstrapConsoleSummary({ data, activeQuickOperation: 'install-aap' });
   assert.equal(summary.environmentName, 'prod');
-  assert.equal(summary.targetApiHost, 'https://api.ocp-dev.dev.rhlab:6443');
+  assert.equal(summary.targetApiHost, 'https://api.dev.example.com:6443');
   assert.notEqual(summary.environmentName, summary.targetApiHost);
 });
 

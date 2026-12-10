@@ -72,19 +72,21 @@ export function validateAapRouteHostnameAgainstAppsDomain({
     );
   }
 
-  // Soft check: apps domain should relate to the selected API host cluster.
+  // Apps domain must belong to the selected API host cluster when both are set.
   const api = String(apiHost || '').toLowerCase();
   if (api && domain && /api\.([a-z0-9.-]+)/i.test(api)) {
     const apiCluster = api.match(/api\.([a-z0-9.-]+?)(?::\d+)?(?:\/|$)/i)?.[1] || '';
-    // apps.ocp-dev.dev.rhlab vs api.ocp-dev.dev.rhlab — compare trailing cluster suffix.
-    if (apiCluster && !domain.includes(apiCluster.replace(/^[^.]+\./, '')) && !domain.endsWith(apiCluster)) {
-      // Only warn when clearly mismatched (e.g. apps.ocp.prod.rhlab with api.ocp-dev…).
+    if (apiCluster) {
       const apiTail = apiCluster.split('.').slice(-3).join('.');
-      const appsTail = domain.split('.').slice(-3).join('.');
-      if (apiTail && appsTail && apiTail !== appsTail) {
-        warnings.push(
-          `Apps domain "${domain}" may not match OpenShift API host "${apiHost}". `
-          + 'Confirm you are installing onto the intended cluster.'
+      const appsTail = domain.replace(/^apps\./, '').split('.').slice(-3).join('.');
+      const belongs = domain === `apps.${apiCluster}`
+        || domain === apiCluster
+        || domain.endsWith(`.${apiCluster}`)
+        || (apiTail && appsTail && apiTail === appsTail);
+      if (!belongs) {
+        blockers.push(
+          `Apps domain "${domain}" does not match OpenShift API host "${apiHost}". `
+          + 'Update the apps domain for this cluster, or clear the manual override so Preflight can derive it.'
         );
       }
     }

@@ -1,6 +1,6 @@
 {
   "environment": "dev",
-  "domain": "dev.rhlab",
+  "domain": "dev.example.com",
   "components": ["openshift"],
   "component_apps": {
     "openshift": ["grafana"],
@@ -16,7 +16,7 @@
   },
   "component_config": {
     "grafana": {
-      "hostname": "grafana.apps.ocp.prod.rhlab",
+      "hostname": "grafana.apps.cluster.example.com",
       "admin_user": "admin"
     }
   },
@@ -26,7 +26,7 @@
   },
   "aap": {
     "enabled": true,
-    "hostname": "https://aap-chad-aap-chad.apps.ocp.prod.rhlab/",
+    "hostname": "https://aap.apps.cluster.example.com/",
     "organization": "DEV",
     "inventory": "DEV-inventory",
     "project": "DEV-project",
@@ -36,14 +36,14 @@
     "standalone_run": false
   },
   "openshift": {
-    "api_host": "https://api.ocp.prod.rhlab:6443",
+    "api_host": "https://api.cluster.example.com:6443",
     "token": "ocp-token",
-    "apps_domain": "apps.ocp.prod.rhlab"
+    "apps_domain": "apps.cluster.example.com"
   },
   "git": {
     "auto_push": false,
     "vars_only": false,
-    "url": "https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git",
+    "url": "https://gitlab.example.com/example-org/bootstrap-sample.git",
     "branch": "main"
   }
 }

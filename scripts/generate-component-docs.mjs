@@ -19,14 +19,13 @@ const COMPONENT_DIR = path.join(ROOT, 'docs', 'components');
 const CHECK = process.argv.includes('--check');
 
 /**
- * The Preflight form ships with sample values from the lab it was built in.
- * Show them (they are the real defaults) but say plainly that they are samples,
- * so nobody copies a private hostname or IP into their own environment.
+ * Preflight must ship environment-agnostic docs. Collection/UI defaults that still
+ * look like personal lab infrastructure are never printed — show an empty placeholder.
  */
-const LAB_SAMPLE_RE = /(rhlab|\.lab\b|\b192\.168\.\d+\.\d+|\b10\.\d+\.\d+\.\d+)/i;
+const LAB_SAMPLE_RE = /(rhlab|\.lab\b|\b192\.168\.\d+\.\d+|\b10\.\d+\.\d+\.\d+|aap-chad|ocp\.(prod|dev)|gitlab-git\.apps|synology-)/i;
 const defaultCell = value => (
   LAB_SAMPLE_RE.test(String(value))
-    ? `${code(clip(value))} (sample value, replace)`
+    ? '— (empty in Preflight; set for your environment)'
     : code(clip(value))
 );
 
@@ -160,7 +159,7 @@ function collectionDefaults(m) {
   const complex = keys.filter(k => !['string', 'number', 'boolean'].includes(typeof d[k])).sort();
   if (scalars.length) {
     lines.push('| Variable | Default |', '| --- | --- |');
-    scalars.slice(0, MAX_DEFAULT_ROWS).forEach(k => lines.push(`| ${code(k)} | ${d[k] === '' ? '—' : code(clip(d[k], 80))} |`));
+    scalars.slice(0, MAX_DEFAULT_ROWS).forEach(k => lines.push(`| ${code(k)} | ${d[k] === '' ? '—' : defaultCell(d[k])} |`));
     if (scalars.length > MAX_DEFAULT_ROWS) {
       lines.push('', `${scalars.length - MAX_DEFAULT_ROWS} more scalar defaults are in \`components_defaults.yml\` in the collection.`);
     }

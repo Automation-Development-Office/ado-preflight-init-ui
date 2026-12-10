@@ -49,7 +49,7 @@ const bar = readFileSync(join(root, 'src/ExecutionSummary.jsx'), 'utf8')
 
 const classes = [
   { name: 'nfs-csi', provisioner: 'nfs.csi.k8s.io', default: true },
-  { name: 'synology-iscsi-storage', provisioner: 'csi.san.synology.com' }
+  { name: 'example-iscsi-storage', provisioner: 'csi.example-iscsi.example.com' }
 ];
 
 test('Quick Actions: dedicated Install AAP / OpenShift / Configure workspaces wired', () => {
@@ -73,7 +73,7 @@ test('Ownership: Install AAP survives null UI focus via payload; EDA off by defa
         hub_storage_type: 'file'
       }
     },
-    openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443' },
+    openshift: { api_host: 'https://api.dev.example.com:6443' },
     environment: 'prod',
     components: [],
     aap: { enabled: false, admin_password: 'a', vault_password: 'v' },
@@ -86,7 +86,7 @@ test('Ownership: Install AAP survives null UI focus via payload; EDA off by defa
   const summary = buildBootstrapConsoleSummary({ data, activeQuickOperation: null });
   assert.equal(summary.hideFullWizardComponentCount, true);
   assert.match(summary.selectionDetail, /Controller/);
-  assert.equal(summary.targetApiHost, 'https://api.ocp-dev.dev.rhlab:6443');
+  assert.equal(summary.targetApiHost, 'https://api.dev.example.com:6443');
   assert.equal(summary.environmentName, 'prod');
   assert.match(bar, /Environment/);
   assert.match(bar, /Target OpenShift API/);
@@ -121,7 +121,7 @@ test('JSON Download: With Secrets first; With Secrets restores PAT', () => {
     component_config: {
       aap: {
         storage: 'nfs-csi',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         hub_storage_type: 'file',
         install_hub: true,
         install_controller: true
@@ -138,7 +138,7 @@ test('JSON Download: With Secrets first; With Secrets restores PAT', () => {
   });
   assert.equal(data.git.token, 'glpat-INVENTORY');
   assert.equal(data.component_config.aap.storage, 'nfs-csi');
-  assert.equal(data.component_config.aap.postgres_storage, 'synology-iscsi-storage');
+  assert.equal(data.component_config.aap.postgres_storage, 'example-iscsi-storage');
 });
 
 test('Install AAP storage: Hub file default, Postgres override/fallback, NFS yellow, Hub RWX', () => {
@@ -150,9 +150,9 @@ test('Install AAP storage: Hub file default, Postgres override/fallback, NFS yel
   assert.deepEqual(
     resolveAapPostgresStorageClassResolution({
       storage: 'nfs-csi',
-      postgres_storage: 'synology-iscsi-storage'
+      postgres_storage: 'example-iscsi-storage'
     }),
-    { className: 'synology-iscsi-storage', source: 'explicit' }
+    { className: 'example-iscsi-storage', source: 'explicit' }
   );
   assert.deepEqual(
     resolveAapPostgresStorageClassResolution({ storage: 'nfs-csi', postgres_storage: '' }),
@@ -181,7 +181,7 @@ test('Review ≡ execution readiness for Install AAP', () => {
     environment: 'dev',
     aap: { enabled: false, admin_password: 'a', vault_password: 'v' },
     git: { auto_push: false, token: '' },
-    openshift: { api_host: 'https://api.ocp-dev.dev.rhlab:6443', token: 't' },
+    openshift: { api_host: 'https://api.dev.example.com:6443', token: 't' },
     pre_installs: { install_aap: true, aap: { install_target: 'openshift' } },
     component_config: {
       aap: {
@@ -193,7 +193,7 @@ test('Review ≡ execution readiness for Install AAP', () => {
         install_hub: true,
         hub_storage_type: 'file',
         database_type: 'managed',
-        postgres_storage: 'synology-iscsi-storage',
+        postgres_storage: 'example-iscsi-storage',
         postgres_storage_size: '20Gi'
       }
     }
@@ -213,7 +213,7 @@ test('Previously working Configure OpenShift options still registered (no deploy
   assert.ok(storageIds.includes('storage_class') || storageIds.some((id) => /nfs|iscsi|storage/i.test(id)));
   // Storage class option enables NFS CSI / iSCSI drivers in Configure OpenShift UI.
   assert.match(app, /nfs_csi|NFS CSI/);
-  assert.match(app, /iscsi_csi|Synology iSCSI|synology-iscsi/);
+  assert.match(app, /iscsi_csi|Synology iSCSI|example-iscsi/);
   assert.ok(ops.includes('cert_manager') || app.includes('cert_manager'));
   assert.ok(existsSync(join(root, 'tests/default-ingress-payload.test.mjs')));
   assert.ok(existsSync(join(root, 'tests/nfs-version-options.test.mjs')));

@@ -1,5 +1,6 @@
 ---
 keywords: bootstrap console, step 6, install openshift, stop monitoring, installation progress, execution summary, download iso, regenerate iso
+status: source-fixed
 ---
 
 # Install OpenShift — Bootstrap Console (O5.2 / O5.2.2)

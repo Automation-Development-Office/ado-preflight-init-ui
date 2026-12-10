@@ -15,13 +15,13 @@ Grafana OIDC Auth was selected with RHBK, but the Grafana job read a leftover is
 
 - Grafana OIDC issuer does not match the RHBK hostname and realm
 - Grafana login against Keycloak fails while OpenShift OAuth on the same run works
-- Grafana OIDC job looks up the client in realm `Dev` or `rhlab` when the RHBK realm field was blank
+- Grafana OIDC job looks up the client in realm `Dev` or `myrealm` when the RHBK realm field was blank
 - Leftover `https://keycloak...` from an earlier JSON import stays in Grafana OIDC Issuer URL
 - Grafana OIDC fetches the client secret from a different host than the RHBK tab
 
 ## Root cause
 
-Grafana OIDC used leftover `oidc.issuer` / `ocp_rhbk_hostname` instead of the RHBK connection for this run. A blank RHBK realm was filled from the environment name (`Dev`) or `rhlab`. Mapping method is OpenShift-only and does not apply to Grafana.
+Grafana OIDC used leftover `oidc.issuer` / `ocp_rhbk_hostname` instead of the RHBK connection for this run. A blank RHBK realm was filled from the environment name (`Dev`) or `myrealm`. Mapping method is OpenShift-only and does not apply to Grafana.
 
 ## Resolution
 

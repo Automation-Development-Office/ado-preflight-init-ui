@@ -19,19 +19,19 @@ Provision a RHEL 9 guest as an OpenShift Virtualization `VirtualMachine` using t
 
 | Requirement | Lab verification |
 |-------------|------------------|
-| OpenShift API | `https://api.ocp.prod.rhlab:6443` |
+| OpenShift API | `https://api.cluster.example.com:6443` |
 | OpenShift Virtualization | HCO ready (4.22.x) |
 | DataSource `rhel9` | Ready in `openshift-virtualization-os-images` |
 | Target namespace | `ado-built-vm` (Multus NAD `br-ex-network` present) |
-| StorageClass | `synology-nfs-csi` (default; reclaimPolicy Delete) |
-| Network | Bridge Multus `ado-built-vm/br-ex-network` onto lab LAN `192.168.0.0/24` |
-| Gateway / DNS | `192.168.0.1` / `192.168.0.60` (IdM) |
+| StorageClass | `example-nfs-csi` (default; reclaimPolicy Delete) |
+| Network | Bridge Multus `ado-built-vm/br-ex-network` onto lab LAN `203.0.113.0/24` |
+| Gateway / DNS | `203.0.113.1` / `203.0.113.60` (IdM) |
 | Controller JT | `ADO \| Provision OpenShift Virt VM` (must be created by Preflight bootstrap — Chad Controller had none as of 2026-11-10) |
 | Auth | OpenShift token + vault; SSH **public** key for `cloud-user` |
-| Next lifecycle step | [AAP host onboarding](aap-host-onboarding.md) into `DEV-RHEL-Inventory` |
+| Next lifecycle step | [AAP host onboarding](aap-host-onboarding.md) into `EXAMPLE-RHEL-Inventory` |
 
 Provision the **client** only in `ado-built-vm`. Satellite uses the existing
-`rhev-vms/sat.server.lab` guest (do not create another). Leave
+`virt-vms/satellite.example.com` guest (do not create another). Leave
 `satellite-server-preflight` untouched. See
 [lab-test-satellite-rhel-client.md](../coverage/lab-test-satellite-rhel-client.md).
 
@@ -40,16 +40,16 @@ Provision the **client** only in `ado-built-vm`. Satellite uses the existing
 | Setting | Value |
 |---------|-------|
 | VM name | `ado-rhel9-client` |
-| Hostname | `ado-rhel9-client.server.lab` |
+| Hostname | `ado-rhel9-client.example.com` |
 | Namespace | `ado-built-vm` |
 | DataSource | `rhel9` / preference `rhel.9` |
 | Instance type | `custom` (**not** `u1.medium` — that is 1 vCPU) |
 | CPU / memory | 2 cores / `4Gi` |
-| Root disk | `40Gi` on `synology-nfs-csi` |
+| Root disk | `40Gi` on `example-nfs-csi` |
 | Network mode | `bridge` |
 | Multus | `ado-built-vm/br-ex-network` |
-| Static IP | `192.168.0.90/24` (proposed; re-check before launch) |
-| Gateway / DNS | `192.168.0.1` / `192.168.0.60` |
+| Static IP | `203.0.113.90/24` (proposed; re-check before launch) |
+| Gateway / DNS | `203.0.113.1` / `203.0.113.60` |
 
 ## Preflight settings
 
@@ -67,7 +67,7 @@ state: present
 env: <your env>
 provision_openshift_virt_namespace: ado-built-vm
 provision_openshift_virt_vm_name: ado-rhel9-client
-provision_openshift_virt_hostname: ado-rhel9-client.server.lab
+provision_openshift_virt_hostname: ado-rhel9-client.example.com
 provision_openshift_virt_source_name: rhel9
 provision_openshift_virt_source_namespace: openshift-virtualization-os-images
 provision_openshift_virt_preference: rhel.9
@@ -75,14 +75,14 @@ provision_openshift_virt_instance_type: custom
 provision_openshift_virt_cpu_cores: 2
 provision_openshift_virt_memory: 4Gi
 provision_openshift_virt_root_disk_size: 40Gi
-provision_openshift_virt_storage_class: synology-nfs-csi
+provision_openshift_virt_storage_class: example-nfs-csi
 provision_openshift_virt_network_mode: bridge
 provision_openshift_virt_multus_network_name: ado-built-vm/br-ex-network
 provision_openshift_virt_network_name: lan
-provision_openshift_virt_static_ip: 192.168.0.90
+provision_openshift_virt_static_ip: 203.0.113.90
 provision_openshift_virt_prefix_length: 24
-provision_openshift_virt_gateway: 192.168.0.1
-provision_openshift_virt_dns_servers: 192.168.0.60
+provision_openshift_virt_gateway: 203.0.113.1
+provision_openshift_virt_dns_servers: 203.0.113.60
 provision_openshift_virt_cloud_user: cloud-user
 provision_openshift_virt_start: true
 ```
@@ -102,14 +102,14 @@ provision_openshift_virt_start: true
 | AAP | Not Tested | Not Tested (Ready for approved launch) |
 | Standalone | Not Tested | Not Tested |
 
-**Critical defaults in the seed playbook:** `network_mode` defaults to `masquerade`; Multus defaults to `rhev-vms/br-ex-network`. Always pass bridge + `ado-built-vm/br-ex-network` as extra vars (not on the JT survey today).
+**Critical defaults in the seed playbook:** `network_mode` defaults to `masquerade`; Multus defaults to `virt-vms/br-ex-network`. Always pass bridge + `ado-built-vm/br-ex-network` as extra vars (not on the JT survey today).
 
 ## Verification checklist (after approved provision)
 
 1. `oc get vm,vmi ado-rhel9-client -n ado-built-vm` → Running / Ready  
-2. VMI IP = `192.168.0.90`  
+2. VMI IP = `203.0.113.90`  
 3. SSH as `cloud-user` to the guest  
-4. `hostnamectl` → `ado-rhel9-client.server.lab`  
+4. `hostnamectl` → `ado-rhel9-client.example.com`  
 5. DNS resolve (optional IdM A record — separate change; not part of provision JT)  
 6. Confirm no objects created outside `ado-built-vm`
 
@@ -122,7 +122,7 @@ oc delete vm ado-rhel9-client -n ado-built-vm
 oc delete pvc -n ado-built-vm -l app=ado-rhel9-client   # if labeled; else delete rootdisk PVC by name
 ```
 
-Do not delete unrelated VMs/PVCs in `ado-built-vm` or anything in `rhev-vms`.
+Do not delete unrelated VMs/PVCs in `ado-built-vm` or anything in `virt-vms`.
 
 ## Troubleshooting
 

@@ -2327,7 +2327,7 @@ function defaultComponentConfig(component) {
       standalone_admin_user: 'admin',
       standalone_admin_password: '',
       standalone_http_port: 3000,
-      standalone_ip_note: '192.168.0.66',
+      standalone_ip_note: '',
       standalone_rpm_path: '',
       standalone_rpm_url: '',
       standalone_tls_crt: '',
@@ -2353,7 +2353,7 @@ function defaultComponentConfig(component) {
       standalone_edition: 'ce',
       standalone_http_port: 80,
       standalone_https_port: 443,
-      standalone_ip_note: '192.168.0.65',
+      standalone_ip_note: '',
       standalone_rpm_path: '',
       standalone_rpm_url: '',
       standalone_tls_crt: '',
@@ -3251,7 +3251,7 @@ function normalizePreflightPayload(input) {
       data.component_config.satellite.oidc.client_id = 'ado-satellite';
     }
     if (!data.component_config.satellite.oidc.realm) {
-      data.component_config.satellite.oidc.realm = 'rhlab';
+      data.component_config.satellite.oidc.realm = data.component_config.satellite.oidc.realm || '';
     }
     if (data.component_config.satellite.oidc.keycloak_url === undefined) {
       data.component_config.satellite.oidc.keycloak_url = '';
@@ -3342,7 +3342,7 @@ function normalizePreflightPayload(input) {
     data.openshift.ldap_auth.idp_name = 'LDAP_IDM';
   }
   if (data.openshift.ldap_auth.connection_url === undefined) {
-    data.openshift.ldap_auth.connection_url = 'ldap://idm.server.lab';
+    data.openshift.ldap_auth.connection_url = data.openshift.ldap_auth.connection_url || '';
   }
   if (data.openshift.ldap_auth.bind_dn === undefined) {
     data.openshift.ldap_auth.bind_dn = 'cn=Directory Manager';
@@ -3832,8 +3832,8 @@ function parseMaybeYamlList(value) {
 function normalizeAgentInstaller(input) {
   const data = JSON.parse(JSON.stringify(input || {}));
   data.topology = data.topology || 'ha';
-  data.cluster_name = data.cluster_name || 'ocp-dev';
-  data.base_domain = data.base_domain || 'dev.rhlab';
+  data.cluster_name = data.cluster_name || '';
+  data.base_domain = data.base_domain || '';
   // A blank value is never a choice. It becomes the shared catalog default here only so the rest of
   // the validator can run, and the readiness model fails the blank on its own row
   // (defaulted-openshift_version). A value that is set is never rewritten.
@@ -3849,7 +3849,7 @@ function normalizeAgentInstaller(input) {
   data.platform = data.platform || 'baremetal';
   data.publish = data.publish || 'External';
   data.network_type = data.network_type || 'OVNKubernetes';
-  data.machine_network_cidr = data.machine_network_cidr || '192.168.2.0/24';
+  data.machine_network_cidr = data.machine_network_cidr || '';
   data.cluster_network_cidr = data.cluster_network_cidr || '10.128.0.0/14';
   data.cluster_network_host_prefix = normalizeNonNegativeInt(data.cluster_network_host_prefix, 24);
   data.service_network_cidr = data.service_network_cidr || '172.30.0.0/16';
@@ -4578,7 +4578,7 @@ function mapPreflightAgentToArchitectState(agentInput) {
         baseDomain: config.base_domain || 'example.com'
       },
       networking: {
-        machineNetworkV4: config.machine_network_cidr || '192.168.2.0/24',
+        machineNetworkV4: config.machine_network_cidr || '',
         clusterNetworkCidr: config.cluster_network_cidr || '10.128.0.0/14',
         clusterNetworkHostPrefix: Number(config.cluster_network_host_prefix) || 24,
         serviceNetworkCidr: config.service_network_cidr || '172.30.0.0/16'
@@ -13780,6 +13780,15 @@ ansible-playbook \\
 }
 
 app.use((req, res) => {
+  // Stale hashed bundles (e.g. after rebuild) must 404 as JS — never return
+  // index.html for /assets/*, or the browser keeps an old module graph while
+  // the SPA shell quietly "succeeds" with HTML.
+  const reqPath = String(req.path || '');
+  if (reqPath.startsWith('/assets/')) {
+    res.status(404).type('text/plain').send('Asset not found');
+    return;
+  }
+  res.setHeader('Cache-Control', 'no-store');
   res.sendFile(path.join(uiDir, 'index.html'));
 });
 

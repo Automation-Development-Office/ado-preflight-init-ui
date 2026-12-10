@@ -155,7 +155,7 @@ const PLAYBOOK_EXPLAIN = {
     commandExtras: [
       'env — group_vars environment directory',
       'ocp_nfs_storage_server / ocp_nfs_storage_share — required for the StorageClass',
-      'ocp_nfs_storage_class_name — default synology-nfs-csi'
+      'ocp_nfs_storage_class_name — StorageClass name from Preflight (empty until set)'
     ],
     selectionKeys: 'nfs_csi'
   }
