@@ -158,7 +158,8 @@ test('iso contract keeps full install execution closed and enables PXE generatio
   assert.equal(contract.monitoringEnabled, true);
   assert.equal(contract.verificationEnabled, true);
   assert.ok(contract.phases.some((phase) => phase.id === 'generate_iso' && phase.executable));
-  assert.ok(contract.phases.some((phase) => phase.id === 'monitor' && phase.executable));
+  assert.ok(contract.phases.some((phase) => phase.id === 'monitor_bootstrap' && phase.executable));
+  assert.ok(contract.phases.some((phase) => phase.id === 'monitor_install' && phase.executable));
   assert.deepEqual(contract.media, ['iso', 'pxe']);
 });
 

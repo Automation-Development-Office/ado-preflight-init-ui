@@ -22,14 +22,16 @@ import {
 } from './installIsoCatalog.mjs';
 import { sanitizeInstallLogChunk } from './installIsoRedact.mjs';
 import {
-  MONITOR_COMMANDS,
   MONITOR_STATUSES,
   MONITOR_STORAGE,
   VERIFY_STATUSES,
   describeMonitorError,
   monitorContract,
   classifyMonitorOutput,
-  isPersistentIsoRoot
+  isPersistentIsoRoot,
+  buildWaitForArgs,
+  formatMonitorCommandLine,
+  formatMonitorHeartbeat
 } from './installMonitorCatalog.mjs';
 import {
   releaseKind,
@@ -157,6 +159,8 @@ export function createInstallIsoService(options = {}) {
     maxIsoBytes: Number(options.maxIsoBytes) || ISO_STORAGE.maxIsoBytes
   };
   const monitorTimeoutMs = Number(options.monitorTimeoutMs) || MONITOR_STORAGE.waitTimeoutMs;
+  const monitorHeartbeatMs = Number(options.monitorHeartbeatMs) || MONITOR_STORAGE.heartbeatMs;
+  const autoVerifyAfterInstall = options.autoVerifyAfterInstall !== false;
   const ocExecFn = options.ocExecFn || null;
   const persistent = options.persistent != null
     ? Boolean(options.persistent)
@@ -369,6 +373,8 @@ export function createInstallIsoService(options = {}) {
           status: monitor.status,
           statusLabel: MONITOR_STATUSES[monitor.status] || monitor.status,
           stage: monitor.stage || null,
+          command: monitor.command || null,
+          bootstrapComplete: Boolean(monitor.bootstrapComplete),
           active: Boolean(runtime?.child),
           startedAt: monitor.startedAt || null,
           stoppedAt: monitor.stoppedAt || null,
@@ -382,7 +388,7 @@ export function createInstallIsoService(options = {}) {
           message: monitor.message || null,
           logTail: runtime?.logTail || monitor.logTail || ''
         }
-        : { status: 'idle', statusLabel: MONITOR_STATUSES.idle, active: false },
+        : { status: 'idle', statusLabel: MONITOR_STATUSES.idle, active: false, bootstrapComplete: false },
       verification: verification
         ? {
           status: verification.status,
@@ -536,7 +542,8 @@ export function createInstallIsoService(options = {}) {
         generate_config: 'complete',
         generate_iso: 'pending',
         boot_machines: 'pending',
-        monitor: 'blocked',
+        monitor_bootstrap: 'blocked',
+        monitor_install: 'blocked',
         verify: 'blocked'
       },
       iso: null,
@@ -1136,7 +1143,13 @@ export function createInstallIsoService(options = {}) {
       message: null,
       logTail: meta.monitor?.logTail || ''
     };
-    meta.phases.monitor = 'running';
+    if (startStage === 'install') {
+      meta.phases.monitor_bootstrap = 'complete';
+      meta.phases.monitor_install = 'running';
+    } else {
+      meta.phases.monitor_bootstrap = 'running';
+      meta.phases.monitor_install = 'pending';
+    }
     meta.phases.boot_machines = 'complete';
     meta.updatedAt = startedAt;
     if (!jobs.has(id)) jobs.set(id, { id, child: null, cancelRequested: false, logTail: meta.logTail || '', meta });
@@ -1162,6 +1175,12 @@ export function createInstallIsoService(options = {}) {
     return publicJob(meta, jobs.get(id));
   }
 
+  function setMonitorPhaseState(meta, stage, state) {
+    if (!meta.phases) meta.phases = {};
+    if (stage === 'bootstrap') meta.phases.monitor_bootstrap = state;
+    else if (stage === 'install') meta.phases.monitor_install = state;
+  }
+
   async function runMonitor(installationId) {
     const meta = await loadMeta(installationId);
     if (!meta) return;
@@ -1170,12 +1189,17 @@ export function createInstallIsoService(options = {}) {
     let stage = meta.monitor?.bootstrapComplete ? 'install' : 'bootstrap';
 
     while (stage) {
-      const args = [...(stage === 'bootstrap' ? MONITOR_COMMANDS.bootstrap : MONITOR_COMMANDS.install), '--dir', dir, '--log-level=info'];
+      const args = buildWaitForArgs(stage, dir);
+      const commandLine = formatMonitorCommandLine(args);
       meta.monitor.stage = stage;
       meta.monitor.status = stage === 'bootstrap' ? 'bootstrap' : 'installing';
+      meta.monitor.command = sanitizeInstallLogChunk(commandLine);
+      setMonitorPhaseState(meta, stage, 'running');
+      if (stage === 'install') meta.phases.monitor_bootstrap = 'complete';
       meta.updatedAt = new Date(nowFn()).toISOString();
       await writeMeta(installationId, stripPrivateMeta(meta));
-      await appendMonitorLog(installationId, `\n$ openshift-install ${args.slice(0, 3).join(' ')} …\n`);
+      // Full sanitized command including --log-level=debug (not truncated).
+      await appendMonitorLog(installationId, `\n${commandLine}\n`);
 
       const code = await new Promise((resolve) => {
         const child = spawnFn(bin, args, {
@@ -1186,6 +1210,11 @@ export function createInstallIsoService(options = {}) {
         const runtime = monitors.get(installationId) || { logTail: meta.monitor.logTail || '' };
         runtime.child = child;
         runtime.stopRequested = false;
+        runtime.timedOut = false;
+        runtime.stage = stage;
+        runtime.lastInstallerOutputAt = nowFn();
+        runtime.lastHeartbeatAt = 0;
+        runtime.phaseStartedAt = nowFn();
         monitors.set(installationId, runtime);
 
         const timer = setTimeout(() => {
@@ -1193,9 +1222,30 @@ export function createInstallIsoService(options = {}) {
           try { child.kill('SIGTERM'); } catch { /* ignore */ }
         }, monitorTimeoutMs);
 
-        const onData = async (buf) => {
+        const heartbeat = setInterval(() => {
+          if (!runtime.child || runtime.stopRequested || runtime.timedOut) return;
+          const quietMs = nowFn() - (runtime.lastInstallerOutputAt || runtime.phaseStartedAt || nowFn());
+          if (quietMs < monitorHeartbeatMs) return;
+          // Rate-limit heartbeats to roughly one per quiet window (not every poll tick).
+          if (runtime.lastHeartbeatAt
+            && (nowFn() - runtime.lastHeartbeatAt) < monitorHeartbeatMs) {
+            return;
+          }
+          const line = formatMonitorHeartbeat({
+            phase: stage,
+            elapsedMs: nowFn() - (runtime.phaseStartedAt || nowFn()),
+            quietMs,
+            processRunning: Boolean(runtime.child)
+          });
+          runtime.lastHeartbeatAt = nowFn();
+          appendMonitorLog(installationId, `${line}\n`).catch(() => {});
+        }, Math.min(5_000, Math.max(50, Math.floor(monitorHeartbeatMs / 3))));
+
+        const onData = (buf) => {
+          runtime.lastInstallerOutputAt = nowFn();
           const chunk = buf.toString('utf8');
-          try { await appendMonitorLog(installationId, chunk); } catch { /* ignore */ }
+          // Stream immediately — do not wait for process exit. Partial lines are preserved.
+          appendMonitorLog(installationId, chunk).catch(() => {});
           const classified = classifyMonitorOutput(`${runtime.logTail || ''}${chunk}`, { stage });
           meta.monitor.status = classified.status === 'complete' && stage === 'bootstrap'
             ? 'bootstrap'
@@ -1207,21 +1257,24 @@ export function createInstallIsoService(options = {}) {
         child.stderr?.on('data', onData);
         child.on('error', async (err) => {
           clearTimeout(timer);
+          clearInterval(heartbeat);
           runtime.child = null;
           meta.monitor.status = 'unknown';
           meta.monitor.message = describeMonitorError('spawn-failed');
+          setMonitorPhaseState(meta, stage, 'failed');
           await appendMonitorLog(installationId, `\n${sanitizeInstallLogChunk(err.message)}\n`);
           await writeMeta(installationId, stripPrivateMeta(meta));
           resolve(1);
         });
         child.on('close', async (exitCode) => {
           clearTimeout(timer);
+          clearInterval(heartbeat);
           runtime.child = null;
           if (runtime.stopRequested) {
             meta.monitor.status = 'stopped';
             meta.monitor.stoppedAt = new Date(nowFn()).toISOString();
             meta.monitor.message = describeMonitorError('monitor-stopped');
-            meta.phases.monitor = 'pending';
+            setMonitorPhaseState(meta, stage, 'pending');
             await appendMonitorLog(installationId, '\nMonitoring stopped. The cluster installation was not stopped by Preflight.\n');
             await writeMeta(installationId, stripPrivateMeta(meta));
             resolve(-1);
@@ -1230,7 +1283,7 @@ export function createInstallIsoService(options = {}) {
           if (runtime.timedOut) {
             meta.monitor.status = 'unknown';
             meta.monitor.message = describeMonitorError('monitor-timeout');
-            meta.phases.monitor = 'pending';
+            setMonitorPhaseState(meta, stage, 'pending');
             await appendMonitorLog(installationId, '\nMonitoring timed out. The cluster installation was not marked failed.\n');
             await writeMeta(installationId, stripPrivateMeta(meta));
             resolve(-2);
@@ -1240,12 +1293,13 @@ export function createInstallIsoService(options = {}) {
         });
       });
 
+      // Stop / timeout / spawn failure — do not advance to the next phase.
       if (code === -1 || code === -2) return;
       if (code !== 0) {
         meta.monitor.status = 'failed';
         meta.monitor.finishedAt = new Date(nowFn()).toISOString();
         meta.monitor.message = describeMonitorError('monitor-failed');
-        meta.phases.monitor = 'failed';
+        setMonitorPhaseState(meta, stage, 'failed');
         meta.updatedAt = meta.monitor.finishedAt;
         await appendMonitorLog(installationId, `\nwait-for exited with code ${code}.\n`);
         await writeMeta(installationId, stripPrivateMeta(meta));
@@ -1253,12 +1307,16 @@ export function createInstallIsoService(options = {}) {
       }
       if (stage === 'bootstrap') {
         meta.monitor.bootstrapComplete = true;
+        meta.phases.monitor_bootstrap = 'complete';
+        await appendMonitorLog(installationId, '\nBootstrap complete. Starting install-complete monitoring with DEBUG logging.\n');
+        await writeMeta(installationId, stripPrivateMeta(meta));
         stage = 'install';
         continue;
       }
       meta.monitor.status = 'complete';
       meta.monitor.finishedAt = new Date(nowFn()).toISOString();
-      meta.phases.monitor = 'complete';
+      meta.phases.monitor_bootstrap = 'complete';
+      meta.phases.monitor_install = 'complete';
       meta.phases.verify = 'pending';
       meta.updatedAt = meta.monitor.finishedAt;
       await appendMonitorLog(installationId, '\nInstaller reported install-complete.\n');
@@ -1269,6 +1327,21 @@ export function createInstallIsoService(options = {}) {
         job: publicJob(meta, jobs.get(installationId)),
         logs: (monitors.get(installationId)?.logTail || meta.monitor?.logTail || '')
       });
+
+      if (autoVerifyAfterInstall) {
+        await appendMonitorLog(
+          installationId,
+          '\nStarting automatic read-only cluster verification.\n'
+        );
+        try {
+          await verifyCluster(installationId);
+        } catch (err) {
+          await appendMonitorLog(
+            installationId,
+            `\nAutomatic verification could not start: ${sanitizeInstallLogChunk(err?.message || 'verify error')}\n`
+          );
+        }
+      }
       return;
     }
   }

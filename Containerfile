@@ -27,16 +27,29 @@ USER 0
 # sshpass: password SSH from the pod to standalone RHEL AAP install hosts
 # (ansible.builtin + aap_setup_* with aap_setup_ssh_password).
 #
+# iputils: optional Node Connectivity Check (ICMP). Install from UBI/AppStream only
+# (works for connected and disconnected image builds that already use those repos).
+# Strip SUID/SGID and file capabilities so the binary stays unprivileged — ICMP then
+# works only when the runtime policy already allows it (no NET_RAW / privileged / SCC changes).
+#
 # The system Python (python3 = 3.9) stays untouched: dnf and the build tools use it. Ansible runs in
 # its own virtual environment on Python 3.12 (python3.12 and python3.12-pip come from UBI9 AppStream);
 # see the "Ansible control-node runtime" block below.
-RUN dnf install -y git python3 python3-pip python3.12 python3.12-pip skopeo gcc-c++ make python3-devel tar sshpass && \
+RUN dnf install -y git python3 python3-pip python3.12 python3.12-pip skopeo gcc-c++ make python3-devel tar sshpass iputils libcap && \
     curl -fsSL https://mirror.openshift.com/pub/openshift-v4/x86_64/clients/ocp/stable/openshift-client-linux.tar.gz \
       | tar -xz -C /usr/local/bin oc kubectl && \
     curl -fsSL -o /usr/local/bin/helm \
       https://mirror.openshift.com/pub/openshift-v4/clients/helm/latest/helm-linux-amd64 && \
     chmod 0755 /usr/local/bin/helm && \
     helm version --short && \
+    ping_bin="$(command -v ping)"; \
+    test -n "$ping_bin" && test -x "$ping_bin"; \
+    chmod a-s "$ping_bin"; \
+    setcap -r "$ping_bin" 2>/dev/null || true; \
+    python3 -c "import os,stat,sys; m=os.stat(sys.argv[1]).st_mode; \
+      sys.exit(1 if (m & (stat.S_ISUID|stat.S_ISGID)) else 0)" "$ping_bin"; \
+    caps="$(getcap "$ping_bin" 2>/dev/null || true)"; \
+    test -z "$caps"; \
     dnf clean all
 
 # --- Ansible control-node runtime -------------------------------------------------------------

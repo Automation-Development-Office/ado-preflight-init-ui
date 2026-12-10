@@ -1,13 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
-export TAG=latest
-export IMG=ghcr.io/automation-development-office/ado-preflight-ui
-NAMESPACE="${NAMESPACE:-ado-portal}"
-DEPLOYMENT="${DEPLOYMENT:-ado-preflight-ui}"
-CONTAINER="${CONTAINER:-preflight}"
-OCP_CONTEXT="${OCP_CONTEXT:-ado-portal/api-ocp-prod-rhlab:6443/admin}"
-# optional: rebuild local image first
-# (cd ado-preflight-ui && ./restart_pod.sh)  # or: podman build -t localhost/ado-preflight-ui:latest -f Containerfile .
-podman tag localhost/ado-preflight-ui:latest "${IMG}:${TAG}"
-podman push --digestfile /tmp/ghcr-digest.txt "${IMG}:${TAG}" "docker://${IMG}:${TAG}"
 
+TAG="${TAG:-latest}"
+IMG="ghcr.io/automation-development-office/ado-preflight-ui"
+LOCAL_IMG="localhost/ado-preflight-init:latest"
+
+echo "=== Verifying local redesign image ==="
+podman image exists "${LOCAL_IMG}"
+podman image inspect "${LOCAL_IMG}" \
+    --format 'Image: {{.Id}} Created: {{.Created}}'
+
+echo "=== Tagging redesign image ==="
+podman tag "${LOCAL_IMG}" "${IMG}:${TAG}"
+
+echo "=== Pushing redesign to GHCR ==="
+podman push --digestfile /tmp/ghcr-digest.txt \
+    "${IMG}:${TAG}" "docker://${IMG}:${TAG}"
+
+echo "=== Published successfully ==="
+echo "Image: ${IMG}:${TAG}"
+echo "Digest: $(cat /tmp/ghcr-digest.txt)"

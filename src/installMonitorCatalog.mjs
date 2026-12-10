@@ -5,11 +5,54 @@
 
 export const INSTALL_MONITOR_CONTRACT_VERSION = 1;
 
+/** Default installer console verbosity for both wait-for phases (ISO and PXE). */
+export const MONITOR_LOG_LEVEL = 'debug';
+
 /** Agent installer wait-for commands used for Method A monitoring (OpenShift 4.x Agent). */
 export const MONITOR_COMMANDS = Object.freeze({
   bootstrap: Object.freeze(['agent', 'wait-for', 'bootstrap-complete']),
   install: Object.freeze(['agent', 'wait-for', 'install-complete'])
 });
+
+/**
+ * Full argv for `openshift-install agent wait-for …` (excluding the binary).
+ * DEBUG is the product default so quiet bootstrap/install phases stay visible.
+ */
+export function buildWaitForArgs(stage, installDir, { logLevel = MONITOR_LOG_LEVEL } = {}) {
+  const base = stage === 'install' ? MONITOR_COMMANDS.install : MONITOR_COMMANDS.bootstrap;
+  return [...base, '--dir', String(installDir || ''), `--log-level=${logLevel}`];
+}
+
+/** Sanitized display form of the monitoring command (never invents paths beyond the workspace dir). */
+export function formatMonitorCommandLine(args = []) {
+  return `$ openshift-install ${args.map((part) => String(part)).join(' ')}`;
+}
+
+/**
+ * Preflight-owned heartbeat when the installer is quiet.
+ * Never fabricates installer progress or percentages.
+ */
+export function formatMonitorHeartbeat({
+  phase = 'bootstrap',
+  elapsedMs = 0,
+  quietMs = 0,
+  processRunning = false
+} = {}) {
+  const phaseLabel = phase === 'install' ? 'installation' : 'bootstrap';
+  const fmt = (ms) => {
+    const totalSec = Math.max(0, Math.floor(Number(ms) / 1000));
+    const m = Math.floor(totalSec / 60);
+    const s = totalSec % 60;
+    return m > 0 ? `${m}m${String(s).padStart(2, '0')}s` : `${s}s`;
+  };
+  return [
+    '[preflight-heartbeat]',
+    `phase=${phaseLabel}`,
+    `elapsed=${fmt(elapsedMs)}`,
+    `quiet=${fmt(quietMs)}`,
+    `process=${processRunning ? 'running' : 'not-running'}`
+  ].join(' ');
+}
 
 export const MONITOR_STATUSES = Object.freeze({
   idle: 'Not started',
@@ -38,7 +81,9 @@ export const MONITOR_STORAGE = Object.freeze({
   /** Max sanitized monitor log retained on disk. */
   maxLogBytes: 4 * 1024 * 1024,
   /** Public log tail size. */
-  logTailBytes: 32_000
+  logTailBytes: 32_000,
+  /** Emit a Preflight heartbeat when the installer has been quiet this long. */
+  heartbeatMs: 30_000
 });
 
 export const MONITOR_ERRORS = Object.freeze({
@@ -68,15 +113,30 @@ export function describeMonitorError(code) {
 export function monitorContract() {
   return {
     version: INSTALL_MONITOR_CONTRACT_VERSION,
+    logLevel: MONITOR_LOG_LEVEL,
     commands: {
-      bootstrap: ['openshift-install', ...MONITOR_COMMANDS.bootstrap, '--dir', '<workspace>'],
-      install: ['openshift-install', ...MONITOR_COMMANDS.install, '--dir', '<workspace>']
+      bootstrap: [
+        'openshift-install',
+        ...MONITOR_COMMANDS.bootstrap,
+        '--dir',
+        '<workspace>',
+        `--log-level=${MONITOR_LOG_LEVEL}`
+      ],
+      install: [
+        'openshift-install',
+        ...MONITOR_COMMANDS.install,
+        '--dir',
+        '<workspace>',
+        `--log-level=${MONITOR_LOG_LEVEL}`
+      ]
     },
     statuses: Object.keys(MONITOR_STATUSES),
     verifyStatuses: Object.keys(VERIFY_STATUSES),
     fullInstallExecutionEnabled: false,
     monitoringEnabled: true,
-    verificationEnabled: true
+    verificationEnabled: true,
+    autoVerifyAfterInstall: true,
+    heartbeatMs: MONITOR_STORAGE.heartbeatMs
   };
 }
 

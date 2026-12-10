@@ -10,6 +10,14 @@ export const CONNECTIVITY_MAX_ADDRESSES = 256;
 export const CONNECTIVITY_DEFAULT_CONCURRENCY = 8;
 export const CONNECTIVITY_PING_TIMEOUT_MS = 1000;
 
+/** Shown when the runtime policy blocks unprivileged ICMP (expected in restricted SCC). */
+export const ICMP_POLICY_UNAVAILABLE_MESSAGE =
+  'ICMP connectivity checks are unavailable under the current container security policy. No security configuration changes are required to continue installation.';
+
+/** Shown when /usr/bin/ping is missing from the image. */
+export const ICMP_UTILITY_UNAVAILABLE_MESSAGE =
+  'Connectivity utility unavailable: /usr/bin/ping is not present in this Preflight image.';
+
 const IPV4_RE = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
 export function text(value) {
@@ -34,6 +42,31 @@ export function ipv4ToInt(value) {
 export function intToIpv4(value) {
   const n = value >>> 0;
   return `${(n >>> 24) & 255}.${(n >>> 16) & 255}.${(n >>> 8) & 255}.${n & 255}`;
+}
+
+/**
+ * Destinations that must never be pinged (user targets or expanded ranges).
+ * Probe/capability checks may still use loopback internally — that path never
+ * accepts user-supplied addresses.
+ */
+export function isForbiddenDestination(value) {
+  const address = ipv4ToInt(value);
+  if (address === null) return true;
+  // 0.0.0.0 unspecified
+  if (address === 0) return true;
+  // 255.255.255.255 limited broadcast
+  if (address === 0xffffffff) return true;
+  // 127.0.0.0/8 loopback
+  if ((address >>> 24) === 127) return true;
+  // 169.254.0.0/16 link-local
+  if ((address >>> 16) === 0xa9fe) return true;
+  // 224.0.0.0/4 multicast
+  if ((address >>> 28) === 0xe) return true;
+  return false;
+}
+
+export function forbiddenDestinationMessage(ip) {
+  return `Address ${text(ip) || '(invalid)'} is not allowed (loopback, multicast, link-local, broadcast, and unspecified destinations are rejected).`;
 }
 
 export function parseCidr(cidr) {
@@ -186,7 +219,22 @@ export function expandCustomRange({ start, end, machineNetworkCidr } = {}) {
   }
   const addresses = [];
   for (let value = startInt; value <= endInt; value += 1) {
-    addresses.push(intToIpv4(value));
+    const ip = intToIpv4(value);
+    if (isForbiddenDestination(ip)) {
+      return {
+        ok: false,
+        code: 'forbidden-destination',
+        message: forbiddenDestinationMessage(ip)
+      };
+    }
+    if (network.prefix < 31 && (value === network.start || value === network.end)) {
+      return {
+        ok: false,
+        code: 'forbidden-destination',
+        message: `Address ${ip} is the network or broadcast address for ${network.cidr} and cannot be checked.`
+      };
+    }
+    addresses.push(ip);
   }
   return { ok: true, start: startIp, end: endIp, addresses, count };
 }
@@ -245,9 +293,23 @@ export function resolveCheckPlan(config = {}, options = {}) {
       }
     };
   }
+  const forbidden = pingAddresses.filter((ip) => isForbiddenDestination(ip));
+  if (forbidden.length) {
+    return {
+      ok: false,
+      mode,
+      inventory,
+      suggested,
+      error: {
+        code: 'forbidden-destination',
+        message: forbiddenDestinationMessage(forbidden[0])
+      }
+    };
+  }
   // Still restrict inventory pings to the machine network when CIDR is known.
   if (inventory.machineNetwork) {
-    const outside = pingAddresses.filter((ip) => !ipInCidr(ip, inventory.machineNetwork));
+    const net = inventory.machineNetwork;
+    const outside = pingAddresses.filter((ip) => !ipInCidr(ip, net));
     if (outside.length) {
       return {
         ok: false,
@@ -259,6 +321,24 @@ export function resolveCheckPlan(config = {}, options = {}) {
           message: `These inventory addresses fall outside the machine network (${inventory.machineNetworkCidr}): ${outside.join(', ')}.`
         }
       };
+    }
+    if (net.prefix < 31) {
+      const netOrBcast = pingAddresses.filter((ip) => {
+        const n = ipv4ToInt(ip);
+        return n === net.start || n === net.end;
+      });
+      if (netOrBcast.length) {
+        return {
+          ok: false,
+          mode,
+          inventory,
+          suggested,
+          error: {
+            code: 'forbidden-destination',
+            message: `Address ${netOrBcast[0]} is the network or broadcast address for ${net.cidr} and cannot be checked.`
+          }
+        };
+      }
     }
   }
   if (pingAddresses.length > CONNECTIVITY_MAX_ADDRESSES) {

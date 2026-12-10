@@ -23,7 +23,8 @@ test('stage rows mark ISO generation ready when assessment passes', () => {
     job: { state: 'idle', phases: {} }
   });
   assert.equal(rows.find((r) => r.id === 'generate_iso')?.state, 'ready');
-  assert.equal(rows.find((r) => r.id === 'monitor')?.state, 'pending');
+  assert.equal(rows.find((r) => r.id === 'monitor_bootstrap')?.state, 'pending');
+  assert.equal(rows.find((r) => r.id === 'monitor_install')?.state, 'pending');
 });
 
 test('O5.2.2 stage rows use lifecycle labels and never fabricate percentages', () => {
@@ -36,13 +37,35 @@ test('O5.2.2 stage rows use lifecycle labels and never fabricate percentages', (
     },
     monitor: { status: 'idle', active: false }
   });
-  assert.equal(rows.length, 6);
+  assert.equal(rows.length, 7);
   assert.equal(rows.find((r) => r.id === 'boot_machines')?.state, 'waiting');
   assert.equal(rows.find((r) => r.id === 'boot_machines')?.statusLabel, 'Waiting');
-  assert.equal(rows.find((r) => r.id === 'monitor')?.statusLabel, 'Ready');
+  assert.equal(rows.find((r) => r.id === 'monitor_bootstrap')?.statusLabel, 'Ready');
+  assert.equal(rows.find((r) => r.id === 'monitor_install')?.statusLabel, 'Pending');
+  assert.match(rows.find((r) => r.id === 'monitor_install')?.detail || '', /DEBUG/i);
   for (const row of rows) {
     assert.equal(row.percent, null, `${row.id} must not expose a fabricated percent`);
   }
+});
+
+test('stage rows split bootstrap / installation / verify progression', () => {
+  const bootstrapping = buildInstallStageRows({
+    job: { state: 'complete', iso: { ready: true } },
+    assessment: { ok: true },
+    monitor: { status: 'bootstrap', stage: 'bootstrap', active: true, bootstrapComplete: false }
+  });
+  assert.equal(bootstrapping.find((r) => r.id === 'monitor_bootstrap')?.state, 'active');
+  assert.equal(bootstrapping.find((r) => r.id === 'monitor_install')?.state, 'pending');
+  assert.equal(bootstrapping.find((r) => r.id === 'verify')?.state, 'pending');
+
+  const installing = buildInstallStageRows({
+    job: { state: 'complete', iso: { ready: true } },
+    assessment: { ok: true },
+    monitor: { status: 'installing', stage: 'install', active: true, bootstrapComplete: true }
+  });
+  assert.equal(installing.find((r) => r.id === 'monitor_bootstrap')?.state, 'done');
+  assert.equal(installing.find((r) => r.id === 'monitor_install')?.state, 'active');
+  assert.equal(installing.find((r) => r.id === 'verify')?.state, 'pending');
 });
 
 test('O5.2.2 completion guide counts nodes and warns about disk overwrite', () => {

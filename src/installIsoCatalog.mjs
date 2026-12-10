@@ -13,7 +13,8 @@ export const ISO_PHASES = Object.freeze([
   'generate_config',
   'generate_iso',
   'boot_machines',
-  'monitor',
+  'monitor_bootstrap',
+  'monitor_install',
   'verify'
 ]);
 
@@ -22,7 +23,8 @@ export const ISO_PHASE_LABELS = Object.freeze({
   generate_config: 'Generate installation configuration',
   generate_iso: 'Generate bootable ISO',
   boot_machines: 'Download ISO and boot target machines',
-  monitor: 'Monitor OpenShift installation',
+  monitor_bootstrap: 'Monitor bootstrap',
+  monitor_install: 'Monitor installation',
   verify: 'Verify cluster'
 });
 
@@ -42,7 +44,8 @@ export const ISO_EXECUTABLE_PHASES = Object.freeze([
   'prepare_tools',
   'generate_config',
   'generate_iso',
-  'monitor',
+  'monitor_bootstrap',
+  'monitor_install',
   'verify'
 ]);
 

@@ -2,7 +2,7 @@
  * Step 6 — Node connectivity check (ICMP diagnostic).
  * Opens from the ADO Bootstrap Console toolbar. Does not interrupt installation.
  */
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Button,
   FormGroup,
@@ -15,21 +15,40 @@ import {
   Spinner,
   TextInput
 } from '@patternfly/react-core';
+import {
+  expandCustomRange,
+  ICMP_POLICY_UNAVAILABLE_MESSAGE
+} from './nodeConnectivity.mjs';
 
 const STATUS_TONE = {
   reachable: '#3e8635',
   unreachable: '#c9190b',
   unavailable: '#b98412',
+  cancelled: '#6a6e73',
   unknown: '#6a6e73',
   pending: '#6a6e73'
 };
 
-function statusLabel(status) {
-  if (status === 'reachable') return 'SUCCESS';
-  if (status === 'unreachable') return 'UNREACHABLE';
-  if (status === 'unavailable') return 'ICMP UNAVAILABLE';
+function statusLabel(status, detail) {
+  if (status === 'reachable') return 'Reachable';
+  if (status === 'unreachable') return 'No ICMP response';
+  if (status === 'unavailable') {
+    if (/utility unavailable|not present|not installed/i.test(String(detail || ''))) {
+      return 'Connectivity utility unavailable';
+    }
+    return 'ICMP prohibited by runtime security policy';
+  }
+  if (status === 'cancelled') return 'Check cancelled';
   if (status === 'pending') return 'Checking…';
-  return 'UNKNOWN';
+  return 'Unknown';
+}
+
+function icmpBannerText(icmp) {
+  if (!icmp || icmp.available !== false) return null;
+  if (icmp.code === 'utility-unavailable') {
+    return icmp.reason || 'Connectivity utility unavailable.';
+  }
+  return ICMP_POLICY_UNAVAILABLE_MESSAGE;
 }
 
 export default function NodeConnectivityPanel({
@@ -56,6 +75,15 @@ export default function NodeConnectivityPanel({
   };
 
   useEffect(() => () => stopPoll(), []);
+
+  const customRange = useMemo(() => {
+    if (mode !== 'custom') return null;
+    return expandCustomRange({
+      start: startIp,
+      end: endIp,
+      machineNetworkCidr: preview?.machineNetworkCidr || ''
+    });
+  }, [mode, startIp, endIp, preview?.machineNetworkCidr]);
 
   const loadPreview = useCallback(async () => {
     setError('');
@@ -139,7 +167,7 @@ export default function NodeConnectivityPanel({
       const json = await res.json();
       if (!res.ok) {
         setBusy(false);
-        setError(json.message || 'Connectivity check could not start.');
+        setError(json.message || 'Invalid target configuration.');
         return;
       }
       setOperation(json.operation);
@@ -167,6 +195,11 @@ export default function NodeConnectivityPanel({
 
   const icmpUnavailable = preview?.icmp?.available === false
     || operation?.icmp?.available === false;
+  const icmpBanner = icmpBannerText(preview?.icmp)
+    || icmpBannerText(operation?.icmp);
+
+  const customRangeValid = mode !== 'custom' || customRange?.ok === true;
+  const runDisabled = busy || icmpUnavailable || !customRangeValid;
 
   const close = () => {
     stopPoll();
@@ -184,8 +217,8 @@ export default function NodeConnectivityPanel({
       <ModalBody>
         <div data-testid="node-connectivity-panel" style={{ fontSize: 14 }}>
           <div style={{ color: mutedTextColor, marginBottom: 12 }}>
-            ICMP reachability from the Preflight pod. Diagnostic only — a timeout does not prove a node is powered off
-            or that OpenShift installation failed. This check does not interrupt ISO/PXE generation or monitoring.
+            ICMP reachability from the Preflight pod. Diagnostic only — a missing ICMP response does not prove a node is
+            offline or that OpenShift installation failed. This check does not interrupt ISO/PXE generation or monitoring.
           </div>
 
           {error && (
@@ -207,7 +240,7 @@ export default function NodeConnectivityPanel({
                 fontSize: 13
               }}
             >
-              {preview?.icmp?.reason || operation?.icmp?.reason || 'ICMP ping is not available in this Preflight environment.'}
+              {icmpBanner || ICMP_POLICY_UNAVAILABLE_MESSAGE}
             </div>
           )}
 
@@ -218,7 +251,7 @@ export default function NodeConnectivityPanel({
                 name="node-connectivity-mode"
                 label="Configured node inventory (and rendezvous IP)"
                 isChecked={mode === 'inventory'}
-                onChange={() => setMode('inventory')}
+                onChange={() => { setMode('inventory'); setError(''); }}
                 data-testid="node-connectivity-mode-inventory"
               />
               <Radio
@@ -226,7 +259,7 @@ export default function NodeConnectivityPanel({
                 name="node-connectivity-mode"
                 label="Custom IP range"
                 isChecked={mode === 'custom'}
-                onChange={() => setMode('custom')}
+                onChange={() => { setMode('custom'); setError(''); }}
                 data-testid="node-connectivity-mode-custom"
               />
             </div>
@@ -241,6 +274,7 @@ export default function NodeConnectivityPanel({
                   value={startIp}
                   onChange={(_, value) => setStartIp(value)}
                   placeholder="192.168.2.10"
+                  validated={startIp && customRange && !customRange.ok ? 'error' : 'default'}
                 />
               </FormGroup>
               <FormGroup label="End IP">
@@ -250,16 +284,34 @@ export default function NodeConnectivityPanel({
                   value={endIp}
                   onChange={(_, value) => setEndIp(value)}
                   placeholder="192.168.2.19"
+                  validated={endIp && customRange && !customRange.ok ? 'error' : 'default'}
                 />
               </FormGroup>
               <div style={{ gridColumn: '1 / -1', fontSize: 12, color: mutedTextColor }}>
-                Optional custom sweep (max 256 addresses). Must stay inside the machine network
+                Optional custom sweep (max {preview?.maxAddresses || 256} addresses). Must stay inside the machine network
                 {preview?.machineNetworkCidr ? ` (${preview.machineNetworkCidr})` : ''}. Preflight does not auto-sweep an entire subnet.
               </div>
+              {customRange?.ok && (
+                <div
+                  data-testid="node-connectivity-target-count"
+                  style={{ gridColumn: '1 / -1', fontWeight: 600, fontSize: 13 }}
+                >
+                  {customRange.count} address{customRange.count === 1 ? '' : 'es'} will be checked
+                </div>
+              )}
+              {customRange && !customRange.ok && (startIp || endIp) && (
+                <div
+                  role="alert"
+                  data-testid="node-connectivity-range-error"
+                  style={{ gridColumn: '1 / -1', color: '#c9190b', fontSize: 13 }}
+                >
+                  {customRange.message}
+                </div>
+              )}
             </div>
           )}
 
-          {preview && !operation && (
+          {preview && !operation && mode === 'inventory' && (
             <div data-testid="node-connectivity-preview" style={{ marginBottom: 12 }}>
               <div style={{ fontWeight: 600, marginBottom: 6 }}>Inventory targets</div>
               <div style={{ border: `1px solid ${borderColor}`, borderRadius: 4, maxHeight: 180, overflow: 'auto' }}>
@@ -320,7 +372,7 @@ export default function NodeConnectivityPanel({
                     <span>{row.hostname || '—'}</span>
                     <span style={{ color: mutedTextColor }}>{row.role || '—'}</span>
                     <span style={{ fontWeight: 700, color: STATUS_TONE[row.status] || mutedTextColor }}>
-                      {statusLabel(row.status)}
+                      {statusLabel(row.status, row.detail)}
                       {row.latencyMs != null ? ` · ${row.latencyMs} ms` : ''}
                     </span>
                   </div>
@@ -333,7 +385,7 @@ export default function NodeConnectivityPanel({
               )}
               <div data-testid="node-connectivity-summary" style={{ display: 'flex', gap: 16, marginTop: 10, fontWeight: 600 }}>
                 <span style={{ color: STATUS_TONE.reachable }}>{operation.summary?.reachable || 0} reachable</span>
-                <span style={{ color: STATUS_TONE.unreachable }}>{operation.summary?.unreachable || 0} unreachable</span>
+                <span style={{ color: STATUS_TONE.unreachable }}>{operation.summary?.unreachable || 0} no ICMP response</span>
                 <span style={{ color: mutedTextColor }}>{operation.summary?.total || 0} checked</span>
               </div>
               <div style={{ marginTop: 8, fontSize: 12, color: mutedTextColor }}>
@@ -354,7 +406,7 @@ export default function NodeConnectivityPanel({
             variant="primary"
             data-testid="node-connectivity-run"
             onClick={startCheck}
-            isDisabled={busy || icmpUnavailable}
+            isDisabled={runDisabled}
           >
             {busy ? <Spinner size="md" /> : null}
             {operation ? 'Run again' : 'Run check'}

@@ -3,9 +3,16 @@
  *
  * Never accepts shell strings. Addresses are validated in nodeConnectivity.mjs
  * before ping runs. Results are diagnostic only — not installation lifecycle.
+ *
+ * Security posture (federal / disconnected / restricted OpenShift):
+ * - Fixed ping executable path; argv array only (no shell).
+ * - No elevated capabilities requested at runtime.
+ * - ICMP works only when the existing policy already allows unprivileged ping.
+ * - One active sweep at a time; request rate limited; hard address cap.
  */
 import { spawn } from 'node:child_process';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import {
   CONNECTIVITY_DEFAULT_CONCURRENCY,
   CONNECTIVITY_PING_TIMEOUT_MS,
@@ -13,11 +20,21 @@ import {
   resolveCheckPlan,
   buildInventoryTargets,
   suggestCustomRange,
-  CONNECTIVITY_MAX_ADDRESSES
+  CONNECTIVITY_MAX_ADDRESSES,
+  ICMP_POLICY_UNAVAILABLE_MESSAGE,
+  ICMP_UTILITY_UNAVAILABLE_MESSAGE
 } from './nodeConnectivity.mjs';
+
+/** Absolute path only — never honor PATH or user-supplied binaries. */
+export const PING_EXECUTABLE = '/usr/bin/ping';
+
+export { ICMP_POLICY_UNAVAILABLE_MESSAGE, ICMP_UTILITY_UNAVAILABLE_MESSAGE };
 
 const OPS = new Map();
 const MAX_OPS = 32;
+const MIN_CHECK_INTERVAL_MS = 2000;
+
+let lastCheckStartedAt = 0;
 
 function nowIso() {
   return new Date().toISOString();
@@ -34,63 +51,110 @@ function pruneOps() {
   }
 }
 
+function hasRunningOperation() {
+  for (const op of OPS.values()) {
+    if (op.status === 'running') return true;
+  }
+  return false;
+}
+
 /**
  * Probe whether unprivileged ICMP ping works in this environment.
- * Inject probePing for tests.
+ * Inject probePing for tests. Loopback is used only for this internal probe —
+ * user targets never accept loopback (see isForbiddenDestination).
  */
 export async function probeIcmpCapability({ probePing } = {}) {
+  if (!probePing) {
+    try {
+      fs.accessSync(PING_EXECUTABLE, fs.constants.X_OK);
+    } catch {
+      return {
+        available: false,
+        code: 'utility-unavailable',
+        reason: ICMP_UTILITY_UNAVAILABLE_MESSAGE
+      };
+    }
+  }
   const runner = probePing || ((ip) => defaultPingOne(ip, { timeoutMs: 500 }));
   try {
     const result = await runner('127.0.0.1');
     if (result.capability === 'unavailable') {
+      const code = result.code || (
+        /not installed|not present|ENOENT|No such file/i.test(String(result.detail || ''))
+          ? 'utility-unavailable'
+          : 'icmp-prohibited'
+      );
       return {
         available: false,
-        reason: result.detail || 'ICMP ping is not available in this Preflight environment.'
+        code,
+        reason: code === 'utility-unavailable'
+          ? (result.detail || ICMP_UTILITY_UNAVAILABLE_MESSAGE)
+          : ICMP_POLICY_UNAVAILABLE_MESSAGE
       };
     }
     // Reachable or unreachable both prove the ping binary could run.
-    return { available: true, reason: null };
+    return { available: true, code: null, reason: null };
   } catch (error) {
     return {
       available: false,
-      reason: error?.message || 'ICMP ping could not be probed.'
+      code: 'icmp-prohibited',
+      reason: error?.message || ICMP_POLICY_UNAVAILABLE_MESSAGE
     };
   }
 }
 
-function classifyPingFailure(stderr = '', code = null, signal = null) {
+export function classifyPingFailure(stderr = '', code = null, signal = null) {
   const text = String(stderr || '');
-  if (/Operation not permitted|permission denied|cannot create|socket:|CAP_NET_RAW|Netlink/i.test(text)) {
-    return {
-      status: 'unavailable',
-      capability: 'unavailable',
-      detail: 'ICMP is not permitted in this Preflight environment (common in rootless Podman and restricted OpenShift SCCs). This is separate from node reachability.'
-    };
-  }
   if (/not found|No such file|ENOENT/i.test(text) || code === 127) {
     return {
       status: 'unavailable',
       capability: 'unavailable',
-      detail: 'The ping command is not installed in this Preflight image.'
+      code: 'utility-unavailable',
+      detail: ICMP_UTILITY_UNAVAILABLE_MESSAGE
+    };
+  }
+  if (/Operation not permitted|permission denied|cannot create|socket:|CAP_NET_RAW|Netlink/i.test(text)) {
+    return {
+      status: 'unavailable',
+      capability: 'unavailable',
+      code: 'icmp-prohibited',
+      detail: ICMP_POLICY_UNAVAILABLE_MESSAGE
     };
   }
   if (signal === 'SIGTERM' || signal === 'SIGKILL') {
-    return { status: 'unreachable', capability: 'ok', detail: 'Cancelled or timed out.', latencyMs: null };
+    return { status: 'unreachable', capability: 'ok', code: null, detail: 'Cancelled or timed out.', latencyMs: null };
   }
-  return { status: 'unreachable', capability: 'ok', detail: null, latencyMs: null };
+  return {
+    status: 'unreachable',
+    capability: 'ok',
+    code: null,
+    detail: 'No ICMP response.',
+    latencyMs: null
+  };
 }
 
-export function defaultPingOne(ip, { timeoutMs = CONNECTIVITY_PING_TIMEOUT_MS, spawnFn = spawn } = {}) {
+/**
+ * Spawn a single ICMP echo. Fixed executable + argv — never shell.
+ * spawnFn is injectable for unit tests.
+ */
+export function defaultPingOne(ip, {
+  timeoutMs = CONNECTIVITY_PING_TIMEOUT_MS,
+  spawnFn = spawn,
+  pingExecutable = PING_EXECUTABLE
+} = {}) {
   const address = parseIpv4(ip);
   if (!address) {
     return Promise.resolve({
       status: 'unknown',
       capability: 'ok',
+      code: 'invalid-address',
       detail: 'Invalid address',
       latencyMs: null
     });
   }
   const waitSec = Math.max(1, Math.ceil(Number(timeoutMs) / 1000) || 1);
+  // Fixed argv only. Never concatenate user strings into a shell command.
+  const args = ['-c', '1', '-W', String(waitSec), address];
   return new Promise((resolve) => {
     const started = Date.now();
     let settled = false;
@@ -101,8 +165,10 @@ export function defaultPingOne(ip, { timeoutMs = CONNECTIVITY_PING_TIMEOUT_MS, s
     };
     let child;
     try {
-      child = spawnFn('ping', ['-c', '1', '-W', String(waitSec), address], {
-        stdio: ['ignore', 'pipe', 'pipe']
+      child = spawnFn(pingExecutable, args, {
+        stdio: ['ignore', 'pipe', 'pipe'],
+        shell: false,
+        env: process.env
       });
     } catch (error) {
       finish(classifyPingFailure(error?.message || '', 127, null));
@@ -115,26 +181,29 @@ export function defaultPingOne(ip, { timeoutMs = CONNECTIVITY_PING_TIMEOUT_MS, s
       finish({
         status: 'unreachable',
         capability: 'ok',
-        detail: 'Timed out waiting for ICMP reply.',
+        code: null,
+        detail: 'No ICMP response.',
         latencyMs: null
       });
     }, timeoutMs + 500);
     child.on('error', (error) => {
       clearTimeout(timer);
-      finish(classifyPingFailure(error?.message || '', null, null));
+      const errCode = error?.code === 'ENOENT' ? 127 : null;
+      finish(classifyPingFailure(error?.message || '', errCode, null));
     });
-    child.on('close', (code, signal) => {
+    child.on('close', (exitCode, signal) => {
       clearTimeout(timer);
-      if (code === 0) {
+      if (exitCode === 0) {
         finish({
           status: 'reachable',
           capability: 'ok',
+          code: null,
           detail: null,
           latencyMs: Date.now() - started
         });
         return;
       }
-      const classified = classifyPingFailure(stderr, code, signal);
+      const classified = classifyPingFailure(stderr, exitCode, signal);
       finish({
         ...classified,
         latencyMs: classified.status === 'reachable' ? Date.now() - started : null
@@ -164,6 +233,7 @@ export function createNodeConnectivityService(options = {}) {
   const probePing = options.probePing || ((ip) => pingOne(ip, { timeoutMs: 500 }));
   const concurrency = Math.max(1, Number(options.concurrency) || CONNECTIVITY_DEFAULT_CONCURRENCY);
   const timeoutMs = Math.max(200, Number(options.timeoutMs) || CONNECTIVITY_PING_TIMEOUT_MS);
+  const minIntervalMs = Math.max(0, Number(options.minIntervalMs ?? MIN_CHECK_INTERVAL_MS));
 
   function getOperation(id) {
     return OPS.get(String(id || '')) || null;
@@ -182,7 +252,7 @@ export function createNodeConnectivityService(options = {}) {
       results: op.results,
       skippedUnknown: op.skippedUnknown,
       message: op.message || null,
-      disclaimer: 'ICMP reachability is a diagnostic check only. A timeout does not prove a node is powered off or that OpenShift installation failed.'
+      disclaimer: 'ICMP reachability is a diagnostic check only. A missing ICMP response does not prove a node is offline or that OpenShift installation failed.'
     };
   }
 
@@ -204,6 +274,24 @@ export function createNodeConnectivityService(options = {}) {
   }
 
   async function startCheck({ config = {}, mode = 'inventory', start = '', end = '' } = {}) {
+    if (hasRunningOperation()) {
+      return {
+        ok: false,
+        status: 409,
+        code: 'check-in-progress',
+        message: 'A connectivity check is already running. Cancel it or wait for it to finish before starting another.'
+      };
+    }
+    const now = Date.now();
+    if (minIntervalMs > 0 && lastCheckStartedAt && (now - lastCheckStartedAt) < minIntervalMs) {
+      return {
+        ok: false,
+        status: 429,
+        code: 'rate-limited',
+        message: 'Please wait a moment before starting another connectivity check.'
+      };
+    }
+
     const plan = resolveCheckPlan(config, { mode, start, end });
     if (!plan.ok) {
       return {
@@ -222,6 +310,7 @@ export function createNodeConnectivityService(options = {}) {
 
     const icmp = await probeIcmpCapability({ probePing });
     const id = crypto.randomBytes(8).toString('hex');
+    lastCheckStartedAt = now;
     const op = {
       id,
       status: 'running',
@@ -272,8 +361,8 @@ export function createNodeConnectivityService(options = {}) {
           if (op.cancelRequested) {
             const row = byIp.get(ip);
             if (row && row.status === 'pending') {
-              row.status = 'unknown';
-              row.detail = 'Cancelled before check completed.';
+              row.status = 'cancelled';
+              row.detail = 'Check cancelled.';
             }
             return null;
           }
@@ -283,7 +372,11 @@ export function createNodeConnectivityService(options = {}) {
           if (ping.capability === 'unavailable') {
             row.status = 'unavailable';
             row.detail = ping.detail;
-            op.icmp = { available: false, reason: ping.detail };
+            op.icmp = {
+              available: false,
+              code: ping.code || 'icmp-prohibited',
+              reason: ping.detail || ICMP_POLICY_UNAVAILABLE_MESSAGE
+            };
             op.cancelRequested = true;
             return null;
           }
@@ -298,13 +391,13 @@ export function createNodeConnectivityService(options = {}) {
         () => op.cancelRequested
       );
 
-      if (op.cancelRequested && op.status === 'running') {
+      if (op.cancelRequested && op.icmp?.available !== false && op.status === 'running') {
         op.status = 'cancelled';
         op.message = 'Connectivity check cancelled.';
         op.results.forEach((row) => {
           if (row.status === 'pending') {
-            row.status = 'unknown';
-            row.detail = 'Cancelled before check completed.';
+            row.status = 'cancelled';
+            row.detail = 'Check cancelled.';
           }
         });
       } else if (op.icmp?.available === false && op.status === 'running') {
@@ -312,7 +405,7 @@ export function createNodeConnectivityService(options = {}) {
         op.message = op.icmp.reason;
       } else if (op.status === 'running') {
         op.status = 'complete';
-        op.message = `Ping sweep complete — ${op.summary.reachable} reachable, ${op.summary.unreachable} unreachable.`;
+        op.message = `Ping sweep complete — ${op.summary.reachable} reachable, ${op.summary.unreachable} with no ICMP response.`;
       }
       op.finishedAt = nowIso();
     });
@@ -338,6 +431,8 @@ export function createNodeConnectivityService(options = {}) {
     getOperation: (id) => publicOperation(getOperation(id)),
     cancelCheck,
     /** test helper */
-    _ops: OPS
+    _ops: OPS,
+    /** test helper — reset rate-limit clock */
+    _resetRateLimit() { lastCheckStartedAt = 0; }
   };
 }

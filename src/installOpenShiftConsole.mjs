@@ -163,15 +163,29 @@ export function buildInstallStageRows({
       if (ready) return 'waiting';
       return 'pending';
     }
-    if (id === 'monitor') {
-      if (monitorStatus === 'complete') return 'done';
-      if (monitorStatus === 'failed') return 'failed';
-      if (['waiting_for_hosts', 'bootstrap', 'installing', 'unknown', 'unavailable'].includes(monitorStatus)
-        || monitor?.active) {
+    if (id === 'monitor_bootstrap') {
+      if (monitor?.bootstrapComplete || monitorStatus === 'complete' || monitor?.stage === 'install') {
+        return 'done';
+      }
+      if (monitorStatus === 'failed' && (monitor?.stage === 'bootstrap' || !monitor?.stage)) return 'failed';
+      if (monitor?.active && (monitor?.stage === 'bootstrap' || !monitor?.stage)) return 'active';
+      if (['waiting_for_hosts', 'bootstrap', 'unknown', 'unavailable'].includes(monitorStatus)
+        && monitor?.stage !== 'install') {
         return 'active';
       }
-      if (monitorStatus === 'stopped' && ready) return 'ready';
+      if (monitorStatus === 'stopped' && ready && monitor?.stage !== 'install') return 'ready';
       if (ready) return 'ready';
+      return 'pending';
+    }
+    if (id === 'monitor_install') {
+      if (monitorStatus === 'complete') return 'done';
+      if (monitorStatus === 'failed' && monitor?.stage === 'install') return 'failed';
+      if (monitor?.active && monitor?.stage === 'install') return 'active';
+      if (monitorStatus === 'installing') return 'active';
+      if (monitor?.bootstrapComplete || monitor?.stage === 'install') {
+        if (monitorStatus === 'stopped') return 'ready';
+        return 'ready';
+      }
       return 'pending';
     }
     if (id === 'verify') {
@@ -193,6 +207,32 @@ export function buildInstallStageRows({
     return 'Pending';
   };
 
+  const detailFor = (id, state) => {
+    if (id === 'monitor_bootstrap') {
+      if (state === 'active') return 'Stream DEBUG output continuously as received';
+      if (state === 'done') return MONITOR_STATUSES.complete;
+      if (monitorStatus !== 'idle' && monitor?.stage === 'bootstrap') {
+        return MONITOR_STATUSES[monitorStatus] || monitorStatus;
+      }
+      return '';
+    }
+    if (id === 'monitor_install') {
+      if (state === 'pending') return 'Automatically start with DEBUG logging';
+      if (state === 'active') return 'Stream DEBUG output continuously as received';
+      if (state === 'done') return MONITOR_STATUSES.complete;
+      if (monitorStatus !== 'idle' && monitor?.stage === 'install') {
+        return MONITOR_STATUSES[monitorStatus] || monitorStatus;
+      }
+      return '';
+    }
+    if (id === 'verify') {
+      if (state === 'pending' && monitorStatus !== 'complete') return 'Automatically begin after installation completes';
+      if (verifyStatus !== 'idle') return VERIFY_STATUSES[verifyStatus] || verifyStatus;
+      return '';
+    }
+    return '';
+  };
+
   return ISO_PHASES.map((id) => {
     const state = stateFor(id);
     return {
@@ -202,11 +242,7 @@ export function buildInstallStageRows({
       statusLabel: labelFor(state),
       // Kept for older callers; UI must not render fabricated progress percentages.
       percent: null,
-      detail: id === 'monitor' && monitorStatus !== 'idle'
-        ? (MONITOR_STATUSES[monitorStatus] || monitorStatus)
-        : (id === 'verify' && verifyStatus !== 'idle'
-          ? (VERIFY_STATUSES[verifyStatus] || verifyStatus)
-          : '')
+      detail: detailFor(id, state)
     };
   });
 }
