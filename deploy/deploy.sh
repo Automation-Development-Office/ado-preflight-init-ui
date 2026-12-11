@@ -11,9 +11,14 @@ OPENSHIFT_API="${OPENSHIFT_API:-}"
 OPENSHIFT_TOKEN="${OPENSHIFT_TOKEN:-}"
 OPENSHIFT_APPS_DOMAIN="${OPENSHIFT_APPS_DOMAIN:-}"
 ROUTE_HOST="${ROUTE_HOST:-}"
-ADO_PREFLIGHT_TERMINAL_ENABLED="${ADO_PREFLIGHT_TERMINAL_ENABLED:-true}"
+# Hardened default: Pod Terminal disabled. Lab override: ADO_PREFLIGHT_TERMINAL_ENABLED=true
+ADO_PREFLIGHT_TERMINAL_ENABLED="${ADO_PREFLIGHT_TERMINAL_ENABLED:-false}"
 # Workspace PVC request for new installs only. Does not resize an already-bound claim.
 ADO_PREFLIGHT_WORKSPACE_STORAGE="${ADO_PREFLIGHT_WORKSPACE_STORAGE:-30Gi}"
+# Credential-protection transport (edge Route). Set PREFLIGHT_TRUSTED_PROXY_CIDRS to the
+# OpenShift router/SDN CIDR(s) that terminate TLS. Empty rejects forwarded-proto trust.
+PREFLIGHT_BEHIND_TLS_PROXY="${PREFLIGHT_BEHIND_TLS_PROXY:-1}"
+PREFLIGHT_TRUSTED_PROXY_CIDRS="${PREFLIGHT_TRUSTED_PROXY_CIDRS:-}"
 
 log() { printf '==> %s\n' "$*"; }
 
@@ -108,11 +113,22 @@ resolve_route_host() {
 apply_manifests() {
   export ADO_PREFLIGHT_TERMINAL_ENABLED
   export ADO_PREFLIGHT_WORKSPACE_STORAGE
+  export PREFLIGHT_BEHIND_TLS_PROXY
+  export PREFLIGHT_TRUSTED_PROXY_CIDRS
   resolve_route_host
+  # Default trusted Origin to the Route HTTPS URL when unset.
+  if [[ -z "${PREFLIGHT_TRUSTED_ORIGIN:-}" ]]; then
+    PREFLIGHT_TRUSTED_ORIGIN="https://${ADO_PREFLIGHT_ROUTE_HOST}"
+  fi
+  export PREFLIGHT_TRUSTED_ORIGIN
   log "Applying manifests (image=${ADO_PREFLIGHT_IMAGE}, route=${ADO_PREFLIGHT_ROUTE_HOST}, pvc=${ADO_PREFLIGHT_WORKSPACE_STORAGE})"
   log "Note: PVC size applies to new claims only — this script does not resize an existing PVC."
+  log "Credential protection path: /workspace/preflight-auth on workspace PVC; terminal=${ADO_PREFLIGHT_TERMINAL_ENABLED}"
+  if [[ -z "${PREFLIGHT_TRUSTED_PROXY_CIDRS}" ]]; then
+    log "Warning: PREFLIGHT_TRUSTED_PROXY_CIDRS is empty — configure router/SDN CIDRs before production exposure."
+  fi
   if command -v envsubst >/dev/null 2>&1; then
-    envsubst '${ADO_PREFLIGHT_IMAGE} ${ADO_PREFLIGHT_ROUTE_HOST} ${ADO_PREFLIGHT_TERMINAL_ENABLED} ${ADO_PREFLIGHT_WORKSPACE_STORAGE}' \
+    envsubst '${ADO_PREFLIGHT_IMAGE} ${ADO_PREFLIGHT_ROUTE_HOST} ${ADO_PREFLIGHT_TERMINAL_ENABLED} ${ADO_PREFLIGHT_WORKSPACE_STORAGE} ${PREFLIGHT_BEHIND_TLS_PROXY} ${PREFLIGHT_TRUSTED_ORIGIN} ${PREFLIGHT_TRUSTED_PROXY_CIDRS}' \
       < "${ROOT_DIR}/deploy/preflight.yaml" | oc apply -f -
   else
     python3 - <<'PY'
@@ -124,9 +140,11 @@ for key in (
     "ADO_PREFLIGHT_ROUTE_HOST",
     "ADO_PREFLIGHT_TERMINAL_ENABLED",
     "ADO_PREFLIGHT_WORKSPACE_STORAGE",
+    "PREFLIGHT_BEHIND_TLS_PROXY",
+    "PREFLIGHT_TRUSTED_ORIGIN",
+    "PREFLIGHT_TRUSTED_PROXY_CIDRS",
 ):
     text = text.replace("${" + key + "}", os.environ.get(key, ""))
-    text = text.replace("${" + key + ":-true}", os.environ.get(key, "true"))
 pathlib.Path("/tmp/preflight-rendered.yaml").write_text(text)
 PY
     oc apply -f /tmp/preflight-rendered.yaml

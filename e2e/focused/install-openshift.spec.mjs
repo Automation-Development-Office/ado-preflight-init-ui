@@ -249,8 +249,10 @@ test('Step 5 and Step 6: Install OpenShift never presents Bootstrap as the insta
   await expect(page.getByTestId('install-iso-console')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('install-iso-generate')).toBeVisible();
   await expect(page.getByTestId('install-iso-generate')).toContainText(/Generate ISO/i);
-  await expect(page.getByTestId('install-iso-phase-monitor')).toHaveAttribute('data-state', 'pending');
+  await expect(page.getByTestId('install-iso-phase-monitor_bootstrap')).toHaveAttribute('data-state', 'pending');
+  await expect(page.getByTestId('install-iso-phase-monitor_install')).toHaveAttribute('data-state', 'pending');
   await expect(page.getByTestId('install-iso-phase-verify')).toHaveAttribute('data-state', 'pending');
+  await expect(page.getByTestId('install-monitor-terminal')).toBeVisible();
   await page.screenshot(shot('o1-step6'));
 
   // Method A handoff remains under Advanced; full /run is never called from the console.

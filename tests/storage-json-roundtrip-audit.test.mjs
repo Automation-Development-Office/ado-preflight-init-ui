@@ -22,7 +22,8 @@ import {
 } from '../src/aapInstallComponents.mjs';
 import {
   applyImportedCredentialPipeline,
-  buildJsonExportPayload
+  buildJsonExportPayload,
+  cloneLivePayloadForVaultEncrypt
 } from '../src/preflightJsonCredentials.mjs';
 import { buildOperationRecap } from '../src/quickOperationRecap.mjs';
 import {
@@ -282,7 +283,7 @@ test('5. JSON With Secrets round-trip preserves full storage matrix', () => {
     hub_storage_size: '40Gi'
   });
   const before = storageSnapshot(live);
-  const file = buildJsonExportPayload(live, { includeSecrets: true });
+  const file = cloneLivePayloadForVaultEncrypt(live);
   assert.equal(file.component_config.aap.storage, 'nfs-csi');
   assert.equal(file.component_config.aap.postgres_storage, 'example-iscsi-storage');
   assert.equal(file.component_config.aap.hub_storage_class, 'nfs-csi');
@@ -350,7 +351,7 @@ test('7. Import must not replace explicit iSCSI General with default nfs-csi', (
     hub_s3_region: 'us-east-1',
     hub_s3_endpoint: 'https://minio.example'
   });
-  const file = buildJsonExportPayload(live, { includeSecrets: true });
+  const file = cloneLivePayloadForVaultEncrypt(live);
   const imported = simulateImport(file);
   assert.equal(imported.component_config.aap.storage, 'example-iscsi-storage');
   assert.notEqual(imported.component_config.aap.storage, 'nfs-csi');
@@ -408,7 +409,7 @@ test('9. App UI wires General, Database NFS warning, Hub inherit, storage refres
 
 test('10. Complete chain: General nfs + Postgres iSCSI + Hub file → export/import → generated DB override', () => {
   const live = fullInstallPayload();
-  const withSecrets = buildJsonExportPayload(live, { includeSecrets: true });
+  const withSecrets = cloneLivePayloadForVaultEncrypt(live);
   const withoutSecrets = buildJsonExportPayload(live, { includeSecrets: false });
   for (const file of [withSecrets, withoutSecrets]) {
     const imported = simulateImport(file, {

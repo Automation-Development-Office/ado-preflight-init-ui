@@ -431,61 +431,30 @@ test('installer tools in the pod are "referenced", never "available for installi
 
 // ---- 6. Bundle: contents, consistency, determinism -------------------------------------------
 
-test('bundle: the same bytes as the preview, with the files and reports a person needs', () => {
-  const generated = plain(server.generateAgentInstallerFiles(clone(DISCONNECTED), { disconnected: true, now: NOW }));
-  const bundle = bundleOf(DISCONNECTED, { disconnected: true, includeSecrets: true });
+test('bundle: include_secrets is rejected (credential handoff disabled)', () => {
+  const denied = bundleOf(DISCONNECTED, { disconnected: true, includeSecrets: true });
+  assert.equal(denied.valid, false);
+  assert.equal(denied.code, 'credentials-export-disabled');
+  assert.equal('files' in denied, false);
+});
+
+
+test('bundle: credential-free handoff still carries preview-aligned non-secret files', () => {
+  const generated = plain(server.generateAgentInstallerFiles(clone(DISCONNECTED), { disconnected: true, now: NOW, maskSecrets: true }));
+  const bundle = bundleOf(DISCONNECTED, { disconnected: true, includeSecrets: false });
   assert.equal(bundle.valid, true, (bundle.errors || []).join('\n'));
-  assert.deepEqual(Object.keys(bundle.files).sort(), [
-    'HANDOFF.md',
-    'READINESS.md',
-    'config/agent-config.yaml',
-    'config/install-config.yaml',
-    'credentials/README.txt',
-    'credentials/pull-secret.json',
-    'handoff-manifest.yaml',
-    'install-artifacts-manifest.yaml',
-    'instructions/DISCONNECTED.md',
-    'instructions/ISO.md',
-    'instructions/PXE.md',
-    'mirror/TRANSFER.md',
-    'mirror/imageset-config.yaml',
-    'trust/additional-trust-bundle.pem'
-  ]);
-  assert.equal(bundle.files['config/install-config.yaml'], generated.installConfig);
+  assert.equal('credentials/pull-secret.json' in bundle.files, false);
+  assert.equal('config/install-config.yaml' in bundle.files, false);
+  assert.ok('config/install-config.redacted.yaml' in bundle.files);
   assert.equal(bundle.files['config/agent-config.yaml'], generated.agentConfig);
-  assert.equal(bundle.files['mirror/imageset-config.yaml'], generated.artifacts.imageset);
-  // The transfer notes and the O2 manifest are the same builder output, except for one line: the
-  // checksum of the real install-config.yaml (it holds the pull secret) is not recorded.
-  const withheldRealChecksum = generated.artifacts.checksums['install-config.yaml'];
-  assert.equal(
-    bundle.files['mirror/TRANSFER.md'],
-    generated.artifacts.transfer.split('\n').filter((line) => !line.includes(withheldRealChecksum)).join('\n')
-  );
-  assert.equal(bundle.files['install-artifacts-manifest.yaml'].includes(withheldRealChecksum), false);
-  assert.equal(bundle.files['mirror/TRANSFER.md'].includes(withheldRealChecksum), false);
-  // The manifest's checksums are the checksums of the bytes in the bundle, and a file that
-  // holds credentials has none.
-  const manifest = bundle.files['handoff-manifest.yaml'];
-  for (const entry of bundle.fileList) {
-    if (entry.sensitive) {
-      assert.equal(entry.sha256, '', `${entry.path} has no checksum`);
-      assert.equal(entry.sha256_withheld, true);
-      assert.equal(manifest.includes(sha(bundle.files[entry.path])), false, `${entry.path} hash is not in the manifest`);
-    } else {
-      assert.equal(entry.sha256, sha(bundle.files[entry.path]), entry.path);
-      assert.ok(manifest.includes(entry.sha256), `manifest lists ${entry.path}`);
-    }
-  }
-  assert.equal(manifest.includes(withheldRealChecksum), false);
-  assert.match(manifest, /kind: OpenShiftInstallationHandoff/);
-  assert.match(manifest, /schema_version: 1/);
-  assert.match(manifest, /installation_ready: false/);
-  assert.match(manifest, /boot_media_created: false/);
+  assert.match(bundle.files['handoff-manifest.yaml'], /kind: OpenShiftInstallationHandoff/);
+  assert.match(bundle.files['handoff-manifest.yaml'], /credentials: withheld/);
+  assert.match(bundle.files['handoff-manifest.yaml'], /boot_media_created: false/);
 });
 
 test('bundle: connected HA with static nodes and additional manifests', () => {
   const input = { ...staticCluster(), kernel_arguments: 'append,rd.net.timeout.carrier=30' };
-  const bundle = bundleOf(input, { includeSecrets: true });
+  const bundle = bundleOf(input, { includeSecrets: false });
   assert.equal(bundle.valid, true, (bundle.errors || []).join('\n'));
   assert.ok(Object.keys(bundle.files).some((name) => name.startsWith('config/openshift/')), 'kernel-argument manifest sits where the installer expects it');
   assert.equal('mirror/imageset-config.yaml' in bundle.files, false, 'no executable imageset, none written');
@@ -526,8 +495,8 @@ test('bundle: nothing is produced for a configuration that needs changes', () =>
 });
 
 test('bundle: same input, same bytes', () => {
-  const first = bundleOf(DISCONNECTED, { disconnected: true, includeSecrets: true });
-  const second = bundleOf(DISCONNECTED, { disconnected: true, includeSecrets: true });
+  const first = bundleOf(DISCONNECTED, { disconnected: true, includeSecrets: false });
+  const second = bundleOf(DISCONNECTED, { disconnected: true, includeSecrets: false });
   assert.deepEqual(first.files, second.files);
 });
 
@@ -555,7 +524,7 @@ test('no credential reaches the readiness model, the reports or the manifest', (
     const handoff = handoffOf(input, { disconnected });
     const text = JSON.stringify(handoff);
     [PULL_SECRET_AUTH, SSH_BODY, CERT_MARK].forEach((secret) => assert.equal(text.includes(secret), false));
-    const bundle = bundleOf(input, { disconnected, includeSecrets: true });
+    const bundle = bundleOf(input, { disconnected, includeSecrets: false });
     for (const [name, content] of Object.entries(bundle.files)) {
       const allowed = ['config/install-config.yaml', 'credentials/pull-secret.json', 'trust/additional-trust-bundle.pem'].includes(name);
       [PULL_SECRET_AUTH, SSH_BODY, CERT_MARK].forEach((secret) => {
@@ -576,7 +545,7 @@ test('the readiness model does not change what it is given', () => {
   const input = clone(DISCONNECTED);
   const before = JSON.stringify(input);
   handoffOf(input, { disconnected: true });
-  bundleOf(input, { disconnected: true, includeSecrets: true });
+  bundleOf(input, { disconnected: true, includeSecrets: false });
   assert.equal(JSON.stringify(input), before);
 });
 

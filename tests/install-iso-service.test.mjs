@@ -86,6 +86,10 @@ if [ "$mode" = "pxe" ]; then
   echo "level=info msg=created pxe-files"
   exit 0
 fi
+mkdir -p "$dir/auth"
+printf 'SYNTH-KUBECONFIG' > "$dir/auth/kubeconfig"
+printf 'SYNTH-KUBEADMIN' > "$dir/auth/kubeadmin-password"
+chmod 666 "$dir/auth/kubeconfig" "$dir/auth/kubeadmin-password" 2>/dev/null || true
 printf 'ISO_FIXTURE' > "$dir/agent.x86_64.iso"
 echo "level=info msg=created image"
 exit 0
@@ -107,8 +111,14 @@ function hangingInstaller(root) {
   const script = path.join(root, 'hang-openshift-install');
   fs.writeFileSync(script, `#!/bin/sh
 trap 'exit 0' TERM
-echo "hanging" >&2
-while true; do sleep 1; done
+# Spam stdout so cancel must drain the log write chain before teardown.
+i=0
+while true; do
+  i=$((i+1))
+  echo "hanging line $i $(date +%s%N)"
+  echo "hanging err $i" >&2
+  sleep 0.05
+done
 `, { mode: 0o755 });
   return script;
 }
@@ -196,7 +206,10 @@ test('successful ISO generation with fixture installer', async () => {
   assert.equal(done.iso.ready, true);
   assert.match(done.iso.fileName, /\.iso$/i);
   assert.ok(done.iso.bytes > 0);
-  assert.equal(done.logTail.includes(input.pull_secret), false);
+  assert.equal(done.logTail || '', '');
+  const genLogs = await service.getConsoleLogs(started.installationId, { cursor: '0:0:0' });
+  assert.equal(genLogs.ok, true);
+  assert.equal((genLogs.chunk || '').includes(input.pull_secret), false);
 
   const stream = await service.openIsoStream(started.installationId);
   assert.equal(stream.ok, true);
@@ -206,6 +219,48 @@ test('successful ISO generation with fixture installer', async () => {
   const cleaned = await service.cleanup(started.installationId);
   assert.equal(cleaned.ok, true);
   assert.equal(fs.existsSync(path.join(root, 'installations', started.installationId)), false);
+});
+
+test('auth directory is restrictive from creation through failed/complete runs', async () => {
+  const { service, root } = await makeService();
+  const input = clone(CONNECTED);
+  input.openshift_version = '4.18.5';
+  const assessed = await service.assess({ input, media: 'iso' });
+  assert.equal(assessed.ok, true, assessed.code || assessed.message);
+  const started = await service.startGenerate({
+    input,
+    media: 'iso',
+    fingerprint: assessed.fingerprint
+  });
+  assert.equal(started.ok, true, started.code || started.message);
+  const authDir = path.join(root, 'installations', started.installationId, 'work', 'auth');
+  assert.ok(fs.existsSync(authDir), 'auth/ created before installer completes');
+  assert.equal(fs.statSync(authDir).mode & 0o777, 0o700);
+
+  const done = await waitFor(service, started.installationId, ['complete', 'failed']);
+  assert.equal(done.state, 'complete');
+  assert.equal(fs.statSync(authDir).mode & 0o777, 0o700);
+  assert.equal(fs.statSync(path.join(authDir, 'kubeconfig')).mode & 0o777, 0o600);
+  assert.equal(fs.statSync(path.join(authDir, 'kubeadmin-password')).mode & 0o777, 0o600);
+
+  // Symlink at auth/kubeconfig must not be followed for internal open.
+  await fsp.rm(path.join(authDir, 'kubeconfig'));
+  fs.symlinkSync('/etc/passwd', path.join(authDir, 'kubeconfig'));
+  const linked = await service.openSecureArtifact(started.installationId, 'kubeconfig');
+  assert.equal(linked.ok, false);
+
+  const { service: failService, root: failRoot } = await makeService({ fail: true });
+  const failAssessed = await failService.assess({ input, media: 'iso' });
+  const failStarted = await failService.startGenerate({
+    input,
+    media: 'iso',
+    fingerprint: failAssessed.fingerprint
+  });
+  const failDone = await waitFor(failService, failStarted.installationId, ['failed']);
+  assert.equal(failDone.state, 'failed');
+  const failAuth = path.join(failRoot, 'installations', failStarted.installationId, 'work', 'auth');
+  assert.ok(fs.existsSync(failAuth));
+  assert.equal(fs.statSync(failAuth).mode & 0o777, 0o700);
 });
 
 test('missing installer is refused', async () => {
@@ -266,8 +321,11 @@ test('installer failure records redacted logs', async () => {
   const done = await waitFor(service, started.installationId, ['failed']);
   assert.equal(done.state, 'failed');
   assert.equal(done.error.code, 'installer-failed');
-  assert.equal(done.logTail.includes('super-secret-value'), false);
-  assert.match(done.logTail, /\[redacted\]|installer boom/);
+  assert.equal(done.logTail || '', '');
+  const failLogs = await service.getConsoleLogs(started.installationId, { cursor: '0:0:0' });
+  assert.equal(failLogs.ok, true);
+  assert.equal((failLogs.chunk || '').includes('super-secret-value'), false);
+  assert.match(failLogs.chunk || '', /\[redacted\]|installer boom/);
 });
 
 test('concurrent generation is refused', async () => {
@@ -445,6 +503,23 @@ test('O5.3A: cancel removes incomplete PXE archive partials', async () => {
   assert.equal(cancelled.state, 'cancelled');
   assert.equal(fs.existsSync(partial), false);
   await fsp.rm(root, { recursive: true, force: true });
+});
+
+test('O5.3A: cancel settles log writers before workspace teardown (no ENOTEMPTY)', async () => {
+  // Stress the former race: async close handler / log append vs immediate rm -rf.
+  for (let i = 0; i < 25; i += 1) {
+    const { service, root } = await makeService({ hang: true, timeoutMs: 30_000 });
+    const input = clone(CONNECTED);
+    input.openshift_version = '4.18.5';
+    input.boot_artifacts_base_url = 'http://boot.example.test/ocp/';
+    const fingerprint = configurationFingerprint(input);
+    const started = await service.startGenerate({ input, fingerprint, media: 'pxe' });
+    assert.equal(started.ok, true, started.code);
+    await waitFor(service, started.installationId, ['generating']);
+    const cancelled = await service.cancel(started.installationId);
+    assert.ok(['cancelled', 'failed'].includes(cancelled.state), cancelled.state);
+    await assert.doesNotReject(() => fsp.rm(root, { recursive: true, force: true }));
+  }
 });
 
 test('O5.3A: persistent workspace recovery lists completed PXE after a new service instance', async () => {

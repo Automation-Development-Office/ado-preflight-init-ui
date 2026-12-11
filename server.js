@@ -118,11 +118,19 @@ const { buildInstallConfigDocument, maskInstallConfigDocument } = require('./src
 const { assembleInstallArtifacts } = require('./src/installArtifacts.mjs');
 const { buildInstallHandoff, buildHandoffBundle } = require('./src/installHandoff.mjs');
 const { createHubEvidenceStore, HUB_EVIDENCE_CONTRACT } = require('./src/hubEvidence.mjs');
+const {
+  createAuthService,
+  createAuthRouter,
+  createAttachAuth,
+  createCredentialProtectionService,
+  createCredentialProtectionRouter
+} = require('./src/auth/index.mjs');
 const { buildAcmReadiness, ACM_READINESS_CONTRACT, ACM_ISSUE_CODES } = require('./src/acmReadiness.mjs');
 const { pickAcmReadinessRequest, acmGitopsNamespace } = require('./src/acmReadinessRequest.mjs');
 const { resolveHubConnection } = require('./src/hubDiscovery.mjs');
 const { createInstallToolsService } = require('./src/installToolsService.mjs');
 const { createInstallIsoService, configurationFingerprint } = require('./src/installIsoService.mjs');
+const { createAuthBundleService } = require('./src/authBundleService.mjs');
 const { createNodeConnectivityService } = require('./src/nodeConnectivityService.mjs');
 const { readToolsMultipart } = require('./src/installToolsMultipart.mjs');
 const { TOOLS, isToolId, releaseKind } = require('./src/installToolsCatalog.mjs');
@@ -230,23 +238,17 @@ function setGenerationArtifact(next) {
   persistGenerationArtifact();
 }
 
-let pty;
-try {
-  pty = require('node-pty');
-} catch (err) {
-  pty = null;
-}
-
-function terminalEnabled() {
-  if (process.env.ADO_PREFLIGHT_TERMINAL_ENABLED === 'false') {
-    return false;
-  }
-  return Boolean(pty) || process.env.ADO_PREFLIGHT_TERMINAL_PIPE !== 'false';
-}
-
+/**
+ * Browser interactive shell removed (Phase 1 security hardening).
+ * No environment-variable override restores unrestricted browser shell access.
+ * Operators use podman exec / oc exec under their own infrastructure permissions.
+ */
 function terminalFallbackHelp(repoDir) {
   const podName = process.env.HOSTNAME || '<pod-or-container-name>';
   return [
+    'Browser Pod Terminal is not available in Preflight.',
+    'Use your infrastructure shell instead:',
+    '',
     'Podman/local container:',
     `  podman exec -it ${podName} /bin/bash`,
     '',
@@ -262,154 +264,22 @@ function terminalFallbackHelp(repoDir) {
 }
 
 function getTerminalStatus(repoDir = path.join(workRoot, 'bootstrap-sample')) {
-  if (process.env.ADO_PREFLIGHT_TERMINAL_ENABLED === 'false') {
-    return {
-      available: false,
-      reason: 'Browser terminal disabled (ADO_PREFLIGHT_TERMINAL_ENABLED=false).',
-      fallback: terminalFallbackHelp(repoDir)
-    };
-  }
-
-  if (!pty && process.env.ADO_PREFLIGHT_TERMINAL_PIPE === 'false') {
-    return {
-      available: false,
-      reason: 'node-pty is not available and pipe fallback is disabled (ADO_PREFLIGHT_TERMINAL_PIPE=false).',
-      fallback: terminalFallbackHelp(repoDir)
-    };
-  }
-
   return {
-    available: true,
-    shell: process.env.SHELL || '/bin/bash',
+    available: false,
+    reason: 'Browser interactive shell was removed. Use podman exec or oc exec for administrative shell access.',
     cwd: workRoot,
     podName: process.env.HOSTNAME || 'unknown',
-    mode: pty ? 'pty' : 'pipe'
+    fallback: terminalFallbackHelp(repoDir)
   };
-}
-
-function buildTerminalEnv() {
-  return {
-    ...process.env,
-    TERM: pty ? 'xterm-color' : 'dumb',
-    COLORTERM: pty ? 'truecolor' : '',
-    PS1: pty
-      ? '\\[\\033[01;32m\\]ado-preflight\\[\\033[00m\\]:\\[\\033[01;34m\\]\\w\\[\\033[00m\\]$ '
-      : 'ado-preflight:\\w$ '
-  };
-}
-
-function spawnTerminalSession(cols = 80, rows = 24) {
-  const shell = process.env.SHELL || '/bin/bash';
-  const env = buildTerminalEnv();
-
-  if (pty) {
-    return pty.spawn(shell, ['-l'], {
-      name: 'xterm-color',
-      cols,
-      rows,
-      cwd: workRoot,
-      env
-    });
-  }
-
-  const child = spawn(shell, ['-l'], {
-    cwd: workRoot,
-    env,
-    stdio: ['pipe', 'pipe', 'pipe']
-  });
-
-  const listeners = [];
-  const session = {
-    onData(callback) {
-      const handler = chunk => callback(chunk.toString());
-      child.stdout.on('data', handler);
-      child.stderr.on('data', handler);
-      listeners.push(['stdout', handler], ['stderr', handler]);
-    },
-    write(data) {
-      if (!child.killed && child.stdin.writable) {
-        child.stdin.write(data);
-      }
-    },
-    resize() {
-      // Pipe mode has no TTY resize support.
-    },
-    kill() {
-      if (!child.killed) {
-        child.kill();
-      }
-    },
-    onExit(callback) {
-      child.on('exit', (code, signal) => callback({ exitCode: code, signal }));
-    }
-  };
-
-  return session;
 }
 
 function attachTerminalWebSocket(ws) {
-  if (!terminalEnabled()) {
+  try {
     ws.close(4403, 'Terminal disabled');
-    return null;
+  } catch {
+    // ignore
   }
-
-  let session = spawnTerminalSession();
-  let closed = false;
-
-  const cleanup = () => {
-    if (closed) return;
-    closed = true;
-    try {
-      session.kill();
-    } catch (err) {
-      // ignore
-    }
-  };
-
-  session.onData(data => {
-    if (ws.readyState === ws.OPEN) {
-      ws.send(data);
-    }
-  });
-
-  session.onExit(() => {
-    if (ws.readyState === ws.OPEN) {
-      ws.close(1000, 'Shell exited');
-    }
-    cleanup();
-  });
-
-  ws.on('message', message => {
-    let payload;
-    try {
-      payload = JSON.parse(String(message));
-    } catch (err) {
-      session.write(String(message));
-      return;
-    }
-
-    if (payload.type === 'input' && typeof payload.data === 'string') {
-      session.write(payload.data);
-      return;
-    }
-
-    if (payload.type === 'resize') {
-      const cols = Number.parseInt(payload.cols, 10);
-      const rows = Number.parseInt(payload.rows, 10);
-      if (cols > 0 && rows > 0) {
-        try {
-          session.resize(cols, rows);
-        } catch (err) {
-          // ignore invalid resize
-        }
-      }
-    }
-  });
-
-  ws.on('close', cleanup);
-  ws.on('error', cleanup);
-
-  return session;
+  return null;
 }
 
 function hasAnsiblePlatformCollection() {
@@ -1033,6 +903,27 @@ app.use((err, req, res, next) => {
   }
   next(err);
 });
+
+// S3a authentication foundation — APIs + session attach only.
+// Default-deny for all other routes is S3b (cancelled; not enabled).
+const preflightAuthService = createAuthService({
+  env: process.env,
+  workRoot
+});
+app.use(createAttachAuth(preflightAuthService));
+app.use('/api/auth', createAuthRouter(preflightAuthService));
+// C2 scoped credential protection — bind/verify/change; no general UI login.
+const credentialProtectionService = createCredentialProtectionService({
+  env: process.env,
+  workRoot,
+  authRoot: preflightAuthService.store.root
+});
+app.use('/api/credential-protection', createCredentialProtectionRouter(credentialProtectionService));
+// Do not log setup tokens or password hashes. Path only for operator diagnostics.
+process.stdout.write(
+  '[auth] S3a /api/auth (dormant login) + C2 /api/credential-protection mounted; no application default-deny\n'
+);
+
 app.use(express.static(uiDir));
 app.use('/examples', express.static(path.join(__dirname, 'examples')));
 // Small Dev Spaces sample icon (bundled; not the full marketing PNG)
@@ -1518,33 +1409,18 @@ function buildDebugPayload(kind) {
     const status = getTerminalStatus(repoDir);
     const lines = [
       tabGuide,
-      status.available
-        ? 'Embedded pod terminal is enabled — use the Pod Terminal tab above the console.'
-        : 'Embedded pod terminal is not available in this environment.',
+      'Browser interactive Pod Terminal was removed from Preflight.',
+      status.reason || '',
       '',
-      `Shell: ${status.shell || process.env.SHELL || '/bin/bash'}`,
-      `Working directory: ${status.cwd || workRoot}`,
+      `Working directory reference: ${status.cwd || workRoot}`,
       `Pod/container: ${status.podName || process.env.HOSTNAME || 'unknown'}`,
-      ''
-    ];
-
-    if (!status.available) {
-      lines.push(status.reason || 'Terminal disabled.', '');
-    }
-
-    lines.push(
-      'Fallback from your workstation or cluster shell:',
+      '',
+      'Administrative shell access (outside the browser):',
       '',
       ...terminalFallbackHelp(repoDir),
-      '',
-      'Useful files after a run:',
-      `  ${latestDebug.preflightPath || path.join(repoDir, 'ado-preflight-<env>.json')}`,
-      `  ${latestDebug.extraVarsPath || path.join(repoDir, 'ado-extra-vars.json')}`,
-      '',
-      'Vault password: supplied per run through a temporary file outside the Git checkout, removed when the run ends.'
-    );
-
-    return lines.join('\n');
+      ''
+    ];
+    return `${lines.join('\n')}\n`;
   }
 
   return `Unknown debug tab: ${kind}\n`;
@@ -4410,9 +4286,12 @@ function generateAgentInstallerFiles(input, options = {}) {
   const config = validation.config;
   const disconnected = options.disconnected === true;
   const additionalManifests = buildKernelArgumentManifests(config);
-  // The real files are built first. The artifacts carry their checksums, so the preview, the
-  // bundle and the manifest all describe the same bytes. Only the preview text is masked.
+  // When maskSecrets is set (HTTP preview / credential-free export), checksums must match the
+  // masked install-config bytes on disk — never the live pull-secret file.
   const installConfigReal = buildInstallConfig(config, { context: validation.context });
+  const installConfigOut = options.maskSecrets === true
+    ? buildInstallConfig(config, { context: validation.context, maskSecrets: true })
+    : installConfigReal;
   const agentConfig = buildAgentConfig(config);
   const artifacts = assembleInstallArtifacts({
     config,
@@ -4421,7 +4300,7 @@ function generateAgentInstallerFiles(input, options = {}) {
     mirror: validation.context.mirror,
     trustAnalysis: validation.context.trustAnalysis,
     trustPolicy: validation.context.trustPolicy,
-    installConfigYaml: installConfigReal,
+    installConfigYaml: installConfigOut,
     agentConfigYaml: agentConfig,
     additionalManifests,
     // Same default the bundle used before O2: the first mirror the person typed.
@@ -4439,9 +4318,7 @@ function generateAgentInstallerFiles(input, options = {}) {
     warnings: [...validation.warnings, ...artifacts.warnings],
     checks: validation.checks,
     releaseChecks: validation.releaseChecks,
-    installConfig: options.maskSecrets === true
-      ? buildInstallConfig(config, { context: validation.context, maskSecrets: true })
-      : installConfigReal,
+    installConfig: installConfigOut,
     agentConfig,
     additionalManifests,
     kernelArgumentsPreview: additionalManifests['openshift/99-assisted-kernel-arguments.yaml'] || '',
@@ -5115,8 +4992,8 @@ function buildSanitizedAgentReadme() {
     'network mode (dhcp/static), disk device hints, kernel arguments, and CIDR shapes',
     'for cluster/service networks when they use default OpenShift ranges.',
     '',
-    'Do NOT use these files to install a real cluster. Re-download the normal ZIP',
-    'for site deployment.',
+    'Do NOT use these files to install a real cluster. Generate configs in the',
+    'Installation Console (or use a credential-free handoff) and re-enter secrets locally.',
     ''
   ].join('\n');
 }
@@ -8948,21 +8825,34 @@ async function agentToolsInventoryFor(input, disconnected = false) {
 
 /**
  * O3: the handoff bundle as files in memory (path -> text). Nothing is written to disk and
- * nothing runs. Credentials are withheld unless body.include_secrets is exactly true.
+ * nothing runs. Credential-containing handoff bundles are disabled (Phase 1 security hardening).
  */
 function buildAgentHandoffBundle(body, options = {}) {
   const input = extractAgentInstallerInput(body);
   const disconnected = body?.disconnected === true;
-  const includeSecrets = body?.include_secrets === true;
+  if (body?.include_secrets === true) {
+    return {
+      valid: false,
+      code: 'credentials-export-disabled',
+      errors: [
+        'Credential-containing handoff bundles are disabled. Download the credential-free handoff bundle, or use an approved secure export when available.'
+      ],
+      warnings: []
+    };
+  }
+  const includeSecrets = false;
   const validation = validateAgentInstaller(input, { disconnected, now: options.now });
   if (!validation.valid) {
     return { valid: false, errors: validation.errors, warnings: validation.warnings };
   }
   const real = generateAgentInstallerFiles(input, { disconnected, now: options.now, withholdInstallConfigChecksum: true });
   if (!real.valid) return real;
-  const masked = includeSecrets
-    ? null
-    : generateAgentInstallerFiles(input, { disconnected, now: options.now, maskSecrets: true, withholdInstallConfigChecksum: true });
+  const masked = generateAgentInstallerFiles(input, {
+    disconnected,
+    now: options.now,
+    maskSecrets: true,
+    withholdInstallConfigChecksum: true
+  });
   const handoff = buildAgentInstallHandoff(input, {
     disconnected,
     now: options.now,
@@ -8982,6 +8872,16 @@ function buildAgentHandoffBundle(body, options = {}) {
 }
 
 function exportInstallationBundle(body) {
+  if (body?.include_secrets === true) {
+    return {
+      valid: false,
+      code: 'credentials-export-disabled',
+      errors: [
+        'Credential-containing installation bundles are disabled. Export writes credential-free files only; re-enter the pull secret and SSH key on the install host.'
+      ],
+      warnings: []
+    };
+  }
   const input = extractAgentInstallerInput(body);
   const disconnected = body?.disconnected === true;
   const mode = ['existing', 'direct', 'offline'].includes(body.registry_mode)
@@ -8989,9 +8889,9 @@ function exportInstallationBundle(body) {
     : 'existing';
   const config = validateAgentInstaller(input, { disconnected }).config;
   const registryUrl = registryUrlFromAgentConfig(config, body.registry_url);
-  // The bundle is written from the same generate result the Install OpenShift preview shows.
+  // Checkpoint A: never write live pull secret / SSH key into the on-disk bundle.
   const generated = generateAgentInstallerFiles(input, {
-    disconnected, registryUrl, registryMode: mode, media: body.media
+    disconnected, registryUrl, registryMode: mode, media: body.media, maskSecrets: true
   });
   if (!generated.valid) return generated;
   const artifacts = generated.artifacts;
@@ -9006,8 +8906,8 @@ function exportInstallationBundle(body) {
   }
   const manual = buildBundleFieldManual(config, registryUrl, mode);
   const bundleDir = resolveInstallationBundleDir(body.bundle_dir, config.cluster_name);
-  // install-config.yaml embeds the pull secret and SSH key, so it is owner-only like credentials/.
-  writeBundleFile(path.join(bundleDir, 'install-config.yaml'), generated.installConfig, 0o600);
+  // Placeholders only — not usable to install until secrets are re-entered locally.
+  writeBundleFile(path.join(bundleDir, 'install-config.yaml'), generated.installConfig, 0o640);
   writeBundleFile(path.join(bundleDir, 'agent-config.yaml'), generated.agentConfig, 0o640);
   writeBundleFile(path.join(bundleDir, 'imageset-config.yaml'), artifacts.imageset, 0o640);
   writeBundleFile(path.join(bundleDir, 'FIELD_MANUAL.md'), manual, 0o640);
@@ -9024,41 +8924,57 @@ function exportInstallationBundle(body) {
   fs.mkdirSync(credentialDir, { recursive: true, mode: 0o700 });
   fs.chmodSync(credentialDir, 0o700);
   writeBundleFile(
-    path.join(credentialDir, 'pull-secret.json'),
-    `${config.pull_secret}\n`,
-    0o600
-  );
-  writeBundleFile(
     path.join(credentialDir, 'README.txt'),
-    'Local credentials only. Do not commit this directory.\n',
-    0o600
+    [
+      'Credentials are withheld from Preflight installation bundles.',
+      'Do not expect pull-secret.json here.',
+      'Re-enter the pull secret and SSH public key on the install host before running openshift-install.',
+      'Do not commit credential material to Git.',
+      ''
+    ].join('\n'),
+    0o640
   );
   writeBundleFile(path.join(bundleDir, 'manifest.yaml'), artifacts.manifest, 0o640);
   return {
     valid: true,
     errors: [],
-    warnings: generated.warnings || [],
+    warnings: [
+      ...(generated.warnings || []),
+      'Credentials withheld: install-config.yaml uses placeholders; re-enter pull secret and SSH key before installing.'
+    ],
     bundle_dir: bundleDir,
     schema_version: 1,
     cluster: config.cluster_name,
     release: artifacts.release.version,
     architecture: artifacts.release.architecture,
     registry_mode: mode,
+    credentials: 'withheld',
     command: `ansible-playbook -i localhost, -c local validate-bundle.yml -e ocp_disconnected_install_bundle_dir=${bundleDir}`
   };
 }
 
 // O3: one downloadable handoff bundle. Built in memory from the same generate result the
-// preview shows. Credentials are withheld unless the request says include_secrets: true.
+// preview shows. Credential-containing bundles are rejected (Phase 1 security hardening).
 // Nothing is written to disk and nothing is started.
 app.post('/api/openshift-agent/handoff-bundle', async (req, res) => {
-  // Each request decides for itself. Only the boolean true includes credentials: a string, a
-  // number or a saved preference does not. Nothing is kept: no file, no cache, no log line.
   try {
-    const input = extractAgentInstallerInput(req.body || {});
-    const disconnected = (req.body || {}).disconnected === true;
+    const body = req.body || {};
+    if (body.include_secrets === true) {
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(403).json({
+        valid: false,
+        code: 'credentials-export-disabled',
+        errors: [
+          'Credential-containing handoff bundles are disabled. Download the credential-free handoff bundle only.'
+        ],
+        warnings: []
+      });
+      return;
+    }
+    const input = extractAgentInstallerInput(body);
+    const disconnected = body.disconnected === true;
     const toolsInventory = await agentToolsInventoryFor(input, disconnected);
-    const result = buildAgentHandoffBundle(req.body || {}, {
+    const result = buildAgentHandoffBundle(body, {
       prerequisites: await agentInstallerPrerequisites(input.openshift_version, {
         disconnected,
         architecture: input.architecture,
@@ -9068,7 +8984,13 @@ app.post('/api/openshift-agent/handoff-bundle', async (req, res) => {
     });
     if (!result.valid) {
       res.setHeader('Cache-Control', 'no-store');
-      res.status(400).json({ valid: false, errors: result.errors, warnings: result.warnings || [] });
+      const status = result.code === 'credentials-export-disabled' ? 403 : 400;
+      res.status(status).json({
+        valid: false,
+        code: result.code,
+        errors: result.errors,
+        warnings: result.warnings || []
+      });
       return;
     }
     const cluster = String(result.manifest?.cluster?.name || 'openshift').replace(/[^A-Za-z0-9._-]/g, '-') || 'openshift';
@@ -9091,12 +9013,16 @@ app.post('/api/openshift-agent/export-bundle', (req, res) => {
   try {
     const result = exportInstallationBundle(req.body || {});
     if (!result.valid) {
-      res.status(400).json(result);
+      const status = result.code === 'credentials-export-disabled' ? 403 : 400;
+      res.setHeader('Cache-Control', 'no-store');
+      res.status(status).json(result);
       return;
     }
-    append(`Exported disconnected install bundle to ${result.bundle_dir}\n`);
+    append(`Exported credential-free disconnected install bundle to ${result.bundle_dir}\n`);
+    res.setHeader('Cache-Control', 'no-store');
     res.status(200).json(result);
   } catch (err) {
+    res.setHeader('Cache-Control', 'no-store');
     res.status(400).json({ valid: false, errors: [err.message], warnings: [] });
   }
 });
@@ -9504,6 +9430,24 @@ const installIso = createInstallIsoService({
 });
 installIso.ready().catch(() => {});
 
+const authBundleService = createAuthBundleService({
+  credentialProtectionService,
+  installIsoService: installIso,
+  eventFn: (entry) => {
+    // Sanitized security audit only — never passwords, hashes, or file contents.
+    const parts = [
+      '[credential-protection]',
+      String(entry?.event || 'event'),
+      entry?.installationId ? `installationId=${entry.installationId}` : '',
+      entry?.reason ? `reason=${entry.reason}` : '',
+      entry?.authorization ? `authorization=${entry.authorization}` : '',
+      entry?.bytes != null ? `bytes=${entry.bytes}` : '',
+      entry?.fileName ? `fileName=${entry.fileName}` : ''
+    ].filter(Boolean);
+    event(parts.join(' '));
+  }
+});
+
 function isoHttpStatus(code) {
   if (code === 'configuration-invalid' || code === 'release-not-exact' || code === 'media-unsupported') return 400;
   if (code === 'configuration-stale') return 409;
@@ -9582,6 +9526,9 @@ app.post('/api/openshift-agent/connectivity/check', async (req, res) => {
       end: body.end
     });
     if (!result.ok) {
+      if (result.retryAfterMs) {
+        res.setHeader('Retry-After', String(Math.ceil(Number(result.retryAfterMs) / 1000) || 1));
+      }
       return res.status(result.status || 400).json(result);
     }
     // 202 when still running; 200 when immediately finished (e.g. ICMP unavailable).
@@ -9650,6 +9597,24 @@ app.post('/api/openshift-agent/iso/assess', async (req, res) => {
 app.post('/api/openshift-agent/iso/generate', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   try {
+    let cpGate;
+    try {
+      cpGate = await credentialProtectionService.requireBoundForCredentialProducingInstall();
+    } catch {
+      return res.status(503).json({
+        ok: false,
+        code: 'credential-protection-corrupt',
+        message: 'Credential protection is unavailable. Activate or repair it in Step 1 before generating OpenShift installation credentials.'
+      });
+    }
+    if (!cpGate.ok) {
+      return res.status(cpGate.code === 'credential-protection-corrupt' ? 503 : 409).json({
+        ok: false,
+        code: cpGate.code,
+        message: cpGate.message
+          || 'Activate credential protection in Step 1 before generating OpenShift installation credentials.'
+      });
+    }
     const body = req.body && typeof req.body === 'object' ? req.body : {};
     const result = await installIso.startGenerate({
       input: agentIsoInput(body),
@@ -9672,6 +9637,38 @@ app.get('/api/openshift-agent/iso/status/:id', async (req, res) => {
     return res.json(result);
   } catch {
     return res.status(500).json({ ok: false, code: 'internal-error', message: 'Installation status is unavailable.' });
+  }
+});
+
+app.get('/api/openshift-agent/iso/:id/logs', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await installIso.getConsoleLogs(String(req.params.id || ''), {
+      cursor: String(req.query.cursor || ''),
+      maxBytes: req.query.maxBytes ? Number(req.query.maxBytes) : undefined
+    });
+    if (!result.ok) return isoError(res, result);
+    return res.json(result);
+  } catch {
+    return res.status(500).json({ ok: false, code: 'internal-error', message: 'Installation logs are unavailable.' });
+  }
+});
+
+app.get('/api/openshift-agent/iso/:id/logs/download', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    const result = await installIso.openConsoleLogStream(String(req.params.id || ''));
+    if (!result.ok) return isoError(res, result);
+    res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+    res.setHeader('Content-Disposition', `attachment; filename="${String(result.fileName).replace(/"/g, '')}"`);
+    res.setHeader('Content-Length', String(result.bytes || 0));
+    return res.send(result.content || '');
+  } catch {
+    if (!res.headersSent) {
+      return res.status(500).json({ ok: false, code: 'internal-error', message: 'Installation logs could not be downloaded.' });
+    }
   }
 });
 
@@ -9795,26 +9792,197 @@ app.post('/api/openshift-agent/iso/:id/verify', async (req, res) => {
   }
 });
 
-app.get('/api/openshift-agent/iso/:id/artifact/:kind', async (req, res) => {
+app.post('/api/openshift-agent/iso/:id/auth-bundle', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   res.setHeader('Pragma', 'no-cache');
   res.setHeader('X-Content-Type-Options', 'nosniff');
   try {
-    const kind = String(req.params.kind || '');
-    if (!['kubeconfig', 'kubeadmin-password'].includes(kind)) {
-      return res.status(404).json({ ok: false, code: 'unauthorized', message: 'That installation artifact is not available for this request.' });
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const password = body.password ?? body.vault_password;
+    // Bound JSON body already limited globally; reject absurd password lengths early.
+    if (typeof password === 'string' && password.length > 256) {
+      return res.status(400).json({
+        ok: false,
+        code: 'password-too-long',
+        error: authBundleService.publicError('invalid-password')
+      });
     }
-    const result = await installIso.openSecureArtifact(String(req.params.id || ''), kind);
-    if (!result.ok) return isoError(res, result);
-    res.setHeader('Content-Type', 'application/octet-stream');
-    res.setHeader('Content-Disposition', `attachment; filename="${result.fileName}"`);
+    const result = await authBundleService.createBundle(req, {
+      installationId: String(req.params.id || ''),
+      password
+    });
+    if (!result.ok) {
+      const status = result.code === 'rate-limited'
+        ? 429
+        : result.code === 'insecure-transport' || result.code === 'origin-rejected'
+          ? 403
+          : result.code === 'invalid-password'
+            ? 401
+            : result.code === 'installation-not-found'
+              ? 404
+              : result.code === 'historical-not-adopted'
+                || result.code === 'credential-protection-required'
+                || result.code === 'unbound'
+                || result.code === 'monitor-active'
+                || result.code === 'verify-running'
+                || result.code === 'auth-artifacts-removed'
+                ? 409
+                : result.code === 'credential-protection-corrupt'
+                  ? 503
+                  : 400;
+      if (result.code === 'rate-limited' && result.retryAfterSec) {
+        res.setHeader('Retry-After', String(result.retryAfterSec));
+      }
+      return res.status(status).json({
+        ok: false,
+        code: result.code,
+        error: authBundleService.publicError(result.code)
+      });
+    }
+    res.setHeader('Content-Type', 'application/zip');
+    res.setHeader(
+      'Content-Disposition',
+      `attachment; filename="${result.fileName.replace(/"/g, '')}"`
+    );
     res.setHeader('Content-Length', String(result.bytes));
-    require('fs').createReadStream(result.filePath).pipe(res);
-  } catch {
-    if (!res.headersSent) {
-      return res.status(500).json({ ok: false, code: 'internal-error', message: 'The artifact could not be downloaded.' });
+    // Mark delivery only after the HTTP response fully completes (res 'finish').
+    // Interrupted/aborted responses must not become removal evidence. Still not proof
+    // the browser saved or decrypted the archive — operator ack remains required.
+    let responseCompleted = false;
+    await new Promise((resolve) => {
+      const onFinish = () => {
+        responseCompleted = true;
+        cleanup();
+        resolve();
+      };
+      const onClose = () => {
+        // 'close' without 'finish' => interrupted; do not mark delivery.
+        cleanup();
+        resolve();
+      };
+      const cleanup = () => {
+        res.off('finish', onFinish);
+        res.off('close', onClose);
+      };
+      res.once('finish', onFinish);
+      res.once('close', onClose);
+      res.status(200).end(result.zipBuffer);
+    });
+    if (responseCompleted) {
+      try {
+        await installIso.markAuthBundleDelivered(result.installationId);
+      } catch {
+        /* removal still requires a successful mark */
+      }
+      event(`[credential-protection] auth-bundle-response-complete installationId=${result.installationId} bytes=${result.bytes}`);
+    } else {
+      event(`[credential-protection] auth-bundle-response-interrupted installationId=${result.installationId}`);
     }
+    return;
+  } catch {
+    return res.status(500).json({
+      ok: false,
+      code: 'archive-failed',
+      error: authBundleService.publicError('archive-failed')
+    });
   }
+});
+
+app.post('/api/openshift-agent/iso/:id/auth-bundle/remove', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  try {
+    const body = req.body && typeof req.body === 'object' ? req.body : {};
+    const password = body.password ?? body.vault_password;
+    if (typeof password === 'string' && password.length > 256) {
+      return res.status(400).json({
+        ok: false,
+        code: 'password-too-long',
+        error: authBundleService.publicError('invalid-password')
+      });
+    }
+    const confirmed = body.confirmed === true;
+    const acknowledged = body.acknowledged === true
+      || body.archiveSavedAndDecrypted === true;
+    const result = await authBundleService.removeBundle(req, {
+      installationId: String(req.params.id || ''),
+      password,
+      confirmed,
+      acknowledged
+    });
+    if (!result.ok) {
+      const status = result.code === 'rate-limited'
+        ? 429
+        : result.code === 'insecure-transport' || result.code === 'origin-rejected'
+          ? 403
+          : result.code === 'invalid-password'
+            ? 401
+            : result.code === 'installation-not-found'
+              ? 404
+              : result.code === 'historical-not-adopted'
+                || result.code === 'credential-protection-required'
+                || result.code === 'unbound'
+                || result.code === 'monitor-active'
+                || result.code === 'verify-running'
+                || result.code === 'install-active'
+                || result.code === 'auth-bundle-not-delivered'
+                || result.code === 'cleanup-in-progress'
+                || result.code === 'confirmation-required'
+                || result.code === 'auth-artifacts-removed'
+                ? 409
+                : result.code === 'credential-protection-corrupt'
+                  ? 503
+                  : result.code === 'partial-deletion' || result.code === 'metadata-write-failed'
+                    ? 500
+                    : 400;
+      if (result.code === 'rate-limited' && result.retryAfterSec) {
+        res.setHeader('Retry-After', String(result.retryAfterSec));
+      }
+      return res.status(status).json({
+        ok: false,
+        code: result.code,
+        error: authBundleService.publicError(result.code),
+        reportedExtraCredentialArtifacts: result.reportedExtraCredentialArtifacts || undefined
+      });
+    }
+    event(`[credential-protection] auth-bundle-removed installationId=${result.installationId}`);
+    return res.status(200).json({
+      ok: true,
+      installationId: result.installationId,
+      credentialsRemoved: true,
+      alreadyRemoved: Boolean(result.alreadyRemoved),
+      removedPaths: result.removedPaths || [],
+      reportedExtraCredentialArtifacts: result.reportedExtraCredentialArtifacts || [],
+      credentialLifecycle: result.credentialLifecycle || null
+    });
+  } catch {
+    return res.status(500).json({
+      ok: false,
+      code: 'cleanup-failed',
+      error: authBundleService.publicError('cleanup-failed')
+    });
+  }
+});
+
+app.get('/api/openshift-agent/iso/:id/artifact/:kind', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  // Phase 1: plaintext authentication downloads retired. Internal verify still reads auth/ on disk.
+  const kind = String(req.params.kind || '');
+  if (kind === 'kubeconfig' || kind === 'kubeadmin-password') {
+    return res.status(410).json({
+      ok: false,
+      code: 'plaintext-auth-download-removed',
+      message: 'Plaintext authentication artifact downloads were removed. Use an approved secure authentication bundle when available.'
+    });
+  }
+  return res.status(404).json({
+    ok: false,
+    code: 'unauthorized',
+    message: 'That installation artifact is not available for this request.'
+  });
 });
 
 app.get('/api/openshift-agent/iso/installations', async (_req, res) => {
@@ -9920,12 +10088,13 @@ app.post('/api/openshift-agent/prerequisites', async (req, res) => {
   }
 });
 
-// ?mask=1 returns a preview with the pull secret, SSH key and trust bundle withheld.
+// Checkpoint A: HTTP generate always withholds pull secret / SSH / trust bundle.
+// Internal ISO generation still calls generateAgentInstallerFiles with live secrets.
 app.post('/api/openshift-agent/generate', async (req, res) => {
   const options = agentRequestOptions(req.body);
   const result = generateAgentInstallerFiles(req.body, {
     ...options,
-    maskSecrets: req.query.mask === '1'
+    maskSecrets: true
   });
   if (result.valid) {
     const toolsInventory = await agentToolsInventoryFor(result.config || req.body, options.disconnected);
@@ -9953,22 +10122,17 @@ app.post('/api/openshift-agent/generate', async (req, res) => {
   res.status(result.valid ? 200 : 400).json(result);
 });
 
+// Checkpoint A: plaintext agent ZIP (live pull secret + SSH key) is retired.
 app.post('/api/openshift-agent/download', (req, res) => {
-  const result = generateAgentInstallerFiles(req.body, agentRequestOptions(req.body));
-  if (!result.valid) {
-    res.status(400).json(result);
-    return;
-  }
-
-  const zip = createZip({
-    'install-config.yaml': result.installConfig,
-    'agent-config.yaml': result.agentConfig,
-    ...(result.additionalManifests || {})
+  res.setHeader('Cache-Control', 'no-store');
+  res.status(410).json({
+    valid: false,
+    code: 'plaintext-agent-download-retired',
+    errors: [
+      'The plaintext agent config download is retired. Use POST /api/openshift-agent/download-sanitized for a shareable ZIP, or generate configs in the Installation Console.'
+    ],
+    warnings: []
   });
-
-  res.setHeader('Content-Type', 'application/zip');
-  res.setHeader('Content-Disposition', 'attachment; filename="openshift-agent-configs.zip"');
-  res.send(zip);
 });
 
 app.post('/api/openshift-agent/download-sanitized', (req, res) => {
@@ -13797,13 +13961,12 @@ let terminalWss;
 
 try {
   const { WebSocketServer } = require('ws');
+  // Path kept only to reject connections; no shell is spawned.
   terminalWss = new WebSocketServer({ server, path: '/api/terminal/ws' });
   terminalWss.on('connection', ws => {
     attachTerminalWebSocket(ws);
   });
-  event(terminalEnabled()
-    ? 'Pod terminal WebSocket enabled at /api/terminal/ws'
-    : 'Pod terminal WebSocket registered but unavailable (disabled or node-pty missing)');
+  event('Pod terminal WebSocket rejects all connections (browser shell removed)');
 } catch (err) {
   event(`Pod terminal WebSocket setup failed: ${err.message}`);
 }

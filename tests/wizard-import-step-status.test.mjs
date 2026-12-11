@@ -12,7 +12,12 @@ import {
 } from '../src/wizardArchitecture.mjs';
 import { hasConfiguredSecret } from '../src/preflightSecrets.mjs';
 import { openshiftConnectionMissing, componentRequirementMessages } from '../src/componentReadiness.mjs';
-import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets } from '../src/preflightSecrets.mjs';
+import {
+  cloneLivePayloadForVaultEncrypt,
+  exportPreflightPayload,
+  holdLiveSecrets,
+  mergeProtectingSecrets
+} from '../src/preflightSecrets.mjs';
 import { reconcileLiveComponentSelection } from '../src/effectiveSelection.mjs';
 
 const helpers = {
@@ -173,13 +178,25 @@ test('import 27 selected components preserves all selections', () => {
 
 test('full-secret import preserves credentials; redacted placeholders are not valid', () => {
   const live = richImport();
-  const full = exportPreflightPayload(live, { includeSecrets: true });
+  // Legacy secret-bearing file shape (plaintext export API is disabled).
+  const full = cloneLivePayloadForVaultEncrypt(live);
   assert.equal(full.aap.oauth_token, 'oauth-secret');
   const redacted = exportPreflightPayload(live, { includeSecrets: false });
   assert.equal(redacted.aap.oauth_token, '[redacted]');
   const statusesRedacted = wizardInitStepStatuses(redacted, helpers);
+  // Platforms must not treat [redacted] vault/oauth/OpenShift token as configured.
   assert.equal(statusesRedacted.platforms.status, STEP_STATUS.needs_attention);
-  assert.equal(statusesRedacted.path.status, STEP_STATUS.needs_attention);
+  // Path: auto_push is off on richImport — PAT is intentionally not required.
+  assert.equal(statusesRedacted.path.status, STEP_STATUS.complete);
+  // With auto_push on, a redacted PAT must block Step 2.
+  const redactedPush = {
+    ...redacted,
+    git: { ...redacted.git, auto_push: true, token: '[redacted]' }
+  };
+  assert.equal(
+    wizardInitStepStatuses(redactedPush, helpers).path.status,
+    STEP_STATUS.needs_attention
+  );
 
   const restored = holdLiveSecrets(mergeProtectingSecrets({}, redacted), live);
   assert.equal(restored.aap.oauth_token, 'oauth-secret');

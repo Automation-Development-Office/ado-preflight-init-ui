@@ -11,7 +11,9 @@ import {
   lastEventLineFrom,
   nonSecretConfigurationFingerprint
 } from '../src/bootstrapRunState.mjs';
-import { preparePayloadForExecution, exportPreflightPayload } from '../src/preflightSecrets.mjs';
+import { preparePayloadForExecution, exportPreflightPayload,
+  cloneLivePayloadForVaultEncrypt
+} from '../src/preflightSecrets.mjs';
 import { markWorkflowRows } from '../src/controllerWorkflowCatalog.mjs';
 
 const SAMPLE = {
@@ -159,7 +161,7 @@ test('Step 5 → execution payload preserves components and credentials', () => 
 });
 
 test('full Download JSON keeps secrets; redacted scrubs — no confirm required by helpers', () => {
-  const full = exportPreflightPayload(SAMPLE, { includeSecrets: true });
+  const full = cloneLivePayloadForVaultEncrypt(SAMPLE);
   const redacted = exportPreflightPayload(SAMPLE, { includeSecrets: false });
   assert.equal(full.aap.oauth_token, 'oauth-secret-token');
   assert.equal(redacted.aap.oauth_token, '[redacted]');

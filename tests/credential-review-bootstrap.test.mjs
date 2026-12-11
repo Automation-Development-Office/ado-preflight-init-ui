@@ -11,7 +11,8 @@ import {
   holdLiveSecrets,
   inferPreferredOperation,
   listRequiredSecretGaps,
-  mergeProtectingSecrets
+  mergeProtectingSecrets,
+  cloneLivePayloadForVaultEncrypt
 } from '../src/preflightSecrets.mjs';
 import {
   buildOperationRecap,
@@ -214,12 +215,12 @@ test('empty PAT in secrets JSON preserves live PAT; real PAT restores', () => {
   const live = installAapSource({
     git: { token: 'glpat-LIVE', auto_push: true }
   });
-  const emptySecrets = exportPreflightPayload(live, { includeSecrets: true });
+  const emptySecrets = cloneLivePayloadForVaultEncrypt(live);
   emptySecrets.git.token = '';
   const preserved = holdLiveSecrets(mergeProtectingSecrets({}, emptySecrets), live);
   assert.equal(preserved.git.token, 'glpat-LIVE');
 
-  const withReal = exportPreflightPayload(live, { includeSecrets: true });
+  const withReal = cloneLivePayloadForVaultEncrypt(live);
   withReal.git.token = 'glpat-FROM-FILE';
   const restored = holdLiveSecrets(mergeProtectingSecrets({}, withReal), { git: { token: 'glpat-OLD' } });
   assert.equal(restored.git.token, 'glpat-FROM-FILE');
@@ -227,7 +228,7 @@ test('empty PAT in secrets JSON preserves live PAT; real PAT restores', () => {
 
 test('omitted PAT key preserves live PAT; empty does not erase when live set', () => {
   const live = installAapSource({ git: { token: 'glpat-LIVE', auto_push: false } });
-  const omitted = exportPreflightPayload(live, { includeSecrets: true });
+  const omitted = cloneLivePayloadForVaultEncrypt(live);
   delete omitted.git.token;
   const merged = holdLiveSecrets(mergeProtectingSecrets(live, omitted), live);
   assert.equal(merged.git.token, 'glpat-LIVE');
@@ -259,7 +260,7 @@ test('full wizard / Configure AAP do not require Git PAT solely for HTTPS when a
 
 test('auto_push false round-trip stays false (not coerced to true)', () => {
   const data = installAapSource({ git: { token: '', auto_push: false } });
-  const exported = exportPreflightPayload(data, { includeSecrets: true });
+  const exported = cloneLivePayloadForVaultEncrypt(data);
   assert.equal(exported.git.auto_push, false);
   const scrubbed = exportPreflightPayload(data, { includeSecrets: false });
   assert.equal(scrubbed.git.auto_push, false);

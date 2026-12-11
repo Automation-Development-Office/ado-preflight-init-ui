@@ -108,8 +108,10 @@ test('Step 5 compact review → Step 6 Generate ISO (fixture) → download; /run
   await expect(page.getByText('ADO Bootstrap Console')).toBeVisible();
   await expect(page.getByTestId('execution-summary')).toBeVisible();
   await expect(page.getByTestId('install-iso-console')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId('install-iso-phase-monitor')).toHaveAttribute('data-state', 'pending');
+  await expect(page.getByTestId('install-iso-phase-monitor_bootstrap')).toHaveAttribute('data-state', 'pending');
+  await expect(page.getByTestId('install-iso-phase-monitor_install')).toHaveAttribute('data-state', 'pending');
   await expect(page.getByTestId('logs-console')).toBeVisible();
+  await expect(page.getByTestId('install-monitor-terminal')).toBeVisible();
   await page.screenshot(shot('step6-ready'));
 
   await page.getByTestId('install-iso-generate').click();
@@ -122,7 +124,7 @@ test('Step 5 compact review → Step 6 Generate ISO (fixture) → download; /run
   await expect(page.getByTestId('install-progress-panel').locator('.ado-workflow-pct')).toHaveCount(0);
   await expect(page.getByTestId('install-iso-generate')).toHaveCount(0);
   await expect(page.getByTestId('install-persistence-warning')).toHaveCount(1);
-  await expect(page.getByTestId('logs-console')).toContainText(/ISO ready|fixture iso created|complete/i, { timeout: 30_000 });
+  await expect(page.getByTestId('install-monitor-terminal')).toContainText(/ISO ready|fixture iso created|complete|iso ok/i, { timeout: 30_000 });
   await expect(page.getByTestId('install-openshift-primary')).toHaveText(/Download ISO/i);
   await page.screenshot(shot('step6-complete'));
 

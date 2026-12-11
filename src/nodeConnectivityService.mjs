@@ -32,7 +32,12 @@ export { ICMP_POLICY_UNAVAILABLE_MESSAGE, ICMP_UTILITY_UNAVAILABLE_MESSAGE };
 
 const OPS = new Map();
 const MAX_OPS = 32;
-const MIN_CHECK_INTERVAL_MS = 2000;
+/**
+ * Debounce rapid double-starts after a check finishes. Concurrent runs are
+ * blocked separately via hasRunningOperation(). Intentional sequential checks
+ * (inventory then custom range) must remain usable without a long forced wait.
+ */
+const MIN_CHECK_INTERVAL_MS = 750;
 
 let lastCheckStartedAt = 0;
 
@@ -284,10 +289,12 @@ export function createNodeConnectivityService(options = {}) {
     }
     const now = Date.now();
     if (minIntervalMs > 0 && lastCheckStartedAt && (now - lastCheckStartedAt) < minIntervalMs) {
+      const retryAfterMs = Math.max(0, minIntervalMs - (now - lastCheckStartedAt));
       return {
         ok: false,
         status: 429,
         code: 'rate-limited',
+        retryAfterMs,
         message: 'Please wait a moment before starting another connectivity check.'
       };
     }

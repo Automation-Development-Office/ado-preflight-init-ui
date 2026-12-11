@@ -19,7 +19,9 @@ import {
   resolveAapPostgresStorageClassResolution
 } from '../src/aapInstallComponents.mjs';
 import { buildOperationRecap } from '../src/quickOperationRecap.mjs';
-import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets } from '../src/preflightExport.mjs';
+import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets,
+  cloneLivePayloadForVaultEncrypt
+} from '../src/preflightExport.mjs';
 import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mjs';
 
 const storageClasses = [
@@ -253,7 +255,7 @@ test('buildOperationRecap allows blank override when General set; warns on NFS',
 
 test('JSON export/import preserves blank postgres_storage', () => {
   const source = baseSource({ postgres_storage: '', storage: 'nfs-csi' });
-  const exported = exportPreflightPayload(source, { includeSecrets: true });
+  const exported = cloneLivePayloadForVaultEncrypt(source);
   assert.equal(exported.component_config.aap.postgres_storage, '');
   const roundTrip = holdLiveSecrets(mergeProtectingSecrets({}, exported), {});
   assert.equal(roundTrip.component_config.aap.postgres_storage, '');

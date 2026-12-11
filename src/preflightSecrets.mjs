@@ -521,25 +521,43 @@ export function listConfiguredSecretPaths(payload) {
 }
 
 /**
- * Full-secret export is the raw payload (no scrub). Redacted export uses scrub.
- * Callers must confirm before writing includeSecrets output to disk.
+ * Deep-clone live form state for Vault encrypt (server-bound ciphertext path only).
+ * Never write this object to a downloadable plaintext file or browser download.
+ */
+export function cloneLivePayloadForVaultEncrypt(payload) {
+  const out = JSON.parse(JSON.stringify(payload || {}));
+  if (out?.component_config?.aap) {
+    out.component_config.aap = scrubAapInstallModeForExport(out.component_config.aap, {
+      includeSecrets: true
+    });
+  }
+  delete out._scrubbed;
+  delete out._scrubbed_note;
+  return out;
+}
+
+/**
+ * Browser / file JSON export. Always redacts secrets.
+ * Plaintext ``includeSecrets: true`` export is permanently disabled (Checkpoint A).
+ * Use {@link cloneLivePayloadForVaultEncrypt} for the Vault encrypt wire only.
  */
 export function exportPreflightPayload(payload, { includeSecrets = false } = {}) {
+  if (includeSecrets === true) {
+    const err = new Error(
+      'Plaintext credential JSON export is disabled. Use Download JSON — Without Secrets, or encrypt with Ansible Vault.'
+    );
+    err.code = 'plaintext-secret-export-disabled';
+    throw err;
+  }
   const scrubInstallAuth = (obj) => {
     // Clean Reinstall confirmation must never authorize deletion via JSON import.
     if (obj?.component_config?.aap) {
       obj.component_config.aap = scrubAapInstallModeForExport(obj.component_config.aap, {
-        includeSecrets: includeSecrets === true
+        includeSecrets: false
       });
     }
     return obj;
   };
-  if (includeSecrets) {
-    const out = scrubInstallAuth(JSON.parse(JSON.stringify(payload || {})));
-    delete out._scrubbed;
-    delete out._scrubbed_note;
-    return out;
-  }
   return scrubInstallAuth(scrubPreflightPayload(payload));
 }
 

@@ -44,7 +44,13 @@ function redactSecrets(value) {
     const out = {};
     for (const [key, child] of Object.entries(value)) {
       if (isSensitiveKey(key)) {
-        out[key] = child ? '[redacted]' : child;
+        // Sensitive container objects (e.g. machine_credential) must keep structure so
+        // nested secret leaves are redacted; do not collapse the whole object to a string.
+        if (child && typeof child === 'object') {
+          out[key] = redactSecrets(child);
+        } else {
+          out[key] = child ? '[redacted]' : child;
+        }
       } else {
         out[key] = redactSecrets(child);
       }

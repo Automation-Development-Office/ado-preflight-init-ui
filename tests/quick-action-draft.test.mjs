@@ -10,7 +10,8 @@ import {
   exportPreflightPayload,
   holdLiveSecrets,
   mergeProtectingSecrets,
-  stripSecretsForBrowserPersistence
+  stripSecretsForBrowserPersistence,
+  cloneLivePayloadForVaultEncrypt
 } from '../src/preflightExport.mjs';
 
 const wizard = {
@@ -134,7 +135,7 @@ test('live export source uses Install AAP draft Admin/Vault passwords, not stale
   assert.equal(live.aap.vault_password, 'draft-vault');
   assert.equal(live.component_config.aap.namespace, 'aap');
 
-  const withSecrets = exportPreflightPayload(live, { includeSecrets: true });
+  const withSecrets = cloneLivePayloadForVaultEncrypt(live);
   assert.equal(withSecrets.aap.admin_password, 'draft-admin');
   assert.equal(withSecrets.aap.vault_password, 'draft-vault');
 

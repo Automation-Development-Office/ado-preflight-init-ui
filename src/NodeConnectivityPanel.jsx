@@ -65,7 +65,10 @@ export default function NodeConnectivityPanel({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [operation, setOperation] = useState(null);
+  const [rateLimitUntil, setRateLimitUntil] = useState(0);
   const pollRef = useRef(null);
+  const getBodyRef = useRef(getBody);
+  getBodyRef.current = getBody;
 
   const stopPoll = () => {
     if (pollRef.current) {
@@ -75,6 +78,14 @@ export default function NodeConnectivityPanel({
   };
 
   useEffect(() => () => stopPoll(), []);
+
+  // Lightweight ticker so the Run button re-enables when a rate-limit window ends.
+  const [nowMs, setNowMs] = useState(() => Date.now());
+  useEffect(() => {
+    if (!rateLimitUntil || rateLimitUntil <= Date.now()) return undefined;
+    const id = setInterval(() => setNowMs(Date.now()), 250);
+    return () => clearInterval(id);
+  }, [rateLimitUntil]);
 
   const customRange = useMemo(() => {
     if (mode !== 'custom') return null;
@@ -86,9 +97,8 @@ export default function NodeConnectivityPanel({
   }, [mode, startIp, endIp, preview?.machineNetworkCidr]);
 
   const loadPreview = useCallback(async () => {
-    setError('');
     try {
-      const body = getBody?.() || {};
+      const body = getBodyRef.current?.() || {};
       const res = await fetch('/api/openshift-agent/connectivity/targets', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -107,8 +117,9 @@ export default function NodeConnectivityPanel({
       setError('Could not load node addresses.');
       setPreview(null);
     }
-  }, [getBody]);
+  }, []);
 
+  // Reset only when the modal opens — never on App re-renders that recreate getBody.
   useEffect(() => {
     if (!isOpen) {
       stopPoll();
@@ -117,8 +128,10 @@ export default function NodeConnectivityPanel({
     setOperation(null);
     setError('');
     setMode('inventory');
+    setRateLimitUntil(0);
+    setBusy(false);
     loadPreview();
-    return undefined;
+    return () => stopPoll();
   }, [isOpen, loadPreview]);
 
   const pollOperation = useCallback((id) => {
@@ -151,9 +164,9 @@ export default function NodeConnectivityPanel({
   const startCheck = async () => {
     setBusy(true);
     setError('');
-    setOperation(null);
+    // Keep prior results visible until a new check is accepted (avoids blanking on 429).
     try {
-      const body = getBody?.() || {};
+      const body = getBodyRef.current?.() || {};
       const res = await fetch('/api/openshift-agent/connectivity/check', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -167,10 +180,18 @@ export default function NodeConnectivityPanel({
       const json = await res.json();
       if (!res.ok) {
         setBusy(false);
+        if (res.status === 429 || json.code === 'rate-limited') {
+          const retryAfterMs = Number(json.retryAfterMs) || 2000;
+          setRateLimitUntil(Date.now() + retryAfterMs);
+          setError(json.message || 'Please wait a moment before starting another connectivity check.');
+          return;
+        }
         setError(json.message || 'Invalid target configuration.');
         return;
       }
       setOperation(json.operation);
+      // Mirror server anti-spam window so sequential checks wait for an enabled Run button.
+      setRateLimitUntil(Date.now() + 750);
       if (json.operation?.status === 'running') {
         pollOperation(json.operation.id);
       } else {
@@ -199,7 +220,11 @@ export default function NodeConnectivityPanel({
     || icmpBannerText(operation?.icmp);
 
   const customRangeValid = mode !== 'custom' || customRange?.ok === true;
-  const runDisabled = busy || icmpUnavailable || !customRangeValid;
+  const rateLimited = rateLimitUntil > nowMs;
+  const runDisabled = busy || icmpUnavailable || !customRangeValid || rateLimited;
+  const rateLimitSeconds = rateLimited
+    ? Math.max(1, Math.ceil((rateLimitUntil - nowMs) / 1000))
+    : 0;
 
   const close = () => {
     stopPoll();
@@ -409,7 +434,9 @@ export default function NodeConnectivityPanel({
             isDisabled={runDisabled}
           >
             {busy ? <Spinner size="md" /> : null}
-            {operation ? 'Run again' : 'Run check'}
+            {rateLimited
+              ? `Wait ${rateLimitSeconds}s`
+              : (operation ? 'Run again' : 'Run check')}
           </Button>
         )}
         <Button key="close" variant="link" onClick={close}>

@@ -104,7 +104,7 @@ test('validate: a broken form still answers 200 with the blocked model and names
   SECRETS.forEach((secret) => assert.equal(text.includes(secret), false));
 });
 
-test('generate: carries the same model; the real files still hold the secret, the model never does', async () => {
+test('generate: HTTP responses withhold secrets; handoff model stays secret-free', async () => {
   const masked = await post('/api/openshift-agent/generate?mask=1', DISCONNECTED);
   assert.equal(masked.status, 200);
   assert.equal(state(masked.json.handoff, 'artifacts'), 'ready');
@@ -113,7 +113,9 @@ test('generate: carries the same model; the real files still hold the secret, th
 
   const plain = await post('/api/openshift-agent/generate', DISCONNECTED);
   assert.equal(plain.status, 200);
-  assert.ok(plain.json.installConfig.includes(PULL_SECRET_AUTH));
+  // Checkpoint A: plaintext generate over HTTP is closed (same as ?mask=1).
+  assert.equal(plain.json.installConfig.includes(PULL_SECRET_AUTH), false);
+  SECRETS.forEach((secret) => assert.equal(plain.text.includes(secret), false, 'unmasked query'));
   assert.equal(JSON.stringify(plain.json.handoff).includes(PULL_SECRET_AUTH), false);
   assert.equal(JSON.stringify(plain.json.handoff).includes(SSH_BODY), false);
   assert.deepEqual(plain.json.handoff.summary, masked.json.handoff.summary, 'masking does not change the model');
@@ -136,30 +138,22 @@ test('handoff-bundle: a ZIP built in memory, credentials withheld by default', a
   assert.equal(fs.existsSync(marker), false);
 });
 
-test('handoff-bundle: credentials only when include_secrets is true, and only in the named files', async () => {
+test('handoff-bundle: include_secrets is rejected (credential handoff disabled)', async () => {
   const response = await post('/api/openshift-agent/handoff-bundle', { ...DISCONNECTED, disconnected: true, include_secrets: true });
-  assert.equal(response.status, 200);
-  assert.match(response.headers.get('content-disposition'), /fixture-cluster-installation-handoff-with-credentials\.zip/);
-  const files = readZip(response.buffer);
-  assert.ok(files['config/install-config.yaml'].includes(PULL_SECRET_AUTH));
-  assert.ok(files['credentials/pull-secret.json'].includes(PULL_SECRET_AUTH));
-  const allowed = new Set(['config/install-config.yaml', 'credentials/pull-secret.json', 'trust/additional-trust-bundle.pem']);
-  for (const [name, content] of Object.entries(files)) {
-    if (allowed.has(name)) continue;
-    SECRETS.forEach((secret) => assert.equal(content.includes(secret), false, `${name} must not hold a credential`));
-  }
+  assert.equal(response.status, 403);
+  assert.match(response.text, /credentials-export-disabled|Credential-containing/i);
+  SECRETS.forEach((secret) => assert.equal(response.text.includes(secret), false));
   assert.equal(fs.existsSync(marker), false);
 });
 
-test('handoff-bundle: the bundle matches the preview for the same form', async () => {
+test('handoff-bundle: the credential-free bundle matches agent-config from generate', async () => {
   const generated = await post('/api/openshift-agent/generate', DISCONNECTED);
-  const bundle = readZip((await post('/api/openshift-agent/handoff-bundle', { ...DISCONNECTED, disconnected: true, include_secrets: true })).buffer);
-  assert.equal(bundle['config/install-config.yaml'], generated.json.installConfig);
+  const response = await post('/api/openshift-agent/handoff-bundle', { ...DISCONNECTED, disconnected: true, include_secrets: false });
+  assert.equal(response.status, 200);
+  const bundle = readZip(response.buffer);
   assert.equal(bundle['config/agent-config.yaml'], generated.json.agentConfig);
-  assert.equal(bundle['mirror/imageset-config.yaml'], generated.json.artifacts.imageset);
-  // Same transfer notes, minus the one checksum line that would fingerprint the credential-bearing file.
-  const realChecksum = generated.json.artifacts.checksums['install-config.yaml'];
-  assert.equal(bundle['mirror/TRANSFER.md'], generated.json.artifacts.transfer.split('\n').filter((line) => !line.includes(realChecksum)).join('\n'));
+  assert.equal('config/install-config.yaml' in bundle, false);
+  assert.equal('credentials/pull-secret.json' in bundle, false);
 });
 
 test('handoff-bundle: connected install with no executable imageset still produces a bundle', async () => {

@@ -20,7 +20,9 @@ import {
   wizardStep4ComponentGaps,
   setTargetPlatformSelected
 } from '../src/wizardArchitecture.mjs';
-import { holdLiveSecrets, exportPreflightPayload } from '../src/preflightSecrets.mjs';
+import { holdLiveSecrets, exportPreflightPayload,
+  cloneLivePayloadForVaultEncrypt
+} from '../src/preflightSecrets.mjs';
 import { buildReviewModel } from '../src/reviewModel.mjs';
 import { buildBootstrapExecutionPlan } from '../src/bootstrapExecutionPlan.mjs';
 
@@ -240,7 +242,7 @@ test('full-secret export/import preserves platforms and credentials across AAP m
   data.component_apps.openshift = ['grafana'];
   data = reconcileLiveComponentSelection(data);
 
-  const exported = exportPreflightPayload(data, { includeSecrets: true });
+  const exported = cloneLivePayloadForVaultEncrypt(data);
   const imported = holdLiveSecrets(exported, {});
   const again = applyAapExecutionMode(imported, true);
   assert.equal(again.git.token, 'glpat-KEEP_EXACT');

@@ -104,6 +104,7 @@ COPY src ./src
 COPY scripts/check-server-modules.js ./scripts/check-server-modules.js
 COPY scripts/check-docs-fresh.mjs ./scripts/check-docs-fresh.mjs
 COPY scripts/verify-ansible-runtime.sh ./scripts/verify-ansible-runtime.sh
+COPY scripts/preflight-admin.mjs ./scripts/preflight-admin.mjs
 COPY docker/ansible-runtime/requirements.txt ./docker/ansible-runtime/requirements.txt
 COPY deploy ./deploy
 COPY --from=build /opt/app-root/src/dist ./dist

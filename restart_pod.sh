@@ -20,12 +20,14 @@ BIND_ADDR="${BIND_ADDR:-}"
 # logs, redacted config, result and metadata. Never the working directory, vault files or kubeconfig.
 HISTORY_CONTAINER_DIR="/var/lib/ado-preflight/history"
 
-# Installation workspaces (ISO, installer state, auth) and managed tools survive replacement the
-# same way. Defaults under ~/.local/state/ado-preflight-init/. Overrides:
+# Installation workspaces (ISO, installer state, auth files under work/auth/) and managed tools
+# survive replacement the same way. Defaults under ~/.local/state/ado-preflight-init/. Overrides:
 #   ADO_PREFLIGHT_INSTALLATIONS_DIR  absolute path, or "none" to keep installations container-local
 #   ADO_PREFLIGHT_INSTALL_TOOLS_DIR  absolute path, or "none" to keep tools container-local
+#   ADO_PREFLIGHT_AUTH_DIR           absolute path, or "none" to keep credential-protection container-local
 INSTALLATIONS_CONTAINER_DIR="/var/lib/ado-preflight/installations"
 INSTALL_TOOLS_CONTAINER_DIR="/var/lib/ado-preflight/install-tools"
+AUTH_CONTAINER_DIR="/var/lib/ado-preflight/auth"
 
 # Emergency only: allow replacing a container that still has unpersisted installation data.
 # Prefer scripts/migrate-install-workspace.sh first.
@@ -133,6 +135,20 @@ install_tools_host_dir() {
   esac
 }
 
+# Credential-protection bind state (scrypt hash + adoptions). Never contains Vault plaintext.
+auth_host_dir() {
+  local requested="${ADO_PREFLIGHT_AUTH_DIR:-}"
+  case "${requested}" in
+    none|NONE|off|OFF) return 0 ;;
+    "") printf '%s\n' "${XDG_STATE_HOME:-${HOME}/.local/state}/ado-preflight-init/auth" ;;
+    /*) printf '%s\n' "${requested}" ;;
+    *)
+      echo "ADO_PREFLIGHT_AUTH_DIR must be an absolute path or \"none\" (got: ${requested})" >&2
+      return 2
+      ;;
+  esac
+}
+
 # Rootless podman maps container root to this user and container group 0 to this user's primary
 # group. The image user is 1001 in group 0, so a directory owned by this user with group rwx
 # (0770) is writable from the container without relabeling or changing ownership. Owner-only
@@ -199,6 +215,82 @@ install_tools_mount_args() {
     "-e" "PREFLIGHT_TOOLS_DIR=${INSTALL_TOOLS_CONTAINER_DIR}"
 }
 
+# Restrictive host dir for credential-protection store. Same rootless 0770 mapping as other state.
+# Application still writes files as 0600 inside. Never prints hashes or tokens.
+prepare_auth_dir() {
+  local dir="$1"
+  mkdir -p "${dir}"
+  chmod 0770 "${dir}"
+  local group members
+  group="$(id -gn 2>/dev/null || true)"
+  members="$(getent group "${group}" 2>/dev/null | cut -d: -f4 || true)"
+  if [[ -n "${members}" && "${members}" != "$(id -un)" ]]; then
+    echo "Warning: credential-protection state in ${dir} is group-writable (0770) for rootless Podman." >&2
+    echo "         Primary group \"${group}\" has other members (${members}). Prefer a private primary group." >&2
+  fi
+}
+
+auth_mount_args() {
+  local dir
+  dir="$(auth_host_dir)" || return $?
+  [[ -n "${dir}" ]] || return 0
+  printf '%s\n' \
+    "-v" "${dir}:${AUTH_CONTAINER_DIR}" \
+    "-e" "PREFLIGHT_AUTH_DIR=${AUTH_CONTAINER_DIR}" \
+    "-e" "ADO_PREFLIGHT_AUTH_DIR=${AUTH_CONTAINER_DIR}" \
+    "-e" "PREFLIGHT_AUTH_PERSISTENT=true"
+}
+
+# True when a credential-protection.json exists (presence only — never reads contents).
+host_has_credential_protection_store() {
+  local dir="$1"
+  [[ -n "${dir}" && -f "${dir}/credential-protection.json" ]]
+}
+
+container_credential_protection_paths() {
+  podman exec "${NAME}" sh -c '
+    for f in \
+      /var/lib/ado-preflight/auth/credential-protection.json \
+      /workspace/preflight-auth/credential-protection.json \
+      /workspace/ado-preflight-auth/credential-protection.json
+    do
+      if [ -f "$f" ]; then printf "%s\n" "$f"; fi
+    done
+  ' 2>/dev/null || true
+}
+
+# Copy container-local protection state onto the host mount once. Never overwrite an existing host store.
+migrate_container_auth_to_host() {
+  local host_dir="$1"
+  [[ -n "${host_dir}" ]] || return 0
+  if ! podman container exists "${NAME}" >/dev/null 2>&1; then
+    return 0
+  fi
+  if host_has_credential_protection_store "${host_dir}"; then
+    return 0
+  fi
+  local src
+  src="$(container_credential_protection_paths | head -1 || true)"
+  [[ -n "${src}" ]] || return 0
+  if container_mount_covers "${AUTH_CONTAINER_DIR}"; then
+    # Already on a persistent mount; nothing to migrate from ephemeral paths.
+    return 0
+  fi
+  echo "Migrating credential-protection store from container ${src} → ${host_dir} (presence only; contents not printed)."
+  mkdir -p "${host_dir}"
+  chmod 0770 "${host_dir}"
+  local src_dir
+  src_dir="$(dirname "${src}")"
+  # Copy whole auth directory entries without clobbering newer host files.
+  podman cp "${NAME}:${src_dir}/." "${host_dir}/" >/dev/null
+  if ! host_has_credential_protection_store "${host_dir}"; then
+    echo "Warning: credential-protection migration did not produce ${host_dir}/credential-protection.json." >&2
+    echo "         Activate protection again after restart, or copy the store manually before replacing the container." >&2
+    return 1
+  fi
+  echo "Credential-protection store migrated to host persistence (hashes/tokens not displayed)."
+}
+
 # True when the named container already bind-mounts destination path from the host.
 container_mount_covers() {
   local dest="$1"
@@ -236,8 +328,8 @@ host_has_managed_tools() {
   [[ -n "$(find "${dir}/managed" -type f 2>/dev/null | head -1)" ]]
 }
 
-# Refuse to destroy a container that still holds installation workspaces or managed tools
-# that are not already covered by the host persistence directories we are about to mount.
+# Refuse to destroy a container that still holds installation workspaces, managed tools,
+# or credential-protection state that are not already covered by host persistence mounts.
 guard_unpersisted_install_workspace() {
   if ! podman container exists "${NAME}" >/dev/null 2>&1; then
     return 0
@@ -247,13 +339,15 @@ guard_unpersisted_install_workspace() {
     return 0
   fi
 
-  local host_iso host_tools
+  local host_iso host_tools host_auth
   host_iso="$(installations_host_dir)" || return $?
   host_tools="$(install_tools_host_dir)" || return $?
+  host_auth="$(auth_host_dir)" || return $?
 
-  local iso_mounted=0 tools_mounted=0
+  local iso_mounted=0 tools_mounted=0 auth_mounted=0
   if container_mount_covers "${INSTALLATIONS_CONTAINER_DIR}"; then iso_mounted=1; fi
   if container_mount_covers "${INSTALL_TOOLS_CONTAINER_DIR}"; then tools_mounted=1; fi
+  if container_mount_covers "${AUTH_CONTAINER_DIR}"; then auth_mounted=1; fi
   # Legacy /workspace bind for whole tree would also persist both; rare for this script.
   if container_mount_covers "/workspace"; then iso_mounted=1; tools_mounted=1; fi
 
@@ -284,7 +378,21 @@ guard_unpersisted_install_workspace() {
     fi
   fi
 
-  if [[ "${#missing_ids[@]}" -eq 0 && "${tools_at_risk}" -eq 0 ]]; then
+  local auth_at_risk=0
+  local container_auth_paths
+  container_auth_paths="$(container_credential_protection_paths || true)"
+  if [[ -n "${container_auth_paths}" && "${auth_mounted}" -eq 0 ]]; then
+    if [[ -z "${host_auth}" ]]; then
+      auth_at_risk=1
+    elif ! host_has_credential_protection_store "${host_auth}"; then
+      # Attempt one-time migration onto the host dir we are about to mount.
+      if ! migrate_container_auth_to_host "${host_auth}"; then
+        auth_at_risk=1
+      fi
+    fi
+  fi
+
+  if [[ "${#missing_ids[@]}" -eq 0 && "${tools_at_risk}" -eq 0 && "${auth_at_risk}" -eq 0 ]]; then
     if [[ "${#container_ids[@]}" -gt 0 && "${iso_mounted}" -eq 0 ]]; then
       echo "Install workspaces: host persistence already holds ${container_ids[*]} (container-local copy will be replaced)."
     fi
@@ -302,12 +410,62 @@ guard_unpersisted_install_workspace() {
   if [[ "${tools_at_risk}" -eq 1 ]]; then
     echo "Managed installation tools under the container are not on the host persistence directory." >&2
   fi
+  if [[ "${auth_at_risk}" -eq 1 ]]; then
+    echo "Credential-protection store exists only inside the container and is not on the host auth directory." >&2
+    echo "Set ADO_PREFLIGHT_AUTH_DIR (default under ~/.local/state/ado-preflight-init/auth) and migrate," >&2
+    echo "or copy credential-protection.json without overwriting an existing host store." >&2
+    echo "(Hashes, passwords, and setup tokens are never printed by this script.)" >&2
+  fi
   echo >&2
   echo "Migrate first (leaves the container running):" >&2
   echo "  ./scripts/migrate-install-workspace.sh" >&2
   echo "Then re-run ./restart_pod.sh." >&2
   echo "Emergency override only: ADO_PREFLIGHT_ALLOW_DESTROY_INSTALL_WORKSPACE=true ./restart_pod.sh" >&2
   return 1
+}
+
+# Post-start: confirm mounts and whether credential protection is active (no secrets).
+validate_persistent_mounts_and_protection() {
+  local url="$1"
+  echo "---- Persistent mount check ----"
+  podman inspect --format '{{range .Mounts}}{{.Destination}} <- {{.Source}}{{"\n"}}{{end}}' "${NAME}" \
+    | sed -n '\#/var/lib/ado-preflight/#p'
+  local auth_env
+  auth_env="$(podman exec "${NAME}" printenv PREFLIGHT_AUTH_DIR 2>/dev/null || true)"
+  if [[ -z "${auth_env}" ]]; then
+    echo "Warning: PREFLIGHT_AUTH_DIR is unset inside the container — protection state may be ephemeral." >&2
+  else
+    echo "PREFLIGHT_AUTH_DIR=${auth_env}"
+  fi
+  local iso_env
+  iso_env="$(podman exec "${NAME}" printenv PREFLIGHT_ISO_DIR 2>/dev/null || true)"
+  if [[ -n "${iso_env}" ]]; then
+    echo "PREFLIGHT_ISO_DIR=${iso_env}"
+  fi
+  local status_json
+  status_json="$(curl -fsS "${url%/}/api/credential-protection/status" 2>/dev/null || true)"
+  if [[ -z "${status_json}" ]]; then
+    echo "Credential protection: status endpoint unreachable (server may still be starting)."
+    return 0
+  fi
+  # Parse bound/state only — never print passwordHash or tokens.
+  python3 - "${status_json}" <<'PY' 2>/dev/null || echo "Credential protection: status received (could not parse; secrets not printed)."
+import json, sys
+raw = sys.argv[1]
+try:
+    d = json.loads(raw)
+except Exception:
+    print("Credential protection: non-JSON status (secrets not printed).")
+    raise SystemExit(0)
+state = d.get("state") or ("bound" if d.get("bound") else "unknown")
+bound = bool(d.get("bound"))
+print(f"Credential protection: state={state} bound={str(bound).lower()}")
+if not bound:
+    print("  Action: issue a setup token (podman exec … node scripts/preflight-admin.mjs setup-token)")
+    print("  then activate credential protection in Step 1. Do not paste tokens into shared logs.")
+else:
+    print("  Protection is active; container replacement should retain the bind (host auth mount).")
+PY
 }
 
 main() {
@@ -416,6 +574,20 @@ main() {
     echo "Install tools: container-local (ADO_PREFLIGHT_INSTALL_TOOLS_DIR=none). Lost when the container is replaced."
   fi
 
+  AUTH_MOUNT=()
+  auth_dir="$(auth_host_dir)" || exit $?
+  if [[ -n "${auth_dir}" ]]; then
+    prepare_auth_dir "${auth_dir}"
+    mapfile -t AUTH_MOUNT < <(auth_mount_args)
+    if host_has_credential_protection_store "${auth_dir}"; then
+      echo "Credential protection: ${auth_dir} → ${AUTH_CONTAINER_DIR} (existing store retained; contents not printed)"
+    else
+      echo "Credential protection: ${auth_dir} → ${AUTH_CONTAINER_DIR} (empty — activate after start via setup-token + Step 1)"
+    fi
+  else
+    echo "Credential protection: container-local (ADO_PREFLIGHT_AUTH_DIR=none). Lost when the container is replaced."
+  fi
+
   # No --rm: a crash must leave logs we can print. The next run removes this name.
   # Cap-drop + no-new-privileges mirror OpenShift restricted-v2 locally.
   # Image USER 1001 remains; do not hardcode --user (OpenShift uses arbitrary UIDs).
@@ -445,6 +617,7 @@ main() {
     "${HISTORY_MOUNT[@]}" \
     "${INSTALLATIONS_MOUNT[@]}" \
     "${INSTALL_TOOLS_MOUNT[@]}" \
+    "${AUTH_MOUNT[@]}" \
     "${PODMAN_MOUNT[@]}" \
     "${KUBE_MOUNT[@]}" \
     -p "$(publish_spec)" \
@@ -477,6 +650,7 @@ main() {
   echo "Preflight UI: ${url}"
   echo "Airgap companion: ${AIRGAP_ARCHITECT_URL:-http://host.containers.internal:8081} (host :8081)"
   echo "Hub EE: baked at /opt/ado-ee/ado-ee.docker.tar — Push EE uses skopeo inside the pod (AAP admin password from the form)."
+  validate_persistent_mounts_and_protection "${url}"
 }
 
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then

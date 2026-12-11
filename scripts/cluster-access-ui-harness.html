@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Cluster Access — Step 6 harness (C4)</title>
+  <style>
+    body { font-family: RedHatText, Arial, sans-serif; background: #f0f0f0; margin: 0; padding: 24px; }
+    .card { background: #fff; border: 1px solid #d2d2d2; border-radius: 8px; padding: 16px; max-width: 560px; margin-bottom: 24px; }
+    .panel { margin-top: 12px; padding: 12px 14px; border: 1px solid #d2d2d2; border-radius: 8px; }
+    .muted { color: #6a6e73; font-size: 13px; }
+    .warn { color: #c9190b; font-size: 13px; }
+    button { margin-top: 10px; margin-right: 8px; padding: 6px 12px; background: #0066cc; color: #fff; border: 0; border-radius: 4px; }
+    button.secondary { background: #fff; color: #151515; border: 1px solid #d2d2d2; }
+    button.danger { background: #c9190b; }
+    button:disabled { opacity: 0.5; }
+    .modal { margin-top: 16px; background: #fff; border: 1px solid #d2d2d2; border-radius: 8px; padding: 16px; max-width: 480px; box-shadow: 0 4px 16px rgba(0,0,0,.12); }
+    input[type="password"], input[type="text"] { width: 100%; box-sizing: border-box; padding: 6px 8px; }
+    label.ack { display: flex; gap: 8px; align-items: flex-start; font-size: 13px; margin: 12px 0; }
+  </style>
+</head>
+<body>
+  <h1>Cluster Access — isolated harness (C4)</h1>
+  <p class="muted">Illustrative Step 6 states for C4 review (not live Preflight). Interactive UI concept only.</p>
+
+  <div class="card" id="state-available">
+    <h2 style="margin-top:0;font-size:16px">Before cleanup</h2>
+    <div class="panel" data-testid="cluster-access-panel">
+      <h3 style="margin:0;font-size:15px">Cluster Access</h3>
+      <div style="font-size:13px;margin-top:8px">
+        <div>Installation complete</div>
+        <div class="muted">Automatic verification complete</div>
+        <div style="margin-top:8px">
+          <div><strong>Cluster</strong> demo</div>
+          <div><strong>Console URL</strong> https://console-openshift-console.apps.cluster.example.com</div>
+          <div><strong>Username</strong> kubeadmin</div>
+          <div data-testid="cluster-access-auth-files"><strong>Authentication files</strong> Available</div>
+        </div>
+      </div>
+      <button type="button" data-testid="cluster-access-download">Download encrypted credentials</button>
+      <button type="button" class="secondary" data-testid="cluster-access-remove">Remove stored credentials</button>
+      <div class="muted" style="margin-top:6px">Protected using your established Vault password.</div>
+    </div>
+
+    <div class="modal" data-testid="auth-bundle-remove-modal">
+      <h3 style="margin-top:0">Encrypted authentication bundle generated</h3>
+      <p style="font-size:13px">Your encrypted credentials have been sent to your browser.</p>
+      <p style="font-size:13px">For security, we recommend removing the authentication files from Preflight once you have verified your download.</p>
+      <p style="font-size:13px;margin-bottom:4px"><strong>Credentials to remove</strong></p>
+      <ul style="font-size:13px"><li><code>kubeconfig</code></li><li><code>kubeadmin-password</code></li></ul>
+      <label class="ack">
+        <input type="checkbox" data-testid="auth-bundle-remove-ack" />
+        <span>I have saved the encrypted archive and verified that I can decrypt it.</span>
+      </label>
+      <p class="warn">This action is irreversible. Your installed OpenShift cluster will not be affected, but Preflight will no longer retain these credentials.</p>
+      <label style="font-size:13px;font-weight:600">Vault password</label>
+      <input type="password" placeholder="Enter your established Vault password" data-testid="auth-bundle-remove-password" />
+      <div style="text-align:right;margin-top:12px">
+        <button type="button" class="secondary" data-testid="auth-bundle-keep-for-now">Keep for now</button>
+        <button type="button" class="danger" data-testid="auth-bundle-remove-confirm" disabled>Remove credentials</button>
+      </div>
+    </div>
+  </div>
+
+  <div class="card" id="state-removed">
+    <h2 style="margin-top:0;font-size:16px">After cleanup</h2>
+    <div class="panel" data-testid="cluster-access-panel-removed">
+      <h3 style="margin:0;font-size:15px">Cluster Access</h3>
+      <div style="font-size:13px;margin-top:8px">
+        <div>Installation complete</div>
+        <div class="muted">Automatic verification complete</div>
+        <div style="margin-top:8px">
+          <div><strong>Cluster</strong> demo</div>
+          <div><strong>Console URL</strong> https://console-openshift-console.apps.cluster.example.com</div>
+          <div><strong>Username</strong> kubeadmin</div>
+          <div><strong>Authentication files</strong> Removed from Preflight</div>
+        </div>
+      </div>
+      <p class="muted" data-testid="cluster-access-removed-notice" style="margin-bottom:0">
+        Authentication files: Removed from Preflight. Encrypted authentication downloads are disabled.
+        Future verification requires separately supplied cluster credentials. This is not an installation failure.
+      </p>
+    </div>
+  </div>
+</body>
+</html>

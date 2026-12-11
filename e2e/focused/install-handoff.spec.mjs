@@ -340,41 +340,31 @@ test('the bundle: one ZIP, credentials withheld unless the box is ticked, nothin
   for (const secret of [PULL_SECRET_AUTH, SSH_BODY, CERT_MARK]) expect(withheldBuffer.toString('latin1')).not.toContain(secret);
   await expect(page.getByTestId('install-ops-notice-result')).toContainText(/without credentials/);
 
+  // Credential-containing handoff is disabled (Phase 1 security hardening).
+  await expect(page.getByTestId('install-ops-handoff-secrets')).toHaveCount(0);
   await expect(page.getByTestId('install-ops-handoff-secrets-warning')).toHaveCount(0);
-  await page.getByTestId('install-ops-handoff-secrets').check();
-  await expect(page.getByTestId('install-ops-handoff-secrets-warning')).toContainText(/This file will hold credentials/);
-  await expect(page.getByTestId('install-ops-handoff-secrets-warning')).toContainText(/Treat it like a password/);
-  await expect(page.getByTestId('install-ops-handoff-download')).toHaveText(/with credentials/);
+  await expect(page.getByTestId('install-ops-handoff-secrets-disabled')).toContainText(/Credential-containing handoff bundles are disabled/i);
   await page.screenshot(shot('o3-download-bundle'));
-  const [included] = await Promise.all([
-    page.waitForEvent('download'),
-    page.getByTestId('install-ops-handoff-download').click()
-  ]);
-  expect(included.suggestedFilename()).toMatch(/-installation-handoff-with-credentials\.zip$/);
-  // The choice is for this download only: the box clears, the warning goes, the next file is without credentials.
-  await expect(page.getByTestId('install-ops-notice-result')).toContainText(/WITH credentials/);
-  await expect(page.getByTestId('install-ops-handoff-secrets')).not.toBeChecked();
-  await expect(page.getByTestId('install-ops-handoff-secrets-warning')).toHaveCount(0);
   const [again] = await Promise.all([
     page.waitForEvent('download'),
     page.getByTestId('install-ops-handoff-download').click()
   ]);
   expect(again.suggestedFilename()).toMatch(/-no-credentials\.zip$/);
-  const files = zipEntries(await read(included));
-  expect(files['config/install-config.yaml']).toContain(PULL_SECRET_AUTH);
-  expect(files['credentials/pull-secret.json']).toContain(PULL_SECRET_AUTH);
+  const againBuf = await read(again);
+  const files = zipEntries(againBuf);
   expect(Object.keys(files)).toEqual(expect.arrayContaining([
     'HANDOFF.md', 'READINESS.md', 'handoff-manifest.yaml', 'instructions/ISO.md', 'instructions/PXE.md',
     'instructions/DISCONNECTED.md', 'mirror/imageset-config.yaml', 'mirror/TRANSFER.md', 'config/agent-config.yaml'
   ]));
   expect(files['handoff-manifest.yaml']).toMatch(/boot_media_created: false/);
-  expect(files['HANDOFF.md']).toMatch(/This bundle contains credentials/);
   expect(files['handoff-manifest.yaml']).toMatch(/readiness_contract_version: 1/);
-  // No checksum of the file that holds the pull secret, anywhere in the ZIP.
-  const realChecksum = crypto.createHash('sha256').update(files['config/install-config.yaml']).digest('hex');
-  for (const content of Object.values(files)) expect(content).not.toContain(realChecksum);
-  expect(files['handoff-manifest.yaml']).not.toContain(PULL_SECRET_AUTH);
-  expect(files['HANDOFF.md']).not.toContain(PULL_SECRET_AUTH);
+  expect('credentials/pull-secret.json' in files).toBe(false);
+  expect(files['HANDOFF.md']).not.toMatch(/This bundle contains credentials/);
+  for (const secret of [PULL_SECRET_AUTH, SSH_BODY, CERT_MARK]) {
+    expect(againBuf.toString('latin1')).not.toContain(secret);
+    expect(files['handoff-manifest.yaml']).not.toContain(secret);
+    expect(files['HANDOFF.md']).not.toContain(secret);
+  }
 
   expect(fs.existsSync(process.env.OPENSHIFT_BUNDLE_DIR) ? fs.readdirSync(process.env.OPENSHIFT_BUNDLE_DIR).length : 0).toBe(0);
   expect(fs.existsSync(marker)).toBe(false);

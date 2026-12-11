@@ -21,5 +21,6 @@ export {
   credentialReviewStatuses,
   preparePayloadForExecution,
   exportPreflightPayload,
+  cloneLivePayloadForVaultEncrypt,
   summarizeSecretImport
 } from './preflightSecrets.mjs';

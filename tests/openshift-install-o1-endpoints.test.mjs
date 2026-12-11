@@ -138,7 +138,7 @@ test('validate: the valid disconnected fixture passes configuration; registry ti
   assertNoCredentials(JSON.stringify(json), 'validate disconnected (good)');
 });
 
-test('generate?mask=1 returns a preview with the secrets withheld; plain generate is unchanged', async () => {
+test('generate HTTP responses always withhold secrets (mask query optional)', async () => {
   const masked = await post('/api/openshift-agent/generate?mask=1', DISCONNECTED);
   assert.equal(masked.status, 200);
   assert.equal(masked.json.valid, true);
@@ -148,7 +148,8 @@ test('generate?mask=1 returns a preview with the secrets withheld; plain generat
 
   const plain = await post('/api/openshift-agent/generate', DISCONNECTED);
   assert.equal(plain.status, 200);
-  assert.ok(plain.json.installConfig.includes(PULL_SECRET_AUTH), 'the real file still carries the pull secret');
+  assertNoCredentials(plain.text, 'unmasked query still withholds');
+  assert.equal(plain.json.installConfig.includes(PULL_SECRET_AUTH), false);
 });
 
 test('generate: a failure returns errors only, never the normalized config', async () => {
@@ -176,25 +177,36 @@ test('download-sanitized: a ZIP with placeholders only, and the disconnected che
   assert.equal(refused.status, 400);
 });
 
-test('export-bundle: prepares files, starts nothing, keeps credentials owner-only', async () => {
+test('export-bundle: prepares credential-free files, starts nothing', async () => {
   const refused = await post('/api/openshift-agent/export-bundle', { ...DISCONNECTED, disconnected_registry: '', registry_mode: 'existing' });
   assert.equal(refused.status, 400);
   assert.equal(fs.existsSync(path.join(bundleDir, 'fixture-cluster')), false, 'a refused export writes nothing');
 
+  const secretsDenied = await post('/api/openshift-agent/export-bundle', {
+    ...DISCONNECTED,
+    registry_mode: 'existing',
+    include_secrets: true
+  });
+  assert.equal(secretsDenied.status, 403);
+  assert.equal(secretsDenied.json.code, 'credentials-export-disabled');
+
   const ok = await post('/api/openshift-agent/export-bundle', { ...DISCONNECTED, registry_mode: 'existing' });
   assert.equal(ok.status, 200, ok.text);
   assert.equal(ok.json.valid, true);
+  assert.equal(ok.json.credentials, 'withheld');
   assertNoCredentials(ok.text, 'export response');
   const dir = ok.json.bundle_dir;
   assert.ok(dir.startsWith(bundleDir));
-  for (const file of ['install-config.yaml', 'agent-config.yaml', 'imageset-config.yaml', 'FIELD_MANUAL.md', 'manifest.yaml', 'credentials/pull-secret.json']) {
+  for (const file of ['install-config.yaml', 'agent-config.yaml', 'imageset-config.yaml', 'FIELD_MANUAL.md', 'manifest.yaml', 'credentials/README.txt']) {
     assert.ok(fs.existsSync(path.join(dir, file)), file);
   }
+  assert.equal(fs.existsSync(path.join(dir, 'credentials/pull-secret.json')), false);
   const mode = (file) => fs.statSync(path.join(dir, file)).mode & 0o777;
-  assert.equal(mode('credentials/pull-secret.json'), 0o600);
-  assert.equal(mode('install-config.yaml'), 0o600, 'install-config.yaml embeds the pull secret');
+  assert.equal(mode('install-config.yaml'), 0o640);
   assert.equal(mode('agent-config.yaml'), 0o640);
-  assert.ok(fs.readFileSync(path.join(dir, 'install-config.yaml'), 'utf8').includes('imageContentSources:'));
+  const installConfig = fs.readFileSync(path.join(dir, 'install-config.yaml'), 'utf8');
+  assert.ok(installConfig.includes('imageContentSources:'));
+  assert.equal(installConfig.includes(PULL_SECRET_AUTH), false);
 });
 
 test('run: starting the installer is refused with a stable code, and nothing is written or executed', async () => {

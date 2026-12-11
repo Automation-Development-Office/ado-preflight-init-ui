@@ -32,11 +32,11 @@ test('no source file opens a native browser dialog (confirm / alert / prompt)', 
   assert.deepEqual(offenders, []);
 });
 
-test('the secrets download asks in the page, with a danger confirm button', () => {
+test('plaintext JSON With Secrets export is removed from the UI', () => {
   const app = read('App.jsx');
-  const handler = app.slice(app.indexOf('const downloadJson = async'), app.indexOf('const downloadLog'));
-  assert.match(handler, /await askConfirm\(\{[\s\S]*JSON_EXPORT_WITH_SECRETS_CONFIRM[\s\S]*danger: true/);
-  assert.doesNotMatch(handler, /window\.(confirm|alert|prompt)/);
+  assert.doesNotMatch(app, /Download JSON — With Secrets/);
+  assert.doesNotMatch(app, /const downloadJson = async/);
+  assert.match(app, /Download JSON — Without Secrets/);
   assert.match(app, /\{confirmDialogElement\}/);
 });
 

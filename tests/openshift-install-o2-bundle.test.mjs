@@ -78,8 +78,10 @@ test('bundle: the files on disk, the preview and the manifest agree byte for byt
   assert.ok(!('metadata' in doc) && !('storageConfig' in doc));
 });
 
-test('bundle: only install-config.yaml and credentials/ hold the credentials, and previews stay out of manifests/', async () => {
+test('bundle: export withholds credentials; previews stay out of manifests/', async () => {
   const exported = await post('/api/openshift-agent/export-bundle', { ...DISCONNECTED, registry_mode: 'existing' });
+  assert.equal(exported.status, 200, exported.text.slice(0, 300));
+  assert.equal(exported.json.credentials, 'withheld');
   const dir = exported.json.bundle_dir;
   const holders = [];
   const walk = (current) => {
@@ -91,8 +93,9 @@ test('bundle: only install-config.yaml and credentials/ hold the credentials, an
     }
   };
   walk(dir);
-  assert.deepEqual(holders.sort(), ['credentials/pull-secret.json', 'install-config.yaml']);
-  assert.equal((fs.statSync(path.join(dir, 'install-config.yaml')).mode & 0o777), 0o600);
+  assert.deepEqual(holders, [], `live credentials leaked into: ${holders.join(', ')}`);
+  assert.equal(fs.existsSync(path.join(dir, 'credentials/pull-secret.json')), false);
+  assert.ok(fs.existsSync(path.join(dir, 'credentials/README.txt')));
   const manifests = fs.existsSync(path.join(dir, 'manifests')) ? fs.readdirSync(path.join(dir, 'manifests'), { recursive: true }) : [];
   assert.ok(!manifests.some((name) => /idms|itms|ImageDigestMirrorSet|ImageTagMirrorSet/i.test(String(name))));
 });

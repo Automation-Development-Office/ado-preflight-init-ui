@@ -11,7 +11,9 @@ import {
 } from '../src/aapInstallComponents.mjs';
 import { applyQuickDraft } from '../src/quickActionDraft.mjs';
 import { buildOperationRecap, applyQuickOperationIntent } from '../src/quickOperationRecap.mjs';
-import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets } from '../src/preflightExport.mjs';
+import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets,
+  cloneLivePayloadForVaultEncrypt
+} from '../src/preflightExport.mjs';
 import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mjs';
 
 const installTarget = () => 'openshift';
@@ -194,7 +196,7 @@ test('draft Next → Review keeps storage and Hub S3 settings (applyQuickDraft)'
   assert.equal(recap.missing.includes('AAP storage class'), false);
   assert.match(recap.lines.join('\n'), /Default Storage Class: nfs-csi/);
 
-  const withSecrets = exportPreflightPayload(applied, { includeSecrets: true });
+  const withSecrets = cloneLivePayloadForVaultEncrypt(applied);
   assert.equal(withSecrets.component_config.aap.storage, 'nfs-csi');
   const roundTrip = holdLiveSecrets(mergeProtectingSecrets({}, withSecrets), {});
   assert.equal(roundTrip.component_config.aap.storage, 'nfs-csi');

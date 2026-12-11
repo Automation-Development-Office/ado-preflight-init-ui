@@ -18,16 +18,17 @@
     "check:autoshift-render": "node scripts/validate-autoshift-render.mjs"
   },
   "dependencies": {
+    "@patternfly/react-core": "latest",
+    "@patternfly/react-icons": "latest",
     "@vitejs/plugin-react": "latest",
     "@xterm/addon-fit": "latest",
     "@xterm/addon-web-links": "latest",
     "@xterm/xterm": "latest",
-    "vite": "latest",
+    "@zip.js/zip.js": "2.25.1",
+    "express": "latest",
     "react": "latest",
     "react-dom": "latest",
-    "@patternfly/react-core": "latest",
-    "@patternfly/react-icons": "latest",
-    "express": "latest",
+    "vite": "latest",
     "ws": "latest"
   },
   "optionalDependencies": {

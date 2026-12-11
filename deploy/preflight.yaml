@@ -63,8 +63,9 @@ spec:
           env:
             - name: PORT
               value: "8080"
+            # Interactive Pod Terminal retired for hardened builds (override only for lab debug).
             - name: ADO_PREFLIGHT_TERMINAL_ENABLED
-              value: "${ADO_PREFLIGHT_TERMINAL_ENABLED:-true}"
+              value: "${ADO_PREFLIGHT_TERMINAL_ENABLED}"
             # Run History (sanitized logs, redacted config, result, metadata) lives on the
             # workspace PVC so it survives pod replacement. Group access lets a later pod with a
             # different arbitrary UID (same group 0) still read it.
@@ -74,15 +75,32 @@ spec:
               value: "true"
             - name: ADO_PREFLIGHT_HISTORY_GROUP_ACCESS
               value: "true"
-            # Installation workspaces (ISO, installer state, auth) and managed tools on the
-            # same PVC — separate from Run History. PREFLIGHT_ISO_PERSISTENT must be explicit;
-            # an absolute path alone does not imply durability.
+            # Installation workspaces (ISO, installer state, work/auth credentials) and managed
+            # tools on the same PVC — separate from Run History. PREFLIGHT_ISO_PERSISTENT must be
+            # explicit; an absolute path alone does not imply durability.
             - name: PREFLIGHT_ISO_DIR
               value: /workspace/installations
             - name: PREFLIGHT_ISO_PERSISTENT
               value: "true"
             - name: PREFLIGHT_TOOLS_DIR
               value: /workspace/install-tools
+            # Credential-protection bind (scrypt hash + adoptions) on the workspace PVC.
+            # Directory modes: app uses 0700/0600 via safeFs; PVC must be writable by arbitrary UID (GID 0).
+            - name: PREFLIGHT_AUTH_DIR
+              value: /workspace/preflight-auth
+            - name: ADO_PREFLIGHT_AUTH_DIR
+              value: /workspace/preflight-auth
+            - name: PREFLIGHT_AUTH_PERSISTENT
+              value: "true"
+            # Edge Route TLS: honor X-Forwarded-Proto only from trusted router/SDN peers.
+            # Set PREFLIGHT_TRUSTED_PROXY_CIDRS at apply time (router/SDN CIDRs). Empty CIDR
+            # list means forwarded-proto is not trusted — configure before exposing the Route.
+            - name: PREFLIGHT_BEHIND_TLS_PROXY
+              value: "${PREFLIGHT_BEHIND_TLS_PROXY}"
+            - name: PREFLIGHT_TRUSTED_ORIGIN
+              value: "${PREFLIGHT_TRUSTED_ORIGIN}"
+            - name: PREFLIGHT_TRUSTED_PROXY_CIDRS
+              value: "${PREFLIGHT_TRUSTED_PROXY_CIDRS}"
           volumeMounts:
             - name: workspace
               mountPath: /workspace

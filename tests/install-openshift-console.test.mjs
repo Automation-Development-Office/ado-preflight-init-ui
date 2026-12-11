@@ -200,6 +200,7 @@ test('App.jsx reuses Bootstrap Console for Install OpenShift Step 6', () => {
   assert.match(app, /data-testid=\{installOpenShiftOwned \? 'install-openshift-step6' : 'bootstrap-console-step6'\}/);
   assert.match(app, /ADO Bootstrap Console/);
   assert.match(app, /InstallIsoConsole/);
+  assert.match(app, /InstallMonitorTerminal/);
   assert.match(app, /buildInstallOpenShiftExecutionSummary/);
   assert.match(app, /handleInstallConsoleSnapshot/);
   // Step 6 uses the shared Bootstrap Console title, not a parallel Install OpenShift chrome card

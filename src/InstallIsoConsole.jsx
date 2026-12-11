@@ -2,11 +2,15 @@
  * O5.2 / O5.2.2 — Install OpenShift execution body for the shared Bootstrap Console.
  * Renders installation stages + completion guidance. Primary actions live in the
  * shared console toolbar; this body must not duplicate Generate / Download / Start monitoring.
+ *
+ * High-frequency monitor logs stay in installMonitorLogStore + InstallMonitorTerminal —
+ * App.jsx receives lifecycle snapshots only (no continuous logText / setPreview).
  */
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Button, Spinner } from '@patternfly/react-core';
 import { agentRequestBody, agentApiErrors, startBrowserFileDownload } from './installOpenShiftOps.mjs';
 import InstallOpenShiftOperations from './InstallOpenShiftOperations.jsx';
+import { ClusterAccessPanel } from './ClusterAccessPanel.jsx';
 import { useConfirmDialog } from './useConfirmDialog.jsx';
 import {
   buildInstallStageRows,
@@ -15,6 +19,17 @@ import {
   resolveInstallOpenShiftPrimaryAction,
   INSTALL_PRIMARY
 } from './installOpenShiftConsole.mjs';
+import {
+  shouldContinueInstallPoll,
+  stripJobLogsForSnapshot,
+  nextPollDelayMs
+} from './installMonitorClient.mjs';
+import { CLIENT_MONITOR_LOG } from './installMonitorCatalog.mjs';
+import {
+  applyInstallMonitorLogDelta,
+  publishInstallMonitorLifecycle,
+  resetInstallMonitorLog
+} from './installMonitorLogStore.mjs';
 
 export default function InstallIsoConsole({
   getBody,
@@ -33,76 +48,208 @@ export default function InstallIsoConsole({
   const [busy, setBusy] = useState('');
   const [downloadInitiated, setDownloadInitiated] = useState(false);
   const [expanded, setExpanded] = useState(true);
-  const pollRef = useRef(null);
+  const pollTimerRef = useRef(null);
+  const pollAbortRef = useRef(null);
+  const pollGenRef = useRef(0);
+  const inFlightStatusRef = useRef(false);
+  const logCursorRef = useRef('0:0:0');
+  const activeInstallIdRef = useRef('');
+  const failureStreakRef = useRef(0);
+  const assessAbortRef = useRef(null);
+  const jobRef = useRef(null);
+  const assessmentRef = useRef(null);
+  const busyRef = useRef('');
+  const downloadInitiatedRef = useRef(false);
+  const errorRef = useRef('');
   const onSnapshotRef = useRef(onSnapshot);
   onSnapshotRef.current = onSnapshot;
+  jobRef.current = job;
+  assessmentRef.current = assessment;
+  busyRef.current = busy;
+  downloadInitiatedRef.current = downloadInitiated;
+  errorRef.current = error;
   const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog();
   const body = useCallback(() => agentRequestBody(getBody(), disconnected), [getBody, disconnected]);
 
-  const stopPoll = () => {
-    if (pollRef.current) {
-      clearInterval(pollRef.current);
-      pollRef.current = null;
+  const stopPoll = useCallback(() => {
+    pollGenRef.current += 1;
+    if (pollTimerRef.current) {
+      clearTimeout(pollTimerRef.current);
+      pollTimerRef.current = null;
     }
-  };
+    if (pollAbortRef.current) {
+      try { pollAbortRef.current.abort(); } catch { /* ignore */ }
+      pollAbortRef.current = null;
+    }
+    inFlightStatusRef.current = false;
+  }, []);
 
   const actionsRef = useRef({});
 
   const publish = useCallback((nextJob, nextAssessment, nextBusy, nextError, nextDownloadInitiated) => {
     if (!onSnapshotRef.current) return;
+    const safeJob = stripJobLogsForSnapshot(nextJob);
     const rows = buildInstallStageRows({
-      job: nextJob,
+      job: safeJob,
       assessment: nextAssessment,
-      monitor: nextJob?.monitor,
-      verification: nextJob?.verification,
+      monitor: safeJob?.monitor,
+      verification: safeJob?.verification,
       media
     });
+    const primary = resolveInstallOpenShiftPrimaryAction({
+      job: safeJob,
+      assessment: nextAssessment,
+      monitor: safeJob?.monitor,
+      verification: safeJob?.verification,
+      busy: nextBusy,
+      downloadInitiated: nextDownloadInitiated,
+      media
+    });
+    // Lifecycle only — never push installer DEBUG text into App preview state.
     onSnapshotRef.current({
-      job: nextJob,
+      job: safeJob,
       assessment: nextAssessment,
       rows,
       currentStage: currentInstallStage(rows),
-      primary: resolveInstallOpenShiftPrimaryAction({
-        job: nextJob,
-        assessment: nextAssessment,
-        monitor: nextJob?.monitor,
-        verification: nextJob?.verification,
-        busy: nextBusy,
-        downloadInitiated: nextDownloadInitiated,
-        media
-      }),
-      logText: nextJob?.monitor?.logTail || nextJob?.logTail || '',
+      primary,
+      logText: undefined,
       error: nextError || '',
-      persistence: nextJob?.persistence || null,
+      persistence: safeJob?.persistence || null,
       downloadInitiated: nextDownloadInitiated,
       actions: actionsRef.current,
       media
     });
   }, [media]);
 
+  const syncMonitorStore = useCallback((nextJob) => {
+    if (!nextJob?.installationId) return;
+    publishInstallMonitorLifecycle({
+      installationId: nextJob.installationId,
+      startedAt: nextJob.monitor?.startedAt || nextJob.createdAt || null,
+      monitorActive: Boolean(nextJob.monitor?.active) || nextJob.state === 'generating',
+      monitorStatus: nextJob.monitor?.status || nextJob.state || 'idle',
+      stage: nextJob.monitor?.stage || null,
+      command: nextJob.monitor?.command || null
+    });
+  }, []);
+
+  const fetchLogDelta = useCallback(async (installationId, signal) => {
+    const cursor = logCursorRef.current || '0:0:0';
+    const res = await fetch(
+      `/api/openshift-agent/iso/${encodeURIComponent(installationId)}/logs?cursor=${encodeURIComponent(cursor)}`,
+      { signal }
+    );
+    const json = await res.json();
+    if (!json?.ok) return;
+    if (activeInstallIdRef.current && activeInstallIdRef.current !== installationId) return;
+    logCursorRef.current = json.cursor || cursor;
+    applyInstallMonitorLogDelta(json);
+  }, []);
+
+  const schedulePoll = useCallback((installationId) => {
+    const id = String(installationId || '');
+    if (!id) return;
+    stopPoll();
+    activeInstallIdRef.current = id;
+    const gen = pollGenRef.current;
+
+    const run = async () => {
+      if (gen !== pollGenRef.current) return;
+      if (inFlightStatusRef.current) return;
+      inFlightStatusRef.current = true;
+      const ac = new AbortController();
+      pollAbortRef.current = ac;
+      let nextJob = jobRef.current;
+      try {
+        const res = await fetch(`/api/openshift-agent/iso/status/${encodeURIComponent(id)}`, { signal: ac.signal });
+        const json = await res.json();
+        if (gen !== pollGenRef.current) return;
+        if (activeInstallIdRef.current !== id) return;
+        if (json?.ok) {
+          failureStreakRef.current = 0;
+          nextJob = json;
+          setJob(json);
+          syncMonitorStore(json);
+          try {
+            await fetchLogDelta(id, ac.signal);
+          } catch {
+            /* log delta is best-effort; status already applied */
+          }
+          if (['complete', 'failed', 'cancelled'].includes(json.state) && !json.monitor?.active
+            && json.verification?.status !== 'running') {
+            setBusy((prev) => (prev === 'generate' ? '' : prev));
+          }
+        } else {
+          failureStreakRef.current += 1;
+        }
+      } catch (err) {
+        if (err?.name === 'AbortError') return;
+        failureStreakRef.current += 1;
+      } finally {
+        inFlightStatusRef.current = false;
+        pollAbortRef.current = null;
+      }
+
+      if (gen !== pollGenRef.current) return;
+      if (!shouldContinueInstallPoll(nextJob)) {
+        stopPoll();
+        return;
+      }
+      const delay = nextPollDelayMs(failureStreakRef.current);
+      pollTimerRef.current = setTimeout(run, delay);
+    };
+
+    pollTimerRef.current = setTimeout(run, 0);
+  }, [fetchLogDelta, stopPoll, syncMonitorStore]);
+
   const refreshAssessment = useCallback(async () => {
+    if (assessAbortRef.current) {
+      try { assessAbortRef.current.abort(); } catch { /* ignore */ }
+    }
+    const ac = new AbortController();
+    assessAbortRef.current = ac;
     try {
       const res = await fetch('/api/openshift-agent/iso/assess', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...body(), media, fingerprint })
+        body: JSON.stringify({ ...body(), media, fingerprint }),
+        signal: ac.signal
       });
       const json = await res.json();
+      if (ac.signal.aborted) return;
       setAssessment(json);
       const nextError = json.ok ? '' : (json.message || agentApiErrors(JSON.stringify(json), res.status)[0]);
       setError(nextError);
-      publish(job, json, busy, nextError, downloadInitiated);
-    } catch {
+      publish(jobRef.current, json, busyRef.current, nextError, downloadInitiatedRef.current);
+    } catch (err) {
+      if (err?.name === 'AbortError') return;
       const nextError = media === 'pxe'
         ? 'PXE readiness could not be assessed.'
         : 'ISO readiness could not be assessed.';
       setError(nextError);
-      publish(job, assessment, busy, nextError, downloadInitiated);
+      publish(jobRef.current, assessmentRef.current, busyRef.current, nextError, downloadInitiatedRef.current);
     }
-  }, [body, media, fingerprint, job, busy, assessment, publish, downloadInitiated]);
+  }, [body, media, fingerprint, publish]);
 
-  useEffect(() => { refreshAssessment(); }, [refreshAssessment]);
-  useEffect(() => () => stopPoll(), []);
+  // Assess only when configuration / media / tools change — never on monitor job ticks.
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      refreshAssessment();
+    }, CLIENT_MONITOR_LOG.assessDebounceMs);
+    return () => {
+      clearTimeout(timer);
+      if (assessAbortRef.current) {
+        try { assessAbortRef.current.abort(); } catch { /* ignore */ }
+      }
+    };
+  }, [refreshAssessment, toolsEpoch, disconnected]);
+
+  useEffect(() => () => {
+    stopPoll();
+    if (assessAbortRef.current) {
+      try { assessAbortRef.current.abort(); } catch { /* ignore */ }
+    }
+  }, [stopPoll]);
 
   // Switching media must not delete prior workspaces; clear only the in-console job view when media differs.
   useEffect(() => {
@@ -113,24 +260,14 @@ export default function InstallIsoConsole({
       if (!current.media || current.media === media) return current;
       return null;
     });
+    logCursorRef.current = '0:0:0';
+    resetInstallMonitorLog('');
   }, [media]);
 
   const pollStatus = (installationId) => {
-    stopPoll();
-    pollRef.current = setInterval(async () => {
-      try {
-        const res = await fetch(`/api/openshift-agent/iso/status/${encodeURIComponent(installationId)}`);
-        const json = await res.json();
-        if (json?.ok) {
-          // setJob triggers the publish effect; do not publish twice per poll.
-          setJob(json);
-          if (['complete', 'failed', 'cancelled'].includes(json.state) && !json.monitor?.active
-            && json.verification?.status !== 'running') {
-            setBusy((prev) => (prev === 'generate' ? '' : prev));
-          }
-        }
-      } catch { /* keep polling */ }
-    }, 1500);
+    logCursorRef.current = '0:0:0';
+    resetInstallMonitorLog(installationId);
+    schedulePoll(installationId);
   };
 
   useEffect(() => {
@@ -279,7 +416,12 @@ export default function InstallIsoConsole({
     try {
       const res = await fetch(`/api/openshift-agent/iso/${encodeURIComponent(job.installationId)}/monitor/stop`, { method: 'POST' });
       const json = await res.json();
-      if (json?.ok || json?.installationId) setJob(json);
+      if (json?.ok || json?.installationId) {
+        setJob(json);
+        syncMonitorStore(json);
+        if (shouldContinueInstallPoll(json)) schedulePoll(json.installationId);
+        else stopPoll();
+      }
     } catch { /* ignore */ }
     setBusy('');
   };
@@ -297,27 +439,13 @@ export default function InstallIsoConsole({
         return;
       }
       setJob(json);
+      syncMonitorStore(json);
+      if (shouldContinueInstallPoll(json)) schedulePoll(json.installationId);
       setBusy('');
     } catch {
       setError('Cluster verification could not be started.');
       setBusy('');
     }
-  };
-
-  const downloadSecret = async (kind) => {
-    if (!job?.installationId) return;
-    const res = await fetch(`/api/openshift-agent/iso/${encodeURIComponent(job.installationId)}/artifact/${encodeURIComponent(kind)}`);
-    if (!res.ok) {
-      setError(agentApiErrors(await res.text(), res.status)[0]);
-      return;
-    }
-    const blob = await res.blob();
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = kind === 'kubeconfig' ? 'kubeconfig' : 'kubeadmin-password';
-    link.click();
-    URL.revokeObjectURL(url);
   };
 
   actionsRef.current = {
@@ -330,8 +458,6 @@ export default function InstallIsoConsole({
     startMonitoring: () => startMonitoring({ resume: job?.monitor?.status === 'stopped' }),
     stopMonitoring,
     verify,
-    downloadKubeconfig: () => downloadSecret('kubeconfig'),
-    downloadKubeadminPassword: () => downloadSecret('kubeadmin-password'),
     runPrimary: async (phase) => {
       if (phase === INSTALL_PRIMARY.generate_iso) return generate();
       if (phase === INSTALL_PRIMARY.download_iso) {
@@ -587,16 +713,6 @@ export default function InstallIsoConsole({
             Verify cluster
           </Button>
         )}
-        {job?.monitor?.status === 'complete' && (
-          <>
-            <Button variant="link" isInline data-testid="install-iso-kubeconfig" onClick={() => downloadSecret('kubeconfig')}>
-              Download kubeconfig
-            </Button>
-            <Button variant="link" isInline data-testid="install-iso-kubeadmin" onClick={() => downloadSecret('kubeadmin-password')}>
-              Download kubeadmin password
-            </Button>
-          </>
-        )}
       </div>
       {(job?.monitor?.active || job?.monitor?.status === 'stopped' || job?.monitor?.status === 'complete') && (
         <div style={{ marginTop: 6, fontSize: 12, color: mutedTextColor }}>
@@ -619,6 +735,25 @@ export default function InstallIsoConsole({
           {summary.warnings?.length ? <div>Warnings: {summary.warnings.join('; ')}</div> : null}
         </div>
       )}
+
+      {job?.installationId && (job?.clusterAccess || job?.monitor?.status === 'complete' || job?.state === 'complete') ? (
+        <ClusterAccessPanel
+          job={job}
+          mutedTextColor={mutedTextColor}
+          borderColor={borderColor}
+          onStatusRefresh={async () => {
+            const id = job.installationId;
+            if (!id) return;
+            try {
+              const res = await fetch(`/api/openshift-agent/iso/status/${encodeURIComponent(id)}`);
+              const json = await res.json();
+              if (json?.ok) setJob(json);
+            } catch {
+              /* best-effort refresh after credential download/removal */
+            }
+          }}
+        />
+      ) : null}
 
       {(error || (assessment && assessment.ok === false && Array.isArray(assessment.errors) && assessment.errors.length > 0)) && (
         <div role="alert" data-testid="install-iso-error" style={{ marginTop: 8, color: '#c9190b', fontSize: 13 }}>

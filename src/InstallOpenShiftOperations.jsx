@@ -60,7 +60,6 @@ export default function InstallOpenShiftOperations({
   const [bundle, setBundle] = useState(null);
   const [notice, setNotice] = useState('');
   const [prerequisites, setPrerequisites] = useState(null);
-  const [includeSecrets, setIncludeSecrets] = useState(false);
   const bodyKey = JSON.stringify(agentRequestBody(getBody(), disconnected));
   const ranAuto = useRef(false);
 
@@ -183,27 +182,23 @@ export default function InstallOpenShiftOperations({
     }
   };
 
-  // O3: one ZIP built in memory from the same generate result. Credentials only when the box is ticked.
+  // O3: credential-free handoff ZIP only (Phase 1 security hardening).
   const downloadHandoff = async () => {
     setBusy('handoff');
     setNotice('');
-    const withCredentials = includeSecrets === true;
     try {
-      const blob = await post('/api/openshift-agent/handoff-bundle', { ...body(), include_secrets: withCredentials }, { blob: true });
+      const blob = await post('/api/openshift-agent/handoff-bundle', { ...body(), include_secrets: false }, { blob: true });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
       link.href = url;
       const safeName = String(clusterName || 'openshift').replace(/[^A-Za-z0-9._-]/g, '-') || 'openshift';
-      link.download = `${safeName}-installation-handoff${withCredentials ? '-with-credentials' : '-no-credentials'}.zip`;
+      link.download = `${safeName}-installation-handoff-no-credentials.zip`;
       link.click();
       URL.revokeObjectURL(url);
-      setNotice(withCredentials
-        ? 'Downloaded the handoff bundle WITH credentials. It holds your pull secret and SSH public key: store it like a password and delete it when the boot media is built. The box is cleared, so the next download is without credentials unless you tick it again. Nothing was started.'
-        : 'Downloaded the handoff bundle without credentials. Nothing was started.');
+      setNotice('Downloaded the handoff bundle without credentials. Nothing was started.');
     } catch (err) {
       setValidation({ valid: false, errors: err.errors || [err.message], warnings: [], key: bodyKey });
     } finally {
-      setIncludeSecrets(false);
       setBusy('');
     }
   };
@@ -334,8 +329,7 @@ export default function InstallOpenShiftOperations({
         <InstallHandoffPanels
           handoff={handoff}
           busy={busy === 'handoff'}
-          includeSecrets={includeSecrets}
-          onIncludeSecrets={setIncludeSecrets}
+          includeSecrets={false}
           onDownloadBundle={downloadHandoff}
           idPrefix={idPrefix}
           mutedTextColor={mutedTextColor}

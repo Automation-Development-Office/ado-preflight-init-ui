@@ -1,4 +1,5 @@
-import React from 'react';
+import React, { useState } from 'react';
+import { ExpandableSection } from '@patternfly/react-core';
 
 /**
  * Step 6: a short, plain message when the console is not showing the current draft's run.
@@ -7,6 +8,10 @@ import React from 'react';
  *             the earlier run is one click away.
  *   history   the user opened the earlier run on purpose. Back to the draft is one click.
  *   running   a run is executing for an earlier configuration. It is never hidden.
+ *
+ * Collapsed by default so Installation progress stays the focus. Title and short description stay
+ * visible; the previous/current comparison and actions expand on demand. Expansion state is local
+ * and is never driven by polling or monitoring updates.
  *
  * No JSON, no component maps, no fingerprints. The field-by-field differences are behind "View
  * changes". Props are plain text and callbacks, so nothing here can read a credential.
@@ -24,6 +29,8 @@ export default function PriorRunNotice({
   borderColor,
   isDark
 }) {
+  const [expanded, setExpanded] = useState(false);
+
   if (!mode || !comparison) return null;
   const copy = {
     'new-run': {
@@ -70,6 +77,7 @@ export default function PriorRunNotice({
       role="status"
       data-testid={copy.testId}
       data-mode={mode}
+      data-expanded={expanded ? 'true' : 'false'}
       style={{
         margin: '8px 0 10px',
         padding: '10px 12px',
@@ -79,45 +87,54 @@ export default function PriorRunNotice({
         color: textColor
       }}
     >
-      <div style={{ fontWeight: 700, marginBottom: 2 }}>{copy.title}</div>
-      <p style={{ margin: '0 0 8px', fontSize: 13 }}>{copy.body}</p>
-      <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap' }} data-testid="prior-run-comparison">
-        {cell('Previous run', comparison.previous, comparison.previous.status === 'Completed' ? 'good' : 'neutral')}
-        {cell('Current configuration', comparison.current, 'neutral')}
-      </div>
-      <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
-        {mode === 'new-run' && onViewPrevious && (
-          <button type="button" className="pf-v6-c-button pf-m-link pf-m-inline" data-testid="prior-run-view" onClick={onViewPrevious}>
-            View previous run
-          </button>
+      <ExpandableSection
+        isExpanded={expanded}
+        onToggle={(_, next) => setExpanded(Boolean(next))}
+        toggleContent={(
+          <span data-testid="prior-run-notice-toggle" style={{ display: 'block', textAlign: 'left' }}>
+            <span style={{ fontWeight: 700, display: 'block', marginBottom: 2 }}>{copy.title}</span>
+            <span style={{ fontSize: 13, fontWeight: 400, display: 'block' }}>{copy.body}</span>
+          </span>
         )}
-        {mode === 'history' && onBackToDraft && (
-          <button type="button" className="pf-v6-c-button pf-m-secondary" data-testid="prior-run-back" onClick={onBackToDraft}>
-            Back to current configuration
-          </button>
+      >
+        <div style={{ display: 'flex', gap: 28, flexWrap: 'wrap', marginTop: 4 }} data-testid="prior-run-comparison">
+          {cell('Previous run', comparison.previous, comparison.previous.status === 'Completed' ? 'good' : 'neutral')}
+          {cell('Current configuration', comparison.current, 'neutral')}
+        </div>
+        <div style={{ display: 'flex', gap: 10, alignItems: 'center', flexWrap: 'wrap', marginTop: 8 }}>
+          {mode === 'new-run' && onViewPrevious && (
+            <button type="button" className="pf-v6-c-button pf-m-link pf-m-inline" data-testid="prior-run-view" onClick={onViewPrevious}>
+              View previous run
+            </button>
+          )}
+          {mode === 'history' && onBackToDraft && (
+            <button type="button" className="pf-v6-c-button pf-m-secondary" data-testid="prior-run-back" onClick={onBackToDraft}>
+              Back to current configuration
+            </button>
+          )}
+          {mode !== 'running' && onReview && (
+            <button type="button" className="pf-v6-c-button pf-m-link pf-m-inline" data-testid="prior-run-review" onClick={onReview}>
+              Review &amp; Validate
+            </button>
+          )}
+        </div>
+        {mode === 'history' && (
+          <p style={{ margin: '6px 0 0', fontSize: 12, color: mutedTextColor }}>
+            To execute your new configuration, return to Review &amp; Validate and start a new run.
+          </p>
         )}
-        {mode !== 'running' && onReview && (
-          <button type="button" className="pf-v6-c-button pf-m-link pf-m-inline" data-testid="prior-run-review" onClick={onReview}>
-            Review &amp; Validate
-          </button>
+        {changes.length > 0 && (
+          <details style={{ marginTop: 6 }} data-testid="prior-run-changes">
+            <summary style={{ cursor: 'pointer', fontSize: 12, color: mutedTextColor }}>View changes</summary>
+            <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12, color: mutedTextColor }}>
+              {changes.map((change) => (
+                <li key={change.key}><strong>{change.label}</strong>: {change.text}</li>
+              ))}
+            </ul>
+            {runId ? <p style={{ margin: '6px 0 0', fontSize: 12, color: mutedTextColor }}>Run {runId}</p> : null}
+          </details>
         )}
-      </div>
-      {mode === 'history' && (
-        <p style={{ margin: '6px 0 0', fontSize: 12, color: mutedTextColor }}>
-          To execute your new configuration, return to Review &amp; Validate and start a new run.
-        </p>
-      )}
-      {changes.length > 0 && (
-        <details style={{ marginTop: 6 }} data-testid="prior-run-changes">
-          <summary style={{ cursor: 'pointer', fontSize: 12, color: mutedTextColor }}>View changes</summary>
-          <ul style={{ margin: '6px 0 0', paddingLeft: 18, fontSize: 12, color: mutedTextColor }}>
-            {changes.map((change) => (
-              <li key={change.key}><strong>{change.label}</strong>: {change.text}</li>
-            ))}
-          </ul>
-          {runId ? <p style={{ margin: '6px 0 0', fontSize: 12, color: mutedTextColor }}>Run {runId}</p> : null}
-        </details>
-      )}
+      </ExpandableSection>
     </div>
   );
 }

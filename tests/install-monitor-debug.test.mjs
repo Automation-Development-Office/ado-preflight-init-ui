@@ -266,18 +266,25 @@ test('ISO + PXE monitoring: DEBUG args, stream, auto transitions, heartbeat, red
     assert.equal(finished.monitor.status, 'complete');
     assert.equal(finished.monitor.bootstrapComplete, true);
     assert.match(finished.monitor.command || '', /--log-level=debug/);
-    assert.match(finished.monitor.logTail || '', /openshift-install agent wait-for/);
-    assert.match(finished.monitor.logTail || '', /--log-level=debug/);
-    assert.equal((finished.monitor.logTail || '').includes('super-secret-value'), false);
-    assert.match(finished.monitor.logTail || '', /\[redacted\]/);
-    assert.match(finished.monitor.logTail || '', /partial-|bootstrap|install/i);
+    // Status payloads no longer embed logTail; incremental API serves the console.
+    assert.equal(finished.monitor.logTail || '', '');
+    assert.equal(finished.logTail || '', '');
+    assert.equal(finished.logs?.incremental, true);
+
+    const logs = await service.getConsoleLogs(installationId, { cursor: '0:0:0' });
+    assert.equal(logs.ok, true, JSON.stringify(logs));
+    assert.match(logs.chunk || '', /openshift-install agent wait-for/);
+    assert.match(logs.chunk || '', /--log-level=debug/);
+    assert.equal((logs.chunk || '').includes('super-secret-value'), false);
+    assert.match(logs.chunk || '', /\[redacted\]/);
+    assert.match(logs.chunk || '', /partial-|bootstrap|install/i);
     assert.ok(
       ['healthy', 'degraded', 'incomplete'].includes(finished.verification.status),
       `${media} verify status=${finished.verification.status}`
     );
 
     if (media === 'iso') {
-      assert.match(finished.monitor.logTail || '', /\[preflight-heartbeat\]/);
+      assert.match(logs.chunk || '', /\[preflight-heartbeat\]/);
     }
 
     await fsp.rm(root, { recursive: true, force: true });

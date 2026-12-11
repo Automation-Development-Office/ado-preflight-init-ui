@@ -17,6 +17,7 @@ import {
   preparePayloadForExecution,
   secretPresenceLabel,
   exportPreflightPayload,
+  cloneLivePayloadForVaultEncrypt,
   summarizeSecretImport
 } from '../src/preflightSecrets.mjs';
 
@@ -236,7 +237,7 @@ test('full-secret export then import round-trips non-secrets and restores secret
   assert.equal(overLive.openshift.oauth_rhbk.client_id, 'ocp');
 
   // Explicit "export with secrets" is the raw payload — never re-scrub placeholders into it.
-  const exported = exportPreflightPayload(live, { includeSecrets: true });
+  const exported = cloneLivePayloadForVaultEncrypt(live);
   assert.equal(exported._scrubbed, undefined);
   assert.equal(exported.git.token, 'pat-live');
   assert.equal(exported.component_config.satellite.password, 'sat-live');
@@ -272,7 +273,7 @@ test('exportPreflightPayload redacted marks scrubbed; with-secrets never does', 
   const redacted = exportPreflightPayload(live, { includeSecrets: false });
   assert.equal(redacted._scrubbed, true);
   assert.equal(redacted.git.token, '[redacted]');
-  const full = exportPreflightPayload(live, { includeSecrets: true });
+  const full = cloneLivePayloadForVaultEncrypt(live);
   assert.equal(full._scrubbed, undefined);
   assert.equal(full.git.token, 'keep');
 });
@@ -282,10 +283,10 @@ test('full-secret import over existing session replaces with file values exactly
     git: { token: 'old-pat' },
     aap: { vault_password: 'old-vault', oauth_token: 'old-tok' }
   };
-  const incoming = exportPreflightPayload({
+  const incoming = cloneLivePayloadForVaultEncrypt({
     git: { token: 'new-pat' },
     aap: { vault_password: 'new-vault', oauth_token: 'new-tok', organization: 'DEV' }
-  }, { includeSecrets: true });
+  });
   const merged = holdLiveSecrets(mergeProtectingSecrets({}, incoming), existing);
   assert.equal(merged.git.token, 'new-pat');
   assert.equal(merged.aap.vault_password, 'new-vault');
@@ -364,11 +365,18 @@ test('nested component credentials survive full-secret round-trip', () => {
       satellite: { password: 'sat-secret' }
     }
   };
-  const exported = exportPreflightPayload(live, { includeSecrets: true });
+  const exported = cloneLivePayloadForVaultEncrypt(live);
   const imported = holdLiveSecrets(exported, {});
   assert.equal(imported.component_config.rhbk.admin_password, 'rhbk-secret');
   assert.equal(imported.component_config.quay.config_password, 'quay-secret');
   assert.equal(imported.component_config.satellite.password, 'sat-secret');
   const scrubbed = exportPreflightPayload(live, { includeSecrets: false });
   assert.equal(scrubbed.component_config.rhbk.admin_password, '[redacted]');
+});
+
+test('exportPreflightPayload rejects includeSecrets true', () => {
+  assert.throws(
+    () => exportPreflightPayload({ aap: { oauth_token: 'x' } }, { includeSecrets: true }),
+    (err) => err && err.code === 'plaintext-secret-export-disabled'
+  );
 });

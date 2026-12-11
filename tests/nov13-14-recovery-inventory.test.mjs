@@ -30,7 +30,8 @@ import {
 import {
   gitPersonalAccessTokenRequirement,
   listRequiredSecretGaps,
-  hasConfiguredSecret
+  hasConfiguredSecret,
+  cloneLivePayloadForVaultEncrypt
 } from '../src/preflightSecrets.mjs';
 import { operationReviewCanContinue, isInstallConfigureOperation } from '../src/quickOperationRecap.mjs';
 import {
@@ -105,14 +106,11 @@ test('Git defaults: auto_push on, skip TLS on; PAT only when auto_push', () => {
   );
 });
 
-test('JSON Download: With Secrets first; With Secrets restores PAT', () => {
-  assert.equal(JSON_DOWNLOAD_MENU_ORDER[0].includeSecrets, true);
-  assert.equal(JSON_DOWNLOAD_MENU_ORDER[1].includeSecrets, false);
-  assert.match(app, /Download JSON — With Secrets/);
-  assert.match(app, /JSON_EXPORT_WITH_SECRETS_CONFIRM/);
-  const withIdx = app.indexOf('Download JSON — With Secrets');
-  const withoutIdx = app.indexOf('Download JSON — Without Secrets');
-  assert.ok(withIdx > 0 && withoutIdx > withIdx);
+test('JSON Download: sanitized export only; library With Secrets still restores PAT for import tests', () => {
+  assert.equal(JSON_DOWNLOAD_MENU_ORDER[0].includeSecrets, false);
+  assert.equal(JSON_DOWNLOAD_MENU_ORDER.length, 1);
+  assert.doesNotMatch(app, /Download JSON — With Secrets/);
+  assert.match(app, /Download JSON — Without Secrets/);
 
   const live = {
     git: { token: 'glpat-INVENTORY', auto_push: true },
@@ -129,7 +127,7 @@ test('JSON Download: With Secrets first; With Secrets restores PAT', () => {
     },
     pre_installs: { install_aap: true }
   };
-  const file = buildJsonExportPayload(live, { includeSecrets: true });
+  const file = cloneLivePayloadForVaultEncrypt(live);
   const { data } = applyImportedCredentialPipeline({
     defaults: { git: { token: '' }, aap: {}, openshift: {}, component_config: { aap: {} } },
     normalized: file,

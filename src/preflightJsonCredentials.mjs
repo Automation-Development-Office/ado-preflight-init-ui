@@ -1,14 +1,15 @@
 /**
  * JSON export/import credential policy for Preflight Init.
  *
- * Two export modes:
- * - With Secrets (full backup): plaintext credentials; UI must confirm first.
- * - Without Secrets (safe): [redacted] placeholders; never restores secrets alone.
+ * Plaintext "With Secrets" browser export is disabled (Phase 1 security hardening).
+ * Without Secrets (safe): [redacted] placeholders; never restores secrets alone.
+ * Encrypted Vault JSON remains a separate secure path when used.
  *
  * Import never logs secret values. Redacted/empty leaves never overwrite live secrets.
  */
 
 import {
+  cloneLivePayloadForVaultEncrypt,
   exportPreflightPayload,
   hasConfiguredSecret,
   holdLiveSecrets,
@@ -19,22 +20,17 @@ import {
   summarizeSecretImport
 } from './preflightSecrets.mjs';
 
+export { cloneLivePayloadForVaultEncrypt };
+
+/** @deprecated Plaintext With Secrets download is removed; kept for message grep tests. */
 export const JSON_EXPORT_WITH_SECRETS_CONFIRM = [
-  'Download JSON — With Secrets includes plaintext credentials',
-  '(Git PAT, OpenShift tokens, passwords, and other secrets).',
-  '',
-  'Store the file securely. Do not commit it to Git or share it.',
-  '',
-  'Continue with the secrets backup?'
+  'Download JSON — With Secrets is disabled.',
+  'Use Download JSON — Without Secrets, or encrypt with Ansible Vault.',
+  'Do not write plaintext credentials to a downloadable file.'
 ].join('\n');
 
-/** Masthead / Actions menu order (With Secrets first). */
+/** Masthead / Actions menu order (plaintext secret export removed). */
 export const JSON_DOWNLOAD_MENU_ORDER = Object.freeze([
-  {
-    id: 'with-secrets',
-    label: 'Download JSON — With Secrets',
-    includeSecrets: true
-  },
   {
     id: 'without-secrets',
     label: 'Download JSON — Without Secrets',
@@ -59,11 +55,19 @@ export function classifyCredentialLeaf(container, key) {
 }
 
 /**
- * Build export payload for the chosen mode. Does not mutate the live form object.
+ * Build a downloadable JSON export. Always redacts secrets.
+ * Passing ``includeSecrets: true`` throws (plaintext credential download removed).
  */
 export function buildJsonExportPayload(livePayload, { includeSecrets = false } = {}) {
+  if (includeSecrets === true) {
+    const err = new Error(
+      'Plaintext credential JSON export is disabled. Use Download JSON — Without Secrets, or encrypt with Ansible Vault.'
+    );
+    err.code = 'plaintext-secret-export-disabled';
+    throw err;
+  }
   const snapshot = JSON.parse(JSON.stringify(livePayload || {}));
-  return exportPreflightPayload(snapshot, { includeSecrets: includeSecrets === true });
+  return exportPreflightPayload(snapshot, { includeSecrets: false });
 }
 
 /**
@@ -114,7 +118,7 @@ export function applyImportedCredentialPipeline({
   const patMissing = autoPush && !hasConfiguredSecret(data?.git?.token);
   if (summary.kind === 'redacted' && patMissing) {
     summary.message = `${summary.message} Git auto-push is on and no usable Git PAT is available — `
-      + 'paste a PAT in Git Configuration, or import a Download JSON — With Secrets backup.';
+      + 'paste a PAT in Git Configuration, or import an Ansible Vault–encrypted JSON backup.';
     summary.gitPatNeedsReentry = true;
   } else if (summary.kind === 'full-secrets' && hasConfiguredSecret(data?.git?.token)) {
     summary.gitPatRestored = true;

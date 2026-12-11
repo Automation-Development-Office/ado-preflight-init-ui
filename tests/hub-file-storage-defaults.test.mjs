@@ -13,7 +13,9 @@ import {
   resolveAapHubStorageType
 } from '../src/aapInstallComponents.mjs';
 import { applyQuickOperationIntent, buildOperationRecap } from '../src/quickOperationRecap.mjs';
-import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets } from '../src/preflightExport.mjs';
+import { exportPreflightPayload, holdLiveSecrets, mergeProtectingSecrets,
+  cloneLivePayloadForVaultEncrypt
+} from '../src/preflightExport.mjs';
 
 const classes = [
   { name: 'nfs-csi', provisioner: 'nfs.csi.k8s.io', default: true },
@@ -166,7 +168,7 @@ test('JSON round-trip preserves explicit S3 and blank-file inheritance', () => {
       }
     }
   };
-  const exported = exportPreflightPayload(source, { includeSecrets: true });
+  const exported = cloneLivePayloadForVaultEncrypt(source);
   assert.equal(exported.component_config.aap.hub_storage_type, 'S3');
   const roundTrip = holdLiveSecrets(mergeProtectingSecrets({}, exported), {});
   assert.equal(roundTrip.component_config.aap.hub_storage_type, 'S3');

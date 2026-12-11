@@ -80,10 +80,31 @@ export const MONITOR_STORAGE = Object.freeze({
   waitTimeoutMs: 90 * 60 * 1000,
   /** Max sanitized monitor log retained on disk. */
   maxLogBytes: 4 * 1024 * 1024,
-  /** Public log tail size. */
+  /**
+   * Legacy in-memory public log tail size (kept for meta.json compatibility).
+   * Status responses no longer embed the full tail — use incremental log API.
+   */
   logTailBytes: 32_000,
   /** Emit a Preflight heartbeat when the installer has been quiet this long. */
-  heartbeatMs: 30_000
+  heartbeatMs: 30_000,
+  /** Max bytes returned in one incremental log poll. */
+  logDeltaMaxBytes: 48_000
+});
+
+/**
+ * Browser-side installation terminal bounds (never hold unbounded DEBUG output).
+ */
+export const CLIENT_MONITOR_LOG = Object.freeze({
+  /** Rolling buffer retained in the dedicated install terminal store. */
+  maxBytes: 96_000,
+  /** Max DOM lines rendered (oldest omitted from the view). */
+  maxRenderedLines: 400,
+  /** Minimum delay between sequential status polls after a response. */
+  pollIntervalMs: 1_500,
+  /** Backoff ceiling after repeated status failures. */
+  pollBackoffMaxMs: 15_000,
+  /** Debounce for configuration-triggered assess calls. */
+  assessDebounceMs: 400
 });
 
 export const MONITOR_ERRORS = Object.freeze({

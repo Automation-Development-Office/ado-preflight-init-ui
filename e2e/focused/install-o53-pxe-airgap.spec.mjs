@@ -347,6 +347,7 @@ test('Step 6: Check Node Connectivity uses inventory and optional custom range; 
   await page.getByTestId('install-openshift-check-connectivity').click();
   await expect(page.getByTestId('node-connectivity-panel')).toBeVisible({ timeout: 10_000 });
   await expect(page.getByTestId('node-connectivity-preview')).toContainText(/master-1|Rendezvous|not yet known/i);
+  await expect(page.getByTestId('node-connectivity-run')).toBeEnabled({ timeout: 10_000 });
   await page.getByTestId('node-connectivity-run').click();
   await expect(page.getByTestId('node-connectivity-results')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('node-connectivity-summary')).toContainText(/reachable/i);
@@ -356,13 +357,19 @@ test('Step 6: Check Node Connectivity uses inventory and optional custom range; 
   await expect(page.getByTestId('node-connectivity-custom-fields')).toBeVisible();
   // Custom mode hides the inventory targets table.
   await expect(page.getByTestId('node-connectivity-preview')).toHaveCount(0);
+  // Start/End remain editable; suggested range may prefill from known inventory.
+  await expect(page.getByTestId('node-connectivity-start')).toBeEditable();
+  await expect(page.getByTestId('node-connectivity-end')).toBeEditable();
   // Fixture machine network is 192.0.2.0/24; stub marks .14 and .18 unreachable.
   await page.getByTestId('node-connectivity-start').fill('192.0.2.10');
   await page.getByTestId('node-connectivity-end').fill('192.0.2.19');
   await expect(page.getByTestId('node-connectivity-target-count')).toContainText(/10 address/i);
+  // Wait out anti-spam debounce after the inventory check (button shows Wait Ns while limited).
+  await expect(page.getByTestId('node-connectivity-run')).toBeEnabled({ timeout: 10_000 });
   await page.getByTestId('node-connectivity-run').click();
   await expect(page.getByTestId('node-connectivity-results')).toBeVisible({ timeout: 15_000 });
-  await expect(page.getByTestId('node-connectivity-summary')).toContainText(/2 no ICMP response|no ICMP response|unreachable/i);
+  await expect(page.getByTestId('node-connectivity-summary')).toContainText(/2 no ICMP response/i, { timeout: 15_000 });
+  await expect(page.getByTestId('node-connectivity-summary')).toContainText(/10 checked/i);
   await page.screenshot(shot('step6-connectivity-custom'));
 
   expect(seen.bootstrap).toEqual([]);

@@ -32,7 +32,7 @@ export const INSTALL_OPERATIONS = Object.freeze([
     id: 'prepare',
     label: 'Prepare installation bundle',
     available: true,
-    summary: 'Write the real install-config.yaml, agent-config.yaml, an imageset-config.yaml, TRANSFER.md, a manifest with checksums and a field manual to a bundle directory in this pod. install-config.yaml and credentials/ hold your pull secret and are readable by the owner only. This does not start an installation.'
+    summary: 'Write credential-free install-config.yaml, agent-config.yaml, imageset-config.yaml, TRANSFER.md, a manifest with checksums and a field manual to a bundle directory in this pod. Pull secret and SSH key are withheld — re-enter them on the install host. This does not start an installation.'
   },
   {
     id: 'start',

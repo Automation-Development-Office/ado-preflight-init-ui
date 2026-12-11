@@ -34,6 +34,10 @@ import {
   formatMonitorHeartbeat
 } from './installMonitorCatalog.mjs';
 import {
+  formatInstallLogCursor,
+  parseInstallLogCursor
+} from './installMonitorClient.mjs';
+import {
   releaseKind,
   architectureLabel,
   runtimeArchitecture,
@@ -47,6 +51,11 @@ import {
   isInsideRoot
 } from './installToolsStorage.mjs';
 import { estimateStoreZipBytes, writeStoreZipFromPaths } from './storeZip.mjs';
+import {
+  emptyCredentialLifecycle,
+  removeAllowlistedAuthCredentials,
+  reportExtraCredentialArtifacts
+} from './authCredentialCleanup.mjs';
 
 const text = (value) => String(value ?? '').trim();
 
@@ -142,6 +151,58 @@ function resolveIsoRoot(env, workRoot) {
   return path.resolve(workRoot || '/tmp', 'installations');
 }
 
+/**
+ * Restrict installer auth/ directory without deleting or rewriting credential contents.
+ * Skips symlink entries (never chmod through a link). Safe on missing auth/.
+ */
+async function tightenAuthDirectoryPermissions(workDir) {
+  const authDir = path.join(workDir, 'auth');
+  try {
+    if (!fs.existsSync(authDir)) return;
+    const dirStat = await fsp.lstat(authDir);
+    if (dirStat.isSymbolicLink()) return;
+    if (!dirStat.isDirectory()) return;
+    await fsp.chmod(authDir, 0o700);
+    for (const name of await fsp.readdir(authDir)) {
+      const full = path.join(authDir, name);
+      try {
+        const st = await fsp.lstat(full);
+        if (st.isSymbolicLink()) continue;
+        if (st.isFile()) await fsp.chmod(full, 0o600);
+      } catch {
+        /* best-effort */
+      }
+    }
+  } catch {
+    /* best-effort */
+  }
+}
+
+/** Create auth/ early with restrictive mode so installer-written creds inherit a hardened parent. */
+async function ensureAuthDirectory(workDir) {
+  const authDir = path.join(workDir, 'auth');
+  await fsp.mkdir(authDir, { recursive: true, mode: 0o700 });
+  try {
+    const st = await fsp.lstat(authDir);
+    if (!st.isSymbolicLink() && st.isDirectory()) await fsp.chmod(authDir, 0o700);
+  } catch {
+    /* best-effort */
+  }
+}
+
+/**
+ * Spawn installer with umask 077 so new auth files are owner-only even before post-chmod.
+ * Restores the previous umask after the child is created (umask is inherited at spawn).
+ */
+function spawnInstaller(spawnFn, bin, args, opts) {
+  const previous = process.umask(0o077);
+  try {
+    return spawnFn(bin, args, opts);
+  } finally {
+    process.umask(previous);
+  }
+}
+
 export function createInstallIsoService(options = {}) {
   const env = options.env || process.env;
   const workRoot = options.workRoot || '/workspace';
@@ -195,12 +256,59 @@ export function createInstallIsoService(options = {}) {
     if (!isInsideRoot(root, candidate)) throw new Error('path-escape');
   }
 
+  /** Serialize meta.json writers per installation; unique tmp names avoid ENOENT rename races. */
+  const metaWriteChains = new Map();
+  /** Serialize credential-dependent ops (bundle encrypt / cleanup) per installation. */
+  const credentialOpChains = new Map();
+
+  async function awaitMetaIdle(id) {
+    const pending = metaWriteChains.get(id);
+    if (pending) await pending.catch(() => {});
+  }
+
+  async function withCredentialOp(id, fn) {
+    const prev = credentialOpChains.get(id) || Promise.resolve();
+    let release;
+    const gate = new Promise((resolve) => { release = resolve; });
+    const next = prev.then(() => gate, () => gate);
+    credentialOpChains.set(id, next);
+    try {
+      await prev.catch(() => {});
+      return await fn();
+    } finally {
+      release();
+      if (credentialOpChains.get(id) === next) credentialOpChains.delete(id);
+    }
+  }
+
   async function writeMeta(id, meta) {
-    const file = path.join(jobDir(id), 'meta.json');
-    assertInside(id, file);
-    const tmp = `${file}.tmp`;
-    await fsp.writeFile(tmp, JSON.stringify(meta, null, 2), { mode: 0o640 });
-    await fsp.rename(tmp, file);
+    const prev = metaWriteChains.get(id) || Promise.resolve();
+    const run = async () => {
+      const dir = jobDir(id);
+      const file = path.join(dir, 'meta.json');
+      assertInside(id, file);
+      const tmp = path.join(
+        dir,
+        `.meta.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 10)}.tmp`
+      );
+      assertInside(id, tmp);
+      try {
+        await fsp.writeFile(tmp, JSON.stringify(meta, null, 2), { mode: 0o640 });
+        await fsp.rename(tmp, file);
+      } catch (err) {
+        await fsp.unlink(tmp).catch(() => {});
+        // Cancel/cleanup may remove the installation while a writer is in flight.
+        if (err && (err.code === 'ENOENT' || err.code === 'EEXIST')) return;
+        throw err;
+      }
+    };
+    const next = prev.then(run, run);
+    metaWriteChains.set(id, next);
+    try {
+      await next;
+    } finally {
+      if (metaWriteChains.get(id) === next) metaWriteChains.delete(id);
+    }
   }
 
   async function readJobMeta(id) {
@@ -212,15 +320,85 @@ export function createInstallIsoService(options = {}) {
     }
   }
 
+  /** Incomplete trailing fragment so secrets split across stream chunks stay redactable. */
+  const redactCarryById = new Map();
+
+  function sanitizeStreamChunk(id, chunk) {
+    const carry = redactCarryById.get(id) || '';
+    const combined = `${carry}${String(chunk || '')}`;
+    const lastNl = combined.lastIndexOf('\n');
+    if (lastNl < 0) {
+      if (combined.length <= 512) {
+        redactCarryById.set(id, combined);
+        return '';
+      }
+      const emit = combined.slice(0, combined.length - 512);
+      redactCarryById.set(id, combined.slice(-512));
+      return sanitizeInstallLogChunk(emit);
+    }
+    const complete = combined.slice(0, lastNl + 1);
+    const rest = combined.slice(lastNl + 1);
+    redactCarryById.set(id, rest.slice(-512));
+    return sanitizeInstallLogChunk(complete);
+  }
+
+  async function fileByteLength(filePath) {
+    try {
+      return (await fsp.stat(filePath)).size;
+    } catch {
+      return 0;
+    }
+  }
+
+  async function enforceLogFileCap(id, filePath) {
+    const max = MONITOR_STORAGE.maxLogBytes;
+    let size = 0;
+    try {
+      size = (await fsp.stat(filePath)).size;
+    } catch {
+      return { truncated: false, size: 0 };
+    }
+    if (size <= max) return { truncated: false, size };
+    const fh = await fsp.open(filePath, 'r');
+    try {
+      const keep = Buffer.alloc(max);
+      await fh.read(keep, 0, max, size - max);
+      await fsp.writeFile(filePath, keep, { mode: 0o640 });
+    } finally {
+      await fh.close();
+    }
+    const meta = jobs.get(id)?.meta;
+    if (meta) {
+      meta.logEpoch = Number(meta.logEpoch || 0) + 1;
+      meta.updatedAt = new Date(nowFn()).toISOString();
+    }
+    return { truncated: true, size: max };
+  }
+
+  async function currentLogCursor(id) {
+    const meta = jobs.get(id)?.meta || await readJobMeta(id);
+    const epoch = Number(meta?.logEpoch || 0);
+    const generation = await fileByteLength(path.join(jobDir(id), 'logs', 'console.log'));
+    const monitor = await fileByteLength(path.join(jobDir(id), 'logs', 'monitor.log'));
+    return {
+      epoch,
+      generation,
+      monitor,
+      cursor: formatInstallLogCursor({ epoch, generation, monitor })
+    };
+  }
+
   async function appendLog(id, chunk) {
     const file = path.join(jobDir(id), 'logs', 'console.log');
     assertInside(id, file);
-    const safe = sanitizeInstallLogChunk(chunk);
+    const safe = sanitizeStreamChunk(id, chunk);
+    if (!safe) return;
     await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o750 });
     await fsp.appendFile(file, safe, { mode: 0o640 });
+    await enforceLogFileCap(id, file);
     const job = jobs.get(id);
     if (job) {
-      job.logTail = `${job.logTail || ''}${safe}`.slice(-32_000);
+      job.logTail = `${job.logTail || ''}${safe}`.slice(-MONITOR_STORAGE.logTailBytes);
     }
   }
 
@@ -386,7 +564,8 @@ export function createInstallIsoService(options = {}) {
             : 0,
           evidence: monitor.evidence || null,
           message: monitor.message || null,
-          logTail: runtime?.logTail || monitor.logTail || ''
+          // Full tails are served via getConsoleLogs — keep status payloads lightweight.
+          logTail: ''
         }
         : { status: 'idle', statusLabel: MONITOR_STATUSES.idle, active: false, bootstrapComplete: false },
       verification: verification
@@ -406,7 +585,16 @@ export function createInstallIsoService(options = {}) {
       createdAt: meta.createdAt,
       updatedAt: meta.updatedAt,
       finishedAt: meta.finishedAt || null,
-      logTail: job?.logTail || runtime?.logTail || meta.logTail || meta.monitor?.logTail || '',
+      logTail: '',
+      logs: {
+        cursor: formatInstallLogCursor({
+          epoch: Number(meta.logEpoch || 0),
+          generation: 0,
+          monitor: 0
+        }),
+        incremental: true,
+        endpoint: `/api/openshift-agent/iso/${encodeURIComponent(meta.installationId)}/logs`
+      },
       fullInstallExecutionEnabled: false,
       monitoringEnabled: true,
       verificationEnabled: true
@@ -509,6 +697,8 @@ export function createInstallIsoService(options = {}) {
     await fsp.mkdir(configDir, { recursive: true, mode: 0o750 });
     await fsp.mkdir(logsDir, { recursive: true, mode: 0o750 });
     await fsp.mkdir(artifactsDir, { recursive: true, mode: 0o750 });
+    // auth/ exists before openshift-install writes kubeconfig / kubeadmin-password.
+    await ensureAuthDirectory(workDir);
 
     // Credentials stay owner-readable only.
     await fsp.writeFile(path.join(workDir, 'install-config.yaml'), generated.installConfig, { mode: 0o600 });
@@ -558,13 +748,19 @@ export function createInstallIsoService(options = {}) {
       logTail: ''
     };
 
+    let settleGeneration = () => {};
     const job = {
       id: installationId,
       child: null,
       cancelRequested: false,
       logTail: '',
-      meta
+      meta,
+      // Available immediately so cancel can await settlement even before spawn.
+      generationSettled: new Promise((resolve) => {
+        settleGeneration = () => resolve();
+      })
     };
+    job._settleGeneration = settleGeneration;
     jobs.set(installationId, job);
     activeId = installationId;
     await writeMeta(installationId, stripPrivateMeta(meta));
@@ -615,11 +811,26 @@ export function createInstallIsoService(options = {}) {
     const job = jobs.get(installationId);
     if (!job) return;
     const { meta } = job;
+    const settle = () => {
+      try { job._settleGeneration?.(); } catch { /* ignore */ }
+    };
     const mediaKind = normalizeInstallMedia(meta.media);
     meta.state = 'generating';
     meta.phases.generate_iso = 'running';
     meta.updatedAt = new Date(nowFn()).toISOString();
     await writeMeta(installationId, stripPrivateMeta(meta));
+    if (job.cancelRequested) {
+      meta.state = 'cancelled';
+      meta.phases.generate_iso = 'cancelled';
+      meta.error = { code: 'cancelled', message: describeIsoError('cancelled') };
+      meta.finishedAt = new Date(nowFn()).toISOString();
+      meta.updatedAt = meta.finishedAt;
+      if (activeId === installationId) activeId = null;
+      await appendLog(installationId, '\nCancellation requested before installer start.\n');
+      await writeMeta(installationId, stripPrivateMeta(meta));
+      settle();
+      return;
+    }
     const createCmd = mediaKind === 'pxe' ? 'pxe-files' : 'image';
     await appendLog(installationId, `Starting openshift-install agent create ${createCmd}.\n`);
 
@@ -628,7 +839,7 @@ export function createInstallIsoService(options = {}) {
     const bin = meta.installer.path;
 
     await new Promise((resolve) => {
-      const child = spawnFn(bin, args, {
+      const child = spawnInstaller(spawnFn, bin, args, {
         cwd: workDir,
         env: {
           PATH: process.env.PATH,
@@ -639,126 +850,146 @@ export function createInstallIsoService(options = {}) {
       });
       job.child = child;
 
+      // Drain stdout/stderr appends before settling so cancel/teardown cannot race logs/.
+      let logWrites = Promise.resolve();
+      const enqueueLog = (buf) => {
+        logWrites = logWrites
+          .then(() => appendLog(installationId, buf.toString('utf8')))
+          .catch(() => {});
+      };
+
       const timer = setTimeout(() => {
         job.cancelRequested = true;
         try { child.kill('SIGTERM'); } catch { /* ignore */ }
         meta.error = { code: 'timeout', message: describeIsoError('timeout') };
       }, timeoutMs);
 
-      const onData = async (buf) => {
-        try { await appendLog(installationId, buf.toString('utf8')); } catch { /* ignore */ }
-      };
-      child.stdout?.on('data', onData);
-      child.stderr?.on('data', onData);
+      child.stdout?.on('data', enqueueLog);
+      child.stderr?.on('data', enqueueLog);
 
       child.on('error', async (err) => {
         clearTimeout(timer);
-        meta.state = 'failed';
-        meta.phases.generate_iso = 'failed';
-        meta.error = { code: 'spawn-failed', message: describeIsoError('spawn-failed') };
-        meta.finishedAt = new Date(nowFn()).toISOString();
-        meta.updatedAt = meta.finishedAt;
-        if (activeId === installationId) activeId = null;
-        await appendLog(installationId, `\n${sanitizeInstallLogChunk(err.message)}\n`);
-        await writeMeta(installationId, stripPrivateMeta(meta));
-        resolve();
+        job.child = null;
+        try {
+          child.stdout?.removeListener('data', enqueueLog);
+          child.stderr?.removeListener('data', enqueueLog);
+          await logWrites;
+          meta.state = 'failed';
+          meta.phases.generate_iso = 'failed';
+          meta.error = { code: 'spawn-failed', message: describeIsoError('spawn-failed') };
+          meta.finishedAt = new Date(nowFn()).toISOString();
+          meta.updatedAt = meta.finishedAt;
+          if (activeId === installationId) activeId = null;
+          await appendLog(installationId, `\n${sanitizeInstallLogChunk(err.message)}\n`);
+          await tightenAuthDirectoryPermissions(workDir);
+          await writeMeta(installationId, stripPrivateMeta(meta));
+        } finally {
+          settle();
+          resolve();
+        }
       });
 
       child.on('close', async (code, signal) => {
         clearTimeout(timer);
         job.child = null;
-        if (job.cancelRequested || meta.error?.code === 'timeout') {
-          meta.state = meta.error?.code === 'timeout' ? 'failed' : 'cancelled';
-          meta.phases.generate_iso = meta.state;
-          if (!meta.error) meta.error = { code: 'cancelled', message: describeIsoError('cancelled') };
-          meta.finishedAt = new Date(nowFn()).toISOString();
-          meta.updatedAt = meta.finishedAt;
-          if (activeId === installationId) activeId = null;
-          await appendLog(installationId, `\nProcess ended (${signal || code}).\n`);
-          await writeMeta(installationId, stripPrivateMeta(meta));
-          emitHistory('finish', {
-            installationId,
-            status: meta.state === 'cancelled' ? 'interrupted' : 'failed',
-            job: publicJob(meta, job),
-            logs: job.logTail || ''
-          });
-          resolve();
-          return;
-        }
-        if (code !== 0) {
-          meta.state = 'failed';
-          meta.phases.generate_iso = 'failed';
-          meta.error = { code: 'installer-failed', message: describeIsoError('installer-failed') };
-          meta.finishedAt = new Date(nowFn()).toISOString();
-          meta.updatedAt = meta.finishedAt;
-          if (activeId === installationId) activeId = null;
-          await appendLog(installationId, `\nInstaller exited with code ${code}.\n`);
-          await writeMeta(installationId, stripPrivateMeta(meta));
-          emitHistory('finish', {
-            installationId,
-            status: 'failed',
-            job: publicJob(meta, job),
-            logs: job.logTail || ''
-          });
-          resolve();
-          return;
-        }
         try {
-          if (mediaKind === 'pxe') {
-            const pxeInfo = await collectPxe(installationId, workDir, meta);
-            meta.pxe = pxeInfo;
-            meta.iso = null;
-            meta.state = 'complete';
-            meta.phases.generate_iso = 'complete';
-            meta.phases.boot_machines = 'pending';
-            meta.error = null;
+          child.stdout?.removeListener('data', enqueueLog);
+          child.stderr?.removeListener('data', enqueueLog);
+          await logWrites;
+          await tightenAuthDirectoryPermissions(workDir);
+          if (job.cancelRequested || meta.error?.code === 'timeout') {
+            meta.state = meta.error?.code === 'timeout' ? 'failed' : 'cancelled';
+            meta.phases.generate_iso = meta.state;
+            if (!meta.error) meta.error = { code: 'cancelled', message: describeIsoError('cancelled') };
             meta.finishedAt = new Date(nowFn()).toISOString();
             meta.updatedAt = meta.finishedAt;
             if (activeId === installationId) activeId = null;
-            await appendLog(
+            await appendLog(installationId, `\nProcess ended (${signal || code}).\n`);
+            await writeMeta(installationId, stripPrivateMeta(meta));
+            emitHistory('finish', {
               installationId,
-              `\nPXE files ready: ${pxeInfo.files.map((f) => f.fileName).join(', ')}.\n`
-            );
-          } else {
-            const isoInfo = await collectIso(installationId, workDir);
-            meta.iso = isoInfo;
-            meta.pxe = null;
-            meta.state = 'complete';
-            meta.phases.generate_iso = 'complete';
-            meta.phases.boot_machines = 'pending';
-            meta.error = null;
+              status: meta.state === 'cancelled' ? 'interrupted' : 'failed',
+              job: publicJob(meta, job),
+              logs: job.logTail || ''
+            });
+            return;
+          }
+          if (code !== 0) {
+            meta.state = 'failed';
+            meta.phases.generate_iso = 'failed';
+            meta.error = { code: 'installer-failed', message: describeIsoError('installer-failed') };
             meta.finishedAt = new Date(nowFn()).toISOString();
             meta.updatedAt = meta.finishedAt;
             if (activeId === installationId) activeId = null;
-            await appendLog(installationId, `\nISO ready: ${isoInfo.fileName} (${isoInfo.bytes} bytes).\n`);
+            await appendLog(installationId, `\nInstaller exited with code ${code}.\n`);
+            await writeMeta(installationId, stripPrivateMeta(meta));
+            emitHistory('finish', {
+              installationId,
+              status: 'failed',
+              job: publicJob(meta, job),
+              logs: job.logTail || ''
+            });
+            return;
           }
-          await writeMeta(installationId, stripPrivateMeta(meta));
-          emitHistory('finish', {
-            installationId,
-            status: 'complete',
-            job: publicJob(meta, job),
-            logs: job.logTail || ''
-          });
-        } catch (err) {
-          meta.state = 'failed';
-          meta.phases.generate_iso = 'failed';
-          meta.error = {
-            code: mediaKind === 'pxe' ? 'pxe-missing' : 'iso-missing',
-            message: describeIsoError(mediaKind === 'pxe' ? 'pxe-missing' : 'iso-missing')
-          };
-          meta.finishedAt = new Date(nowFn()).toISOString();
-          meta.updatedAt = meta.finishedAt;
-          if (activeId === installationId) activeId = null;
-          await appendLog(installationId, `\n${sanitizeInstallLogChunk(err.message)}\n`);
-          await writeMeta(installationId, stripPrivateMeta(meta));
-          emitHistory('finish', {
-            installationId,
-            status: 'failed',
-            job: publicJob(meta, job),
-            logs: job.logTail || ''
-          });
+          try {
+            if (mediaKind === 'pxe') {
+              const pxeInfo = await collectPxe(installationId, workDir, meta);
+              meta.pxe = pxeInfo;
+              meta.iso = null;
+              meta.state = 'complete';
+              meta.phases.generate_iso = 'complete';
+              meta.phases.boot_machines = 'pending';
+              meta.error = null;
+              meta.finishedAt = new Date(nowFn()).toISOString();
+              meta.updatedAt = meta.finishedAt;
+              if (activeId === installationId) activeId = null;
+              await appendLog(
+                installationId,
+                `\nPXE files ready: ${pxeInfo.files.map((f) => f.fileName).join(', ')}.\n`
+              );
+            } else {
+              const isoInfo = await collectIso(installationId, workDir);
+              meta.iso = isoInfo;
+              meta.pxe = null;
+              meta.state = 'complete';
+              meta.phases.generate_iso = 'complete';
+              meta.phases.boot_machines = 'pending';
+              meta.error = null;
+              meta.finishedAt = new Date(nowFn()).toISOString();
+              meta.updatedAt = meta.finishedAt;
+              if (activeId === installationId) activeId = null;
+              await appendLog(installationId, `\nISO ready: ${isoInfo.fileName} (${isoInfo.bytes} bytes).\n`);
+            }
+            await writeMeta(installationId, stripPrivateMeta(meta));
+            emitHistory('finish', {
+              installationId,
+              status: 'complete',
+              job: publicJob(meta, job),
+              logs: job.logTail || ''
+            });
+          } catch (err) {
+            meta.state = 'failed';
+            meta.phases.generate_iso = 'failed';
+            meta.error = {
+              code: mediaKind === 'pxe' ? 'pxe-missing' : 'iso-missing',
+              message: describeIsoError(mediaKind === 'pxe' ? 'pxe-missing' : 'iso-missing')
+            };
+            meta.finishedAt = new Date(nowFn()).toISOString();
+            meta.updatedAt = meta.finishedAt;
+            if (activeId === installationId) activeId = null;
+            await appendLog(installationId, `\n${sanitizeInstallLogChunk(err.message)}\n`);
+            await writeMeta(installationId, stripPrivateMeta(meta));
+            emitHistory('finish', {
+              installationId,
+              status: 'failed',
+              job: publicJob(meta, job),
+              logs: job.logTail || ''
+            });
+          }
+        } finally {
+          settle();
+          resolve();
         }
-        resolve();
       });
     });
   }
@@ -947,8 +1178,263 @@ export function createInstallIsoService(options = {}) {
     const job = jobs.get(id);
     const meta = job?.meta || await readJobMeta(id);
     if (!meta) return publicError('installation-not-found');
-    if (job?.logTail) meta.logTail = job.logTail;
-    return publicJob(meta, job);
+    return enrichPublicJob(publicJob(meta, job), id);
+  }
+
+  /**
+   * Presence-only probe for auth artifacts (never reads file contents into status).
+   */
+  async function probeAuthArtifacts(id) {
+    const base = path.join(workDirFor(id), 'auth');
+    const names = ['kubeconfig', 'kubeadmin-password'];
+    const present = {};
+    for (const name of names) {
+      const full = path.join(base, name);
+      try {
+        const st = await fsp.lstat(full);
+        present[name] = st.isFile() && !st.isSymbolicLink();
+      } catch {
+        present[name] = false;
+      }
+    }
+    const available = present.kubeconfig && present['kubeadmin-password'];
+    return { present, available };
+  }
+
+  async function allowlistAuthPathsExist(id) {
+    const remaining = [];
+    for (const rel of ['work/auth/kubeconfig', 'work/auth/kubeadmin-password']) {
+      try {
+        await fsp.lstat(path.join(jobDir(id), ...rel.split('/')));
+        remaining.push(rel);
+      } catch {
+        /* missing */
+      }
+    }
+    return remaining;
+  }
+
+  async function reconcileCredentialLifecycle(id, meta) {
+    if (!meta) return { auth: { present: {}, available: false }, credentialsRemoved: false, lifecycle: emptyCredentialLifecycle() };
+    const auth = await probeAuthArtifacts(id);
+    const remainingPaths = await allowlistAuthPathsExist(id);
+    const life = {
+      ...emptyCredentialLifecycle(),
+      ...(meta.credentialLifecycle && typeof meta.credentialLifecycle === 'object'
+        ? meta.credentialLifecycle
+        : {})
+    };
+    life.authArtifactsAvailable = auth.available;
+    let credentialsRemoved = Boolean(meta.credentialsRemoved);
+    let changed = false;
+
+    // Never claim removal while known credential paths remain (including symlinks).
+    if (credentialsRemoved && remainingPaths.length) {
+      credentialsRemoved = false;
+      life.cleanupStatus = 'partial';
+      life.cleanupError = life.cleanupError || 'credentials-still-present';
+      changed = true;
+    } else if (life.cleanupStatus === 'complete' && remainingPaths.length === 0 && !credentialsRemoved) {
+      credentialsRemoved = true;
+      changed = true;
+    } else if (life.cleanupStatus === 'in_progress' && remainingPaths.length === 0) {
+      // Restart after interrupted cleanup that finished deletes.
+      credentialsRemoved = true;
+      life.cleanupStatus = 'complete';
+      life.cleanupCompletedAt = life.cleanupCompletedAt || new Date(nowFn()).toISOString();
+      life.cleanupError = null;
+      life.authArtifactsAvailable = false;
+      changed = true;
+    }
+
+    if (changed) {
+      meta.credentialsRemoved = credentialsRemoved;
+      meta.credentialLifecycle = life;
+      meta.updatedAt = new Date(nowFn()).toISOString();
+      const job = jobs.get(id);
+      if (job) job.meta = meta;
+      await writeMeta(id, stripPrivateMeta(meta));
+    }
+    return { auth, credentialsRemoved, lifecycle: life };
+  }
+
+  function publicCredentialLifecycle(life) {
+    if (!life) return null;
+    return {
+      authArtifactsAvailable: life.authArtifactsAvailable,
+      authBundleAuthorizedDeliveryAt: life.authBundleAuthorizedDeliveryAt || null,
+      operatorCleanupAcknowledgedAt: life.operatorCleanupAcknowledgedAt || null,
+      cleanupStatus: life.cleanupStatus || 'none',
+      cleanupCompletedAt: life.cleanupCompletedAt || null,
+      cleanupError: life.cleanupError || null,
+      removedPaths: Array.isArray(life.removedPaths) ? life.removedPaths.slice() : [],
+      reportedExtraCredentialArtifacts: Array.isArray(life.reportedExtraCredentialArtifacts)
+        ? life.reportedExtraCredentialArtifacts.slice()
+        : []
+    };
+  }
+
+  async function enrichPublicJob(pub, id) {
+    if (!pub?.ok) return pub;
+    const cur = await currentLogCursor(id);
+    pub.logs = {
+      cursor: cur.cursor,
+      generationBytes: cur.generation,
+      monitorBytes: cur.monitor,
+      incremental: true,
+      endpoint: `/api/openshift-agent/iso/${encodeURIComponent(id)}/logs`
+    };
+    const meta = jobs.get(id)?.meta || await readJobMeta(id);
+    const reconciled = await reconcileCredentialLifecycle(id, meta || {});
+    const credentialsRemoved = reconciled.credentialsRemoved;
+    const auth = reconciled.auth;
+    const consoleUrl = meta?.verification?.summary?.consoleUrl
+      || meta?.summary?.consoleUrl
+      || null;
+    const cleanupStatus = reconciled.lifecycle?.cleanupStatus || 'none';
+    pub.credentialsRemoved = credentialsRemoved;
+    pub.credentialLifecycle = publicCredentialLifecycle(reconciled.lifecycle);
+    pub.clusterAccess = {
+      clusterName: pub.clusterName || null,
+      consoleUrl,
+      username: 'kubeadmin',
+      installationComplete: pub.state === 'complete' || pub.monitor?.status === 'complete',
+      verificationStatus: pub.verification?.status || 'idle',
+      authenticationFiles: credentialsRemoved
+        ? 'removed'
+        : (auth.available ? 'available' : 'unavailable'),
+      credentialsRemoved,
+      downloadAvailable: Boolean(
+        auth.available
+        && !credentialsRemoved
+        && cleanupStatus !== 'in_progress'
+      ),
+      cleanupStatus,
+      authBundleDelivered: Boolean(reconciled.lifecycle?.authBundleAuthorizedDeliveryAt),
+      removalPrepared: true
+    };
+    return pub;
+  }
+
+  async function readLogSlice(filePath, offset, maxBytes) {
+    let size = 0;
+    try {
+      size = (await fsp.stat(filePath)).size;
+    } catch {
+      return { chunk: '', nextOffset: 0, size: 0, reset: offset > 0 };
+    }
+    if (offset > size) {
+      return { chunk: '', nextOffset: 0, size, reset: true };
+    }
+    if (offset === size) {
+      return { chunk: '', nextOffset: size, size, reset: false };
+    }
+    const length = Math.min(maxBytes, size - offset);
+    const fh = await fsp.open(filePath, 'r');
+    try {
+      const buf = Buffer.alloc(length);
+      await fh.read(buf, 0, length, offset);
+      return { chunk: buf.toString('utf8'), nextOffset: offset + length, size, reset: false };
+    } finally {
+      await fh.close();
+    }
+  }
+
+  /**
+   * Incremental console logs (generation + monitor). Cursor format: epoch:generation:monitor.
+   * Never returns secrets — files are sanitized on write; response is re-sanitized.
+   */
+  async function getConsoleLogs(installationId, { cursor = '', maxBytes } = {}) {
+    const id = text(installationId);
+    if (!id) return publicError('installation-not-found');
+    const meta = jobs.get(id)?.meta || await readJobMeta(id);
+    if (!meta) return publicError('installation-not-found');
+
+    const parsed = parseInstallLogCursor(cursor);
+    const epoch = Number(meta.logEpoch || 0);
+    let reset = Boolean(parsed.invalid) || parsed.epoch !== epoch;
+    let genOff = reset ? 0 : parsed.generation;
+    let monOff = reset ? 0 : parsed.monitor;
+    const budget = Math.max(1024, Math.min(
+      Number(maxBytes) || MONITOR_STORAGE.logDeltaMaxBytes,
+      MONITOR_STORAGE.logDeltaMaxBytes
+    ));
+
+    const genFile = path.join(jobDir(id), 'logs', 'console.log');
+    const monFile = path.join(jobDir(id), 'logs', 'monitor.log');
+    assertInside(id, genFile);
+    assertInside(id, monFile);
+
+    const gen = await readLogSlice(genFile, genOff, budget);
+    if (gen.reset) {
+      reset = true;
+      genOff = 0;
+    }
+    let remaining = budget - Buffer.byteLength(gen.chunk, 'utf8');
+    const mon = await readLogSlice(monFile, monOff, Math.max(0, remaining));
+    if (mon.reset) {
+      reset = true;
+      monOff = 0;
+    }
+
+    const rawChunk = `${gen.chunk}${mon.chunk}`;
+    const chunk = sanitizeInstallLogChunk(rawChunk);
+    const next = formatInstallLogCursor({
+      epoch,
+      generation: gen.reset ? gen.nextOffset : (gen.chunk ? gen.nextOffset : genOff),
+      monitor: mon.reset ? mon.nextOffset : (mon.chunk ? mon.nextOffset : monOff)
+    });
+
+    return {
+      ok: true,
+      installationId: id,
+      cursor: next,
+      chunk,
+      reset,
+      truncated: false,
+      generationBytes: gen.size,
+      monitorBytes: mon.size,
+      bytes: Buffer.byteLength(chunk, 'utf8')
+    };
+  }
+
+  async function openConsoleLogStream(installationId) {
+    const id = text(installationId);
+    if (!id) return publicError('installation-not-found');
+    const meta = jobs.get(id)?.meta || await readJobMeta(id);
+    if (!meta) return publicError('installation-not-found');
+    const genFile = path.join(jobDir(id), 'logs', 'console.log');
+    const monFile = path.join(jobDir(id), 'logs', 'monitor.log');
+    assertInside(id, genFile);
+    assertInside(id, monFile);
+    const parts = [];
+    for (const file of [genFile, monFile]) {
+      if (fs.existsSync(file)) parts.push(file);
+    }
+    if (!parts.length) {
+      return {
+        ok: true,
+        filePath: null,
+        fileName: `installation-${id}-console.log`,
+        bytes: 0,
+        empty: true,
+        content: ''
+      };
+    }
+    // Concatenate sanitized files into a temp-less string for modest logs; stream concat for large.
+    let content = '';
+    for (const file of parts) {
+      content += await fsp.readFile(file, 'utf8');
+    }
+    content = sanitizeInstallLogChunk(content);
+    return {
+      ok: true,
+      filePath: null,
+      fileName: `installation-${id}-console.log`,
+      bytes: Buffer.byteLength(content, 'utf8'),
+      empty: content.length === 0,
+      content
+    };
   }
 
   async function removePartialArchives(installationId) {
@@ -975,18 +1461,40 @@ export function createInstallIsoService(options = {}) {
       return publicError('installation-not-found');
     }
     job.cancelRequested = true;
-    if (job.child) {
-      try { job.child.kill('SIGTERM'); } catch { /* ignore */ }
+    const child = job.child;
+    if (child) {
+      try { child.kill('SIGTERM'); } catch { /* ignore */ }
     }
+    // Await full generation settlement (pending log chain + close/error meta writes),
+    // not merely the OS process 'close' event — that raced teardown with ENOTEMPTY on logs/.
+    if (job.generationSettled) {
+      await Promise.race([
+        job.generationSettled,
+        new Promise((resolve) => setTimeout(resolve, 8000))
+      ]);
+    } else if (child) {
+      await Promise.race([
+        new Promise((resolve) => {
+          child.once('close', () => resolve());
+          child.once('error', () => resolve());
+        }),
+        new Promise((resolve) => setTimeout(resolve, 8000))
+      ]);
+    }
+    await awaitMetaIdle(id);
     await removePartialArchives(id);
-    job.meta.state = 'cancelled';
-    job.meta.phases.generate_iso = 'cancelled';
-    job.meta.error = { code: 'cancelled', message: describeIsoError('cancelled') };
-    job.meta.finishedAt = new Date(nowFn()).toISOString();
-    job.meta.updatedAt = job.meta.finishedAt;
-    if (activeId === id) activeId = null;
+    // Close handler usually already set cancelled/failed; force cancelled only if still mid-flight.
+    if (!['cancelled', 'failed', 'complete'].includes(job.meta.state)) {
+      job.meta.state = 'cancelled';
+      job.meta.phases.generate_iso = 'cancelled';
+      job.meta.error = { code: 'cancelled', message: describeIsoError('cancelled') };
+      job.meta.finishedAt = new Date(nowFn()).toISOString();
+      job.meta.updatedAt = job.meta.finishedAt;
+      if (activeId === id) activeId = null;
+    }
     await appendLog(id, '\nCancellation requested.\n');
     await writeMeta(id, stripPrivateMeta(job.meta));
+    await awaitMetaIdle(id);
     return publicJob(job.meta, job);
   }
 
@@ -1071,6 +1579,7 @@ export function createInstallIsoService(options = {}) {
     if (!fs.existsSync(root)) return publicError('installation-not-found');
     jobs.delete(id);
     monitors.delete(id);
+    await awaitMetaIdle(id);
     await fsp.rm(root, { recursive: true, force: true });
     return { ok: true, installationId: id, removed: true };
   }
@@ -1078,13 +1587,16 @@ export function createInstallIsoService(options = {}) {
   async function appendMonitorLog(id, chunk) {
     const file = path.join(jobDir(id), 'logs', 'monitor.log');
     assertInside(id, file);
-    const safe = sanitizeInstallLogChunk(chunk);
+    const safe = sanitizeStreamChunk(id, chunk);
+    if (!safe) return;
     await fsp.mkdir(path.dirname(file), { recursive: true, mode: 0o750 });
     await fsp.appendFile(file, safe, { mode: 0o640 });
+    await enforceLogFileCap(id, file);
     const runtime = monitors.get(id);
     if (runtime) runtime.logTail = `${runtime.logTail || ''}${safe}`.slice(-MONITOR_STORAGE.logTailBytes);
     const job = jobs.get(id);
     if (job?.meta?.monitor) {
+      // Retain a bounded server-side tail for classification; not returned on status.
       job.meta.monitor.logTail = `${job.meta.monitor.logTail || ''}${safe}`.slice(-MONITOR_STORAGE.logTailBytes);
     }
   }
@@ -1128,6 +1640,8 @@ export function createInstallIsoService(options = {}) {
     }
     const dir = workDirFor(id);
     if (!fs.existsSync(dir)) return publicError('workspace-missing');
+    await ensureAuthDirectory(dir);
+    await tightenAuthDirectoryPermissions(dir);
 
     const startStage = (resume && meta.monitor?.bootstrapComplete) ? 'install' : 'bootstrap';
     const startedAt = new Date(nowFn()).toISOString();
@@ -1172,7 +1686,7 @@ export function createInstallIsoService(options = {}) {
         }
       });
     });
-    return publicJob(meta, jobs.get(id));
+    return enrichPublicJob(publicJob(meta, jobs.get(id)), id);
   }
 
   function setMonitorPhaseState(meta, stage, state) {
@@ -1202,7 +1716,7 @@ export function createInstallIsoService(options = {}) {
       await appendMonitorLog(installationId, `\n${commandLine}\n`);
 
       const code = await new Promise((resolve) => {
-        const child = spawnFn(bin, args, {
+        const child = spawnInstaller(spawnFn, bin, args, {
           cwd: dir,
           env: { PATH: process.env.PATH, HOME: dir, LANG: 'C.UTF-8' },
           stdio: ['ignore', 'pipe', 'pipe']
@@ -1252,6 +1766,8 @@ export function createInstallIsoService(options = {}) {
             : classified.status;
           meta.monitor.evidence = classified.evidence;
           if (classified.bootstrapCompleteHint) meta.monitor.bootstrapComplete = true;
+          // Installer may create auth/ mid-run — harden as soon as entries appear.
+          tightenAuthDirectoryPermissions(dir).catch(() => {});
         };
         child.stdout?.on('data', onData);
         child.stderr?.on('data', onData);
@@ -1263,6 +1779,7 @@ export function createInstallIsoService(options = {}) {
           meta.monitor.message = describeMonitorError('spawn-failed');
           setMonitorPhaseState(meta, stage, 'failed');
           await appendMonitorLog(installationId, `\n${sanitizeInstallLogChunk(err.message)}\n`);
+          await tightenAuthDirectoryPermissions(dir);
           await writeMeta(installationId, stripPrivateMeta(meta));
           resolve(1);
         });
@@ -1270,6 +1787,7 @@ export function createInstallIsoService(options = {}) {
           clearTimeout(timer);
           clearInterval(heartbeat);
           runtime.child = null;
+          await tightenAuthDirectoryPermissions(dir);
           if (runtime.stopRequested) {
             meta.monitor.status = 'stopped';
             meta.monitor.stoppedAt = new Date(nowFn()).toISOString();
@@ -1302,6 +1820,7 @@ export function createInstallIsoService(options = {}) {
         setMonitorPhaseState(meta, stage, 'failed');
         meta.updatedAt = meta.monitor.finishedAt;
         await appendMonitorLog(installationId, `\nwait-for exited with code ${code}.\n`);
+        await tightenAuthDirectoryPermissions(workDirFor(installationId));
         await writeMeta(installationId, stripPrivateMeta(meta));
         return;
       }
@@ -1319,6 +1838,7 @@ export function createInstallIsoService(options = {}) {
       meta.phases.monitor_install = 'complete';
       meta.phases.verify = 'pending';
       meta.updatedAt = meta.monitor.finishedAt;
+      await tightenAuthDirectoryPermissions(workDirFor(installationId));
       await appendMonitorLog(installationId, '\nInstaller reported install-complete.\n');
       await writeMeta(installationId, stripPrivateMeta(meta));
       emitHistory('monitor-complete', {
@@ -1352,13 +1872,204 @@ export function createInstallIsoService(options = {}) {
     const meta = await loadMeta(id);
     if (!meta) return publicError('installation-not-found');
     if (!runtime?.child) {
-      if (meta.monitor?.status && meta.monitor.status !== 'idle') return publicJob(meta, jobs.get(id));
+      if (meta.monitor?.status && meta.monitor.status !== 'idle') {
+        return enrichPublicJob(publicJob(meta, jobs.get(id)), id);
+      }
       return publicError('monitor-not-running');
     }
     runtime.stopRequested = true;
     try { runtime.child.kill('SIGTERM'); } catch { /* ignore */ }
     // State is finalized in close handler.
-    return publicJob(meta, jobs.get(id));
+    return enrichPublicJob(publicJob(meta, jobs.get(id)), id);
+  }
+
+  async function markAuthBundleDelivered(installationId) {
+    const id = text(installationId);
+    const meta = await loadMeta(id);
+    if (!meta) return publicError('installation-not-found');
+    if (meta.credentialsRemoved) return publicError('auth-artifacts-removed');
+    const life = {
+      ...emptyCredentialLifecycle(),
+      ...(meta.credentialLifecycle && typeof meta.credentialLifecycle === 'object'
+        ? meta.credentialLifecycle
+        : {})
+    };
+    if (!life.authBundleAuthorizedDeliveryAt) {
+      life.authBundleAuthorizedDeliveryAt = new Date(nowFn()).toISOString();
+      meta.credentialLifecycle = life;
+      meta.updatedAt = new Date(nowFn()).toISOString();
+      const job = jobs.get(id);
+      if (job) job.meta = meta;
+      await writeMeta(id, stripPrivateMeta(meta));
+    }
+    return {
+      ok: true,
+      deliveredAt: meta.credentialLifecycle.authBundleAuthorizedDeliveryAt
+    };
+  }
+
+  async function removeAuthCredentials(installationId, {
+    confirmed = false,
+    acknowledged = false
+  } = {}) {
+    const id = text(installationId);
+    return withCredentialOp(id, async () => {
+      const meta = await loadMeta(id);
+      if (!meta) return publicError('installation-not-found');
+
+      const auth = await probeAuthArtifacts(id);
+      const life = {
+        ...emptyCredentialLifecycle(),
+        ...(meta.credentialLifecycle && typeof meta.credentialLifecycle === 'object'
+          ? meta.credentialLifecycle
+          : {})
+      };
+
+      // Idempotent success when already cleaned and files are gone.
+      if (
+        (meta.credentialsRemoved || life.cleanupStatus === 'complete')
+        && !auth.present.kubeconfig
+        && !auth.present['kubeadmin-password']
+      ) {
+        meta.credentialsRemoved = true;
+        life.cleanupStatus = 'complete';
+        life.authArtifactsAvailable = false;
+        life.cleanupCompletedAt = life.cleanupCompletedAt || new Date(nowFn()).toISOString();
+        meta.credentialLifecycle = life;
+        const job = jobs.get(id);
+        if (job) job.meta = meta;
+        await writeMeta(id, stripPrivateMeta(meta));
+        return {
+          ok: true,
+          alreadyRemoved: true,
+          credentialsRemoved: true,
+          credentialLifecycle: publicCredentialLifecycle(life)
+        };
+      }
+
+      if (!confirmed || !acknowledged) {
+        return publicError('confirmation-required');
+      }
+      if (!life.authBundleAuthorizedDeliveryAt) {
+        return publicError('auth-bundle-not-delivered');
+      }
+      if (life.cleanupStatus === 'in_progress') {
+        return publicError('cleanup-in-progress');
+      }
+      if (monitors.get(id)?.child) return publicError('monitor-active');
+      if (meta.verification?.status === 'running') return publicError('verify-running');
+      if (meta.state === 'generating' || meta.state === 'running') {
+        return publicError('install-active');
+      }
+
+      life.cleanupStatus = 'in_progress';
+      life.operatorCleanupAcknowledgedAt = new Date(nowFn()).toISOString();
+      life.cleanupError = null;
+      meta.credentialLifecycle = life;
+      meta.updatedAt = new Date(nowFn()).toISOString();
+      {
+        const job = jobs.get(id);
+        if (job) job.meta = meta;
+      }
+      await writeMeta(id, stripPrivateMeta(meta));
+
+      let fsResult;
+      let extras = [];
+      try {
+        fsResult = await removeAllowlistedAuthCredentials(jobDir(id));
+        extras = await reportExtraCredentialArtifacts(jobDir(id));
+      } catch (err) {
+        life.cleanupStatus = 'failed';
+        life.cleanupError = err?.code || 'cleanup-failed';
+        meta.credentialsRemoved = false;
+        meta.credentialLifecycle = life;
+        meta.updatedAt = new Date(nowFn()).toISOString();
+        const job = jobs.get(id);
+        if (job) job.meta = meta;
+        await writeMeta(id, stripPrivateMeta(meta)).catch(() => {});
+        return publicError('cleanup-failed');
+      }
+
+      const after = await probeAuthArtifacts(id);
+      life.removedPaths = fsResult.removed;
+      life.reportedExtraCredentialArtifacts = extras;
+      life.authArtifactsAvailable = after.available;
+
+      // Rejected allowlist entries (symlinks/dirs) still occupy the auth path — never claim success.
+      const allowlistStillPresent = [];
+      for (const rel of ['work/auth/kubeconfig', 'work/auth/kubeadmin-password']) {
+        try {
+          await fsp.lstat(path.join(jobDir(id), ...rel.split('/')));
+          allowlistStillPresent.push(rel);
+        } catch {
+          /* missing is OK */
+        }
+      }
+
+      if (
+        after.present.kubeconfig
+        || after.present['kubeadmin-password']
+        || fsResult.failed.length
+        || allowlistStillPresent.length
+      ) {
+        life.cleanupStatus = 'partial';
+        life.cleanupError = 'partial-deletion';
+        meta.credentialsRemoved = false;
+        meta.credentialLifecycle = life;
+        meta.updatedAt = new Date(nowFn()).toISOString();
+        const job = jobs.get(id);
+        if (job) job.meta = meta;
+        await writeMeta(id, stripPrivateMeta(meta));
+        return {
+          ok: false,
+          code: 'partial-deletion',
+          message: describeIsoError('partial-deletion') || 'Credential cleanup was incomplete.',
+          removedPaths: fsResult.removed,
+          failed: fsResult.failed,
+          rejected: fsResult.rejected,
+          remainingPaths: allowlistStillPresent,
+          reportedExtraCredentialArtifacts: extras,
+          credentialLifecycle: publicCredentialLifecycle(life)
+        };
+      }
+
+      life.cleanupStatus = 'complete';
+      life.cleanupCompletedAt = new Date(nowFn()).toISOString();
+      life.cleanupError = null;
+      life.authArtifactsAvailable = false;
+      meta.credentialsRemoved = true;
+      meta.credentialLifecycle = life;
+      meta.updatedAt = new Date(nowFn()).toISOString();
+      {
+        const job = jobs.get(id);
+        if (job) job.meta = meta;
+      }
+      try {
+        await writeMeta(id, stripPrivateMeta(meta));
+      } catch {
+        // Files are gone; surface metadata failure so callers can retry reconcile.
+        return {
+          ok: false,
+          code: 'metadata-write-failed',
+          message: 'Credentials were removed but lifecycle metadata could not be saved.',
+          credentialsRemoved: true,
+          removedPaths: fsResult.removed,
+          reportedExtraCredentialArtifacts: extras
+        };
+      }
+
+      return {
+        ok: true,
+        credentialsRemoved: true,
+        removedPaths: fsResult.removed,
+        reportedExtraCredentialArtifacts: extras,
+        credentialLifecycle: publicCredentialLifecycle(life)
+      };
+    });
+  }
+
+  async function withAuthCredentialLock(installationId, fn) {
+    return withCredentialOp(text(installationId), fn);
   }
 
   async function verifyCluster(installationId) {
@@ -1366,9 +2077,21 @@ export function createInstallIsoService(options = {}) {
     const meta = await loadMeta(id);
     if (!meta) return publicError('installation-not-found');
     if (meta.monitor?.status !== 'complete') return publicError('verify-not-ready');
+    if (meta.credentialsRemoved || meta.credentialLifecycle?.cleanupStatus === 'in_progress') {
+      return publicError('auth-artifacts-removed');
+    }
 
-    const kubeconfig = path.join(workDirFor(id), 'auth', 'kubeconfig');
-    if (!fs.existsSync(kubeconfig)) return publicError('kubeconfig-missing');
+    let kubeconfig = path.join(workDirFor(id), 'auth', 'kubeconfig');
+    try {
+      const linkStat = await fsp.lstat(kubeconfig);
+      if (linkStat.isSymbolicLink() || !linkStat.isFile()) return publicError('kubeconfig-missing');
+      const real = await fsp.realpath(kubeconfig);
+      if (!isInsideRoot(jobDir(id), real)) return publicError('unauthorized');
+      kubeconfig = real;
+    } catch {
+      return publicError('kubeconfig-missing');
+    }
+    await tightenAuthDirectoryPermissions(workDirFor(id));
 
     const oc = await resolveOc(meta.release);
     if (!oc.ok && !ocExecFn) return publicError('oc-unavailable');
@@ -1512,20 +2235,95 @@ export function createInstallIsoService(options = {}) {
     const id = text(installationId);
     const meta = await loadMeta(id);
     if (!meta) return publicError('installation-not-found');
+    if (meta.credentialsRemoved || meta.credentialLifecycle?.cleanupStatus === 'in_progress') {
+      return publicError('auth-artifacts-removed');
+    }
     const map = {
       kubeconfig: path.join(workDirFor(id), 'auth', 'kubeconfig'),
       'kubeadmin-password': path.join(workDirFor(id), 'auth', 'kubeadmin-password')
     };
     const filePath = map[kind];
     if (!filePath) return publicError('unauthorized');
-    if (!isInsideRoot(jobDir(id), filePath) || !fs.existsSync(filePath)) return publicError('unauthorized');
-    const st = await fsp.stat(filePath);
+    if (!isInsideRoot(jobDir(id), filePath)) return publicError('unauthorized');
+    try {
+      const linkStat = await fsp.lstat(filePath);
+      if (linkStat.isSymbolicLink() || !linkStat.isFile()) return publicError('unauthorized');
+      const real = await fsp.realpath(filePath);
+      if (!isInsideRoot(jobDir(id), real)) return publicError('unauthorized');
+      const st = await fsp.stat(real);
+      return {
+        ok: true,
+        filePath: real,
+        fileName: path.basename(filePath),
+        bytes: st.size,
+        sensitive: true
+      };
+    } catch {
+      return publicError('unauthorized');
+    }
+  }
+
+  function listInstallationSummary(status) {
+    if (!status?.ok) return null;
     return {
       ok: true,
-      filePath,
-      fileName: path.basename(filePath),
-      bytes: st.size,
-      sensitive: true
+      installationId: status.installationId,
+      state: status.state,
+      stateLabel: status.stateLabel,
+      media: status.media,
+      release: status.release,
+      clusterName: status.clusterName,
+      createdAt: status.createdAt,
+      updatedAt: status.updatedAt,
+      finishedAt: status.finishedAt,
+      monitor: status.monitor
+        ? {
+          status: status.monitor.status,
+          statusLabel: status.monitor.statusLabel,
+          stage: status.monitor.stage,
+          active: status.monitor.active,
+          bootstrapComplete: status.monitor.bootstrapComplete,
+          startedAt: status.monitor.startedAt,
+          finishedAt: status.monitor.finishedAt,
+          stoppedAt: status.monitor.stoppedAt
+        }
+        : undefined,
+      verification: status.verification
+        ? {
+          status: status.verification.status,
+          statusLabel: status.verification.statusLabel,
+          finishedAt: status.verification.finishedAt
+        }
+        : undefined,
+      persistence: status.persistence || null,
+      iso: status.iso
+        ? {
+          ready: status.iso.ready,
+          fileName: status.iso.fileName,
+          bytes: status.iso.bytes,
+          sha256: status.iso.sha256
+        }
+        : null,
+      pxe: status.pxe
+        ? {
+          ready: status.pxe.ready,
+          files: (status.pxe.files || []).map((file) => ({
+            id: file.id,
+            kind: file.kind,
+            fileName: file.fileName,
+            bytes: file.bytes,
+            sha256: file.sha256
+          })),
+          archive: status.pxe.archive
+            ? {
+              fileName: status.pxe.archive.fileName,
+              bytes: status.pxe.archive.bytes,
+              sha256: status.pxe.archive.sha256,
+              ready: status.pxe.archive.ready
+            }
+            : null
+        }
+        : null
     };
   }
 
@@ -1540,7 +2338,8 @@ export function createInstallIsoService(options = {}) {
     const out = [];
     for (const id of ids) {
       const status = await getStatus(id);
-      if (status?.ok) out.push(status);
+      const summary = listInstallationSummary(status);
+      if (summary) out.push(summary);
     }
     return { ok: true, persistent, installations: out };
   }
@@ -1557,6 +2356,8 @@ export function createInstallIsoService(options = {}) {
     assess,
     startGenerate,
     getStatus,
+    getConsoleLogs,
+    openConsoleLogStream,
     cancel,
     openIsoStream,
     openPxeFileStream,
@@ -1566,12 +2367,17 @@ export function createInstallIsoService(options = {}) {
     stopMonitor,
     verifyCluster,
     openSecureArtifact,
+    markAuthBundleDelivered,
+    removeAuthCredentials,
+    withAuthCredentialLock,
     listInstallations,
     listJobs,
     persistence: () => ({ persistent, warning: persistent ? null : describeMonitorError('persistence-ephemeral') }),
     /** test helpers */
     _jobs: jobs,
     _monitors: monitors,
-    _setActive: (id) => { activeId = id; }
+    _writeMeta: writeMeta,
+    _setActive: (id) => { activeId = id; },
+    _probeAuthArtifacts: probeAuthArtifacts
   };
 }

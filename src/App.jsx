@@ -2,7 +2,6 @@ import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react'
 import { createRoot } from 'react-dom/client';
 import '@patternfly/react-core/dist/styles/base.css';
 import './init-shell.css';
-import PodTerminal from './PodTerminal.jsx';
 import BootstrapProfiles from './BootstrapProfiles.jsx';
 import AdoAssistant from './AdoAssistant.jsx';
 import ControllerWorkflowPreview from './ControllerWorkflowPreview.jsx';
@@ -47,6 +46,7 @@ import {
 } from './profileSelection.mjs';
 import { explainLocalPlaybookCommand } from './playbookExplain.mjs';
 import { VAULT_PASSWORD_HELP, VAULT_PASSWORD_REPLACE_CONFIRM, replaceVaultPassword } from './vaultPasswordGenerator.mjs';
+import { CredentialProtectionPanel } from './CredentialProtectionPanel.jsx';
 import { useConfirmDialog } from './useConfirmDialog.jsx';
 import {
   pruneInactiveComponentApps as pruneComponentSelection,
@@ -451,6 +451,7 @@ import {
   inferPreferredOperation,
   preparePayloadForExecution,
   exportPreflightPayload,
+  cloneLivePayloadForVaultEncrypt,
   stripSecretsForBrowserPersistence
 } from './preflightExport.mjs';
 import {
@@ -460,8 +461,7 @@ import {
 } from './executionContext.mjs';
 import {
   applyImportedCredentialPipeline,
-  buildJsonExportPayload,
-  JSON_EXPORT_WITH_SECRETS_CONFIRM
+  buildJsonExportPayload
 } from './preflightJsonCredentials.mjs';
 import {
   hasTargetPlatform,
@@ -555,10 +555,13 @@ import { resolveBootstrapOperationLabels } from './bootstrapOperationLabel.mjs';
 import InstallOpenShiftOperations from './InstallOpenShiftOperations.jsx';
 import InstallOpenShiftReview from './InstallOpenShiftReview.jsx';
 import InstallIsoConsole from './InstallIsoConsole.jsx';
+import InstallMonitorTerminal from './InstallMonitorTerminal.jsx';
 import NodeConnectivityPanel from './NodeConnectivityPanel.jsx';
 import { buildInstallOpenShiftExecutionSummary, INSTALL_PRIMARY } from './installOpenShiftConsole.mjs';
+import { installLifecycleKey } from './installMonitorClient.mjs';
+import { getInstallMonitorLogSnapshot } from './installMonitorLogStore.mjs';
 import InstallToolsPanel from './InstallToolsPanel.jsx';
-import { agentRequestBody, agentApiErrors } from './installOpenShiftOps.mjs';
+import { agentRequestBody, agentApiErrors, startBrowserFileDownload } from './installOpenShiftOps.mjs';
 import { getBundledCatalog, normalizeCatalog, defaultMinor as defaultReleaseMinor, resolveLatestPatch, recommendedDefaultRelease, LEGACY_UNSET_RELEASE } from './openshiftReleaseCatalog.mjs';
 import { buildReleasePicker, applyReleasePick, describeResolution } from './openshiftReleasePicker.mjs';
 import { assessMethodCompatibility } from './methodCompatibility.mjs';
@@ -3232,7 +3235,6 @@ function App() {
   const [visitedInit, setVisitedInit] = useState(
     () => new Set(restoredUiRef.current.visitedInit || ['setup'])
   );
-  const [terminalEverOpened, setTerminalEverOpened] = useState(false);
   const formWasCompleteRef = useRef(false);
   const prevWizardMissingRef = useRef(wizardRequirements(defaults));
   const coreWasReadyRef = useRef(false);
@@ -3283,6 +3285,7 @@ function App() {
   const [showAapSshPassword, setShowAapSshPassword] = useState(false);
   const [showAapSshKey, setShowAapSshKey] = useState(false);
   const [showVaultPassword, setShowVaultPassword] = useState(false);
+  const [vaultEditedSinceCredentialProtection, setVaultEditedSinceCredentialProtection] = useState(false);
   const [vaultGenerateError, setVaultGenerateError] = useState('');
   const [showHtpasswdPassword, setShowHtpasswdPassword] = useState(false);
   const [showMinioRootPassword, setShowMinioRootPassword] = useState(false);
@@ -3327,6 +3330,7 @@ function App() {
     setVaultGenerateError(outcome.error || '');
     if (!outcome.replaced) return;
     set('aap.vault_password', outcome.password);
+    setVaultEditedSinceCredentialProtection(true);
     setSecretRevealed('vault', setShowVaultPassword, false);
   };
   const [revealedSecretPaths, setRevealedSecretPaths] = useState({});
@@ -3474,7 +3478,6 @@ function App() {
   const [installMedia, setInstallMedia] = useState('iso');
   const [installIsoFingerprint, setInstallIsoFingerprint] = useState('');
   const [installConsoleSnapshot, setInstallConsoleSnapshot] = useState(null);
-  const [installConsoleLog, setInstallConsoleLog] = useState('');
   const [nodeConnectivityOpen, setNodeConnectivityOpen] = useState(false);
   const installConsoleActionsRef = useRef(null);
   // Bumped when Installation Tools inventory changes so Advanced prerequisites refresh.
@@ -4304,7 +4307,6 @@ function App() {
   }, [data.aap?.enabled, data.components, data.pre_installs?.install_aap, activePlatformTab]);
 
   useEffect(() => {
-    if (activeTab === 'events' && debugTab === 'terminal') setTerminalEverOpened(true);
   }, [activeTab, debugTab]);
 
   // Step 6 / Running: reconcile SPA status with backend. Idle after Running => Interrupted, not Failed.
@@ -4933,8 +4935,7 @@ function App() {
     extraVars: 'Extra Vars',
     tree: 'Repo Tree',
     configs: 'Generated Configs',
-    runtime: 'Runtime',
-    terminal: 'Pod Terminal'
+    runtime: 'Runtime'
   }[tab] || tab);
 
   /** What each Events / Debug sub-tab shows (for troubleshooting). */
@@ -4943,7 +4944,7 @@ function App() {
       title: 'Events',
       body: 'Timeline from the preflight server during this bootstrap run (git clone, collection install, '
         + 'writing JSON, ansible-playbook milestones). This is not OpenShift/Kubernetes pod events — use '
-        + 'Pod Terminal or oc logs if you need the container log from outside the UI.'
+        + 'Use podman exec / oc exec or oc logs if you need the container shell or log from outside the UI.'
     },
     summary: {
       title: 'Summary',
@@ -4980,12 +4981,6 @@ function App() {
         + 'collection tarball paths. Bootstrap duration and pass/fail are in the status banner above and Logs recap '
         + '(Runtime: …), not this tab.'
     },
-    terminal: {
-      title: 'Pod Terminal',
-      body: 'Interactive shell inside the preflight pod/container (/workspace). Same environment as bootstrap '
-        + '(vault files, bootstrap clone, collections). Full access to secrets on disk — disable with '
-        + 'ADO_PREFLIGHT_TERMINAL_ENABLED=false on shared deployments. Reconnect by switching tabs if the session closes.'
-    }
   };
 
   const debugEndpoint = tab => ({
@@ -4994,8 +4989,7 @@ function App() {
     extraVars: 'extra-vars',
     tree: 'tree',
     configs: 'configs',
-    runtime: 'runtime',
-    terminal: 'terminal'
+    runtime: 'runtime'
   }[tab]);
 
   const fetchDebugTab = async tab => {
@@ -5015,7 +5009,7 @@ function App() {
   };
 
   useEffect(() => {
-    if (activeTab === 'events' && debugTab !== 'events' && debugTab !== 'terminal') {
+    if (activeTab === 'events' && debugTab !== 'events') {
       fetchDebugTab(debugTab);
     }
   }, [activeTab, debugTab, runFinished]);
@@ -7026,7 +7020,7 @@ function App() {
       if (mode === 'export') {
         const raw = buildPreflightPayload();
         syncFormSelectionFromPayload(raw);
-        const payload = exportPreflightPayload(raw, { includeSecrets: true });
+        const payload = cloneLivePayloadForVaultEncrypt(raw);
         const step1Password = String(data?.aap?.vault_password || '').trim();
         const vaultPassword = useExisting ? step1Password : String(password || '');
         if (!vaultPassword) {
@@ -9223,41 +9217,27 @@ function App() {
     downloadFile(artifactFilename(session.base, 'json'), JSON.stringify(payload, null, 2));
     setDownloadSecretsNotice(
       'Downloaded JSON — Without Secrets. Credentials are [redacted]. '
-      + 'Importing this file into a fresh session cannot restore the Git PAT; use With Secrets for a full backup.'
+      + 'Importing this file into a fresh session cannot restore credentials. Use Download Encrypted JSON for a secure backup when available.'
     );
     window.setTimeout(() => setDownloadSecretsNotice(''), 12000);
     setActionsOpen(false);
     setDownloadMenuOpen(false);
   };
 
-  const downloadJson = async () => {
-    const exportOk = await askConfirm({
-      title: 'Download JSON with secrets?',
-      message: JSON_EXPORT_WITH_SECRETS_CONFIRM,
-      confirmLabel: 'Download with secrets',
-      danger: true
-    });
-    if (!exportOk) {
-      setDownloadMenuOpen(false);
-      setActionsOpen(false);
-      return;
-    }
-    const raw = buildPreflightPayload();
-    syncFormSelectionFromPayload(raw);
-    // Full backup — exact live credentials; never re-scrub. Does not clear live form state.
-    const payload = buildJsonExportPayload(raw, { includeSecrets: true });
-    const session = beginArtifactSession(raw, { forceNew: true });
-    downloadFile(artifactFilename(session.base, 'secrets-json'), JSON.stringify(payload, null, 2));
-    setDownloadSecretsNotice(
-      'Downloaded JSON — With Secrets includes plaintext credentials (Git PAT, tokens, passwords). '
-      + 'Store it securely. Use Without Secrets for tickets or sharing.'
-    );
-    window.setTimeout(() => setDownloadSecretsNotice(''), 12000);
-    setActionsOpen(false);
-    setDownloadMenuOpen(false);
-  };
+
 
   const downloadLog = () => {
+    if (installOpenShiftOwned) {
+      const installationId = installConsoleSnapshot?.job?.installationId
+        || getInstallMonitorLogSnapshot().installationId;
+      if (installationId) {
+        startBrowserFileDownload(
+          `/api/openshift-agent/iso/${encodeURIComponent(installationId)}/logs/download`,
+          `installation-${installationId}-console.log`
+        );
+        return;
+      }
+    }
     const isDebug = activeTab === 'events' && debugTab !== 'events';
     const content = activeTab === 'events'
       ? (isDebug ? debugContent : events)
@@ -11263,7 +11243,19 @@ function App() {
   };
 
   const renderConsoleContent = () => {
-    if (activeTab === 'logs') return renderOutput();
+    if (activeTab === 'logs') {
+      // Install OpenShift: dedicated bounded terminal (no Ansible analyzeConsoleRunOutcome).
+      if (installOpenShiftOwned) {
+        return (
+          <InstallMonitorTerminal
+            search={consoleSearch}
+            fontSize={consoleFontSize}
+            autoScroll
+          />
+        );
+      }
+      return renderOutput();
+    }
     if (debugTab === 'events') return renderEvents();
     return renderDebugOutput();
   };
@@ -26444,34 +26436,27 @@ ${vaultYaml}
   const handleInstallConsoleSnapshot = useCallback((snap) => {
     if (!snap || typeof snap !== 'object') return;
     if (snap.actions) installConsoleActionsRef.current = snap.actions;
-    // Avoid rewriting App state on every identical monitor poll — App.jsx is large and
-    // setPreview on unchanged log text was contributing to UI stalls during long waits.
+    // Lifecycle-only updates. Installation DEBUG logs live in installMonitorLogStore /
+    // InstallMonitorTerminal — never push continuous logText into App preview state.
     setInstallConsoleSnapshot((prev) => {
       if (!prev) return snap;
-      const prevJob = prev.job || {};
-      const nextJob = snap.job || {};
-      const prevMon = prevJob.monitor || {};
-      const nextMon = nextJob.monitor || {};
-      const same = prevJob.installationId === nextJob.installationId
-        && prevJob.state === nextJob.state
-        && prevJob.updatedAt === nextJob.updatedAt
-        && prevMon.status === nextMon.status
-        && prevMon.active === nextMon.active
-        && prevMon.elapsedMs === nextMon.elapsedMs
-        && (prevJob.verification || {}).status === (nextJob.verification || {}).status
-        && prev.logText === snap.logText
-        && prev.error === snap.error
-        && prev.downloadInitiated === snap.downloadInitiated
-        && (prev.primary || {}).phase === (snap.primary || {}).phase
-        && (prev.primary || {}).label === (snap.primary || {}).label;
-      return same ? prev : snap;
+      const prevKey = installLifecycleKey(prev.job, {
+        error: prev.error,
+        primaryPhase: (prev.primary || {}).phase,
+        downloadInitiated: prev.downloadInitiated
+      });
+      const nextKey = installLifecycleKey(snap.job, {
+        error: snap.error,
+        primaryPhase: (snap.primary || {}).phase,
+        downloadInitiated: snap.downloadInitiated
+      });
+      if (prevKey === nextKey
+        && (prev.primary || {}).label === (snap.primary || {}).label
+        && (prev.assessment || {}).ok === (snap.assessment || {}).ok) {
+        return prev;
+      }
+      return snap;
     });
-    if (Object.prototype.hasOwnProperty.call(snap, 'logText')) {
-      const text = String(snap.logText || '');
-      const nextPreview = text || '[READY] Installation console waiting for activity…\n';
-      setInstallConsoleLog((prev) => (prev === text ? prev : text));
-      setPreview((prev) => (prev === nextPreview ? prev : nextPreview));
-    }
   }, []);
 
   // Step 6 Execution Summary (src/executionSummary.mjs). A focused run is described by the
@@ -26978,12 +26963,6 @@ ${vaultYaml}
               )}
             >
               <DropdownList className="ado-masthead-dropdown-list">
-                <DropdownItem
-                  onClick={downloadJson}
-                  description="Primary full backup. Includes Git PAT and other credentials after confirmation. Filename ends with -secrets.json."
-                >
-                  Download JSON — With Secrets
-                </DropdownItem>
                 <DropdownItem
                   onClick={downloadScrubbedJson}
                   description="Safe share export. Passwords, tokens, and secrets → [redacted]. Cannot restore credentials into a fresh session alone."
@@ -27856,7 +27835,10 @@ ${vaultYaml}
                             <TextInput
                               type={showVaultPassword ? 'text' : 'password'}
                               value={data.aap.vault_password}
-                              onChange={(_, v) => set('aap.vault_password', v)}
+                              onChange={(_, v) => {
+                                set('aap.vault_password', v);
+                                setVaultEditedSinceCredentialProtection(true);
+                              }}
                               placeholder="Required password"
                             />
                             <Button
@@ -27882,6 +27864,13 @@ ${vaultYaml}
                               Required.
                             </div>
                           )}
+                          <CredentialProtectionPanel
+                            vaultPassword={data.aap.vault_password || ''}
+                            vaultEditedSinceBind={vaultEditedSinceCredentialProtection}
+                            onVaultEditedSinceBindChange={setVaultEditedSinceCredentialProtection}
+                            mutedTextColor={mutedTextColor}
+                            borderColor={borderColor}
+                          />
                         </FormGroup>
                       </GridItem>
                       <GridItem span={12}>
@@ -31201,22 +31190,6 @@ ${vaultYaml}
                           Download ISO
                         </DropdownItem>
                       )}
-                      {installOpenShiftOwned && installConsoleSnapshot?.job?.monitor?.status === 'complete' && (
-                        <DropdownItem
-                          onClick={() => installConsoleActionsRef.current?.downloadKubeconfig?.()}
-                          description="Download the generated kubeconfig for this installation workspace."
-                        >
-                          Download kubeconfig
-                        </DropdownItem>
-                      )}
-                      {installOpenShiftOwned && installConsoleSnapshot?.job?.monitor?.status === 'complete' && (
-                        <DropdownItem
-                          onClick={() => installConsoleActionsRef.current?.downloadKubeadminPassword?.()}
-                          description="Download the kubeadmin password file from this installation workspace."
-                        >
-                          Download kubeadmin password
-                        </DropdownItem>
-                      )}
                       {!installOpenShiftOwned && (bootstrapStatus === 'complete' || playbooksExecutedOnce) && !simulationMode && (
                         <DropdownItem
                           onClick={() => runBootstrapInsideContainer()}
@@ -31249,12 +31222,6 @@ ${vaultYaml}
                         Upload encrypted JSON to Git
                       </DropdownItem>
                       )}
-                      <DropdownItem
-                        onClick={downloadJson}
-                        description="Primary full backup. Includes Git PAT and other credentials after confirmation. Filename ends with -secrets.json."
-                      >
-                        Download JSON — With Secrets
-                      </DropdownItem>
                       <DropdownItem
                         onClick={downloadScrubbedJson}
                         description="Safe share export. Passwords, tokens, kubeconfig, manifests → [redacted]."
@@ -31987,7 +31954,6 @@ ${vaultYaml}
                           {!installOpenShiftOwned && <Tab eventKey="tree" title="Repo Tree" />}
                           {!installOpenShiftOwned && <Tab eventKey="configs" title="Generated Configs" />}
                           {!installOpenShiftOwned && <Tab eventKey="runtime" title="Runtime" />}
-                          <Tab eventKey="terminal" title="Pod Terminal" />
                         </Tabs>
                         {debugTabHelp[debugTab] && (
                           <div
@@ -32010,23 +31976,21 @@ ${vaultYaml}
                         )}
                       </div>
                     )}
-                    {!(activeTab === 'events' && debugTab === 'terminal') && (
-                      <div className="ado-logs-console-search">
-                        <FormGroup label="Search logs / events" style={{ flex: 1, marginBottom: 0 }}>
-                          <TextInput
-                            id="console-search"
-                            type="search"
-                            aria-label="Search logs and events"
-                            placeholder="Filter Logs / Events output..."
-                            value={consoleSearch}
-                            onChange={(_, v) => setConsoleSearch(v)}
-                          />
-                        </FormGroup>
-                        <Button variant="secondary" onClick={() => setConsoleSearch('')} isDisabled={!consoleSearch}>
-                          Clear
-                        </Button>
-                      </div>
-                    )}
+                    <div className="ado-logs-console-search">
+                      <FormGroup label="Search logs / events" style={{ flex: 1, marginBottom: 0 }}>
+                        <TextInput
+                          id="console-search"
+                          type="search"
+                          aria-label="Search logs and events"
+                          placeholder="Filter Logs / Events output..."
+                          value={consoleSearch}
+                          onChange={(_, v) => setConsoleSearch(v)}
+                        />
+                      </FormGroup>
+                      <Button variant="secondary" onClick={() => setConsoleSearch('')} isDisabled={!consoleSearch}>
+                        Clear
+                      </Button>
+                    </div>
                   </div>
                   <div
                     ref={outputRef}
@@ -32041,28 +32005,23 @@ ${vaultYaml}
                       maxHeight: logsConsoleExpanded
                         ? undefined
                         : (initStep === 'execution' ? 'min(55vh, 640px)' : undefined),
-                      overflowY: activeTab === 'events' && debugTab === 'terminal' ? 'hidden' : 'auto',
-                      overflowX: activeTab === 'events' && debugTab === 'terminal' ? 'hidden' : 'auto',
+                      overflowY: 'auto',
+                      overflowX: 'auto',
                       backgroundColor: '#151515',
                       color: '#f0f0f0',
                       padding: '14px',
                       fontFamily: 'monospace',
-                      whiteSpace: activeTab === 'events' && debugTab === 'terminal' ? 'normal' : 'pre',
+                      whiteSpace: 'pre',
                       borderRadius: '0 0 6px 6px',
                       border: '1px solid #3c3c3c',
                       borderTop: 'none',
                       fontSize: `${consoleFontSize}px`,
                       lineHeight: '1.45',
-                      display: activeTab === 'events' && debugTab === 'terminal' ? 'flex' : 'block',
+                      display: 'block',
                       flexDirection: 'column'
                     }}
                   >
-                    {terminalEverOpened && activeTab === 'events' && debugTab === 'terminal' && (
-                      <div style={{ display: 'flex', flex: 1, minHeight: 240, width: '100%' }}>
-                        <PodTerminal fontSize={consoleFontSize} active />
-                      </div>
-                    )}
-                    {!(activeTab === 'events' && debugTab === 'terminal') && renderConsoleContent()}
+                    {renderConsoleContent()}
                   </div>
                 </div>
               </div>

@@ -259,7 +259,8 @@ test('contract: identifiers do not depend on node names, node count, order or wo
 });
 
 test('contract: the manifest and the model carry the version, the precedence and ids with statuses only', () => {
-  const bundle = bundleOf(CONNECTED, { include_secrets: true });
+  const bundle = bundleOf(CONNECTED, { include_secrets: false });
+  assert.equal(bundle.valid, true, (bundle.errors || []).join('\n'));
   const manifest = bundle.files['handoff-manifest.yaml'];
   assert.match(manifest, new RegExp(`readiness_contract_version: ${READINESS_CONTRACT_VERSION}`));
   assert.match(manifest, /state_precedence:/);
@@ -272,7 +273,7 @@ test('contract: the manifest and the model carry the version, the precedence and
 
 // ---- 3. The credentials ZIP ----------------------------------------------------------------------
 
-test('credentials: only the boolean true includes them, for one request at a time', () => {
+test('credentials: include_secrets true is rejected; other values stay withheld', () => {
   for (const value of [undefined, false, null, 'true', 'yes', 1, 'on', [], {}]) {
     const bundle = bundleOf(CONNECTED, { include_secrets: value });
     assert.equal(bundle.valid, true);
@@ -280,37 +281,32 @@ test('credentials: only the boolean true includes them, for one request at a tim
     assert.equal('credentials/pull-secret.json' in bundle.files, false);
     assert.equal('config/install-config.yaml' in bundle.files, false);
   }
-  assert.equal(bundleOf(CONNECTED, { include_secrets: true }).includeSecrets, true);
-  // A request that asked for them does not change the next request that did not.
-  bundleOf(CONNECTED, { include_secrets: true });
+  const denied = bundleOf(CONNECTED, { include_secrets: true });
+  assert.equal(denied.valid, false);
+  assert.equal(denied.code, 'credentials-export-disabled');
   assert.equal(bundleOf(CONNECTED, {}).includeSecrets, false);
 });
 
-test('credentials: no checksum of a file that holds a credential, in any file, in either mode', () => {
-  for (const include of [true, false]) {
-    const input = DISCONNECTED;
-    const real = clone(server.generateAgentInstallerFiles(clone(input), { disconnected: true, now: NOW }));
-    const bundle = bundleOf(input, { disconnected: true, include_secrets: include });
-    assert.equal(bundle.valid, true, (bundle.errors || []).join('\n'));
-    const forbidden = [
-      sha(real.installConfig),
-      sha(`${input.pull_secret}\n`),
-      sha(input.pull_secret),
-      real.artifacts.checksums['install-config.yaml']
-    ];
-    for (const [name, content] of Object.entries(bundle.files)) {
-      forbidden.forEach((digest) => assert.equal(content.includes(digest), false, `${name} (credentials ${include})`));
-    }
-    bundle.fileList.filter((entry) => entry.sensitive).forEach((entry) => {
-      assert.equal(entry.sha256, '');
-      assert.equal(entry.sha256_withheld, true);
-    });
-    // The withheld bundle ships a redacted file. Its checksum is safe and is the checksum of what shipped.
-    if (!include) {
-      const redacted = bundle.fileList.find((entry) => entry.path === 'config/install-config.redacted.yaml');
-      assert.equal(redacted.sha256, sha(bundle.files['config/install-config.redacted.yaml']));
-    }
+test('credentials: no checksum of a credential-bearing file in the withheld bundle', () => {
+  const input = DISCONNECTED;
+  const real = clone(server.generateAgentInstallerFiles(clone(input), { disconnected: true, now: NOW }));
+  const bundle = bundleOf(input, { disconnected: true, include_secrets: false });
+  assert.equal(bundle.valid, true, (bundle.errors || []).join('\n'));
+  const forbidden = [
+    sha(real.installConfig),
+    sha(`${input.pull_secret}\n`),
+    sha(input.pull_secret),
+    real.artifacts.checksums['install-config.yaml']
+  ];
+  for (const [name, content] of Object.entries(bundle.files)) {
+    forbidden.forEach((digest) => assert.equal(content.includes(digest), false, name));
   }
+  bundle.fileList.filter((entry) => entry.sensitive).forEach((entry) => {
+    assert.equal(entry.sha256, '');
+    assert.equal(entry.sha256_withheld, true);
+  });
+  const redacted = bundle.fileList.find((entry) => entry.path === 'config/install-config.redacted.yaml');
+  assert.equal(redacted.sha256, sha(bundle.files['config/install-config.redacted.yaml']));
 });
 
 test('credentials: the readiness model sent to the browser has no checksum of the credential-bearing file', () => {
@@ -327,10 +323,8 @@ test('credentials: the readiness model sent to the browser has no checksum of th
   assert.ok(real.artifacts.checksums['install-config.yaml'], 'the on-disk bundle still records it for infra.ado');
 });
 
-test('credentials: the banner says what the ZIP is, and a withheld ZIP says it cannot install', () => {
-  const included = bundleOf(CONNECTED, { include_secrets: true }).files['HANDOFF.md'];
-  assert.match(included, /This bundle contains credentials/);
-  assert.match(included, /like a password/);
+test('credentials: withheld ZIP banner says credentials are withheld', () => {
+  assert.equal(bundleOf(CONNECTED, { include_secrets: true }).valid, false);
   const withheld = bundleOf(CONNECTED, {}).files['HANDOFF.md'];
   assert.equal(/This bundle contains credentials/.test(withheld), false);
   assert.match(withheld, /withheld/);

@@ -1,5 +1,5 @@
 import React from 'react';
-import { Button, Checkbox, Spinner } from '@patternfly/react-core';
+import { Button, Spinner } from '@patternfly/react-core';
 import { readinessStatusLabel } from './installOpenShiftOps.mjs';
 
 /**
@@ -323,28 +323,10 @@ export default function InstallHandoffPanels({
           <span>Download handoff bundle</span>
           <StatePill state={byId.bundle.state} label={byId.bundle.stateLabel} testId={`${idPrefix}-cap-bundle-state`} />
         </div>
-        <div style={{ marginTop: 6 }}>
-          <Checkbox
-            id={`${idPrefix}-handoff-secrets`}
-            data-testid={`${idPrefix}-handoff-secrets`}
-            label="Include the pull secret, SSH key and registry certificate"
-            description={includeSecrets
-              ? 'The ZIP will contain install-config.yaml with your pull secret and SSH key, and credentials/pull-secret.json. Keep it private.'
-              : 'Off: install-config.redacted.yaml holds placeholders. That bundle documents the plan but cannot create boot media. The box clears after every download.'}
-            isChecked={includeSecrets}
-            onChange={(_, checked) => onIncludeSecrets && onIncludeSecrets(checked)}
-          />
-        </div>
-        {includeSecrets && (
-          <div
-            role="alert"
-            data-testid={`${idPrefix}-handoff-secrets-warning`}
-            style={{ marginTop: 8, padding: '8px 12px', border: '1px solid #c9190b', borderRadius: 4, fontSize: 13 }}
-          >
-            <strong>This file will hold credentials.</strong>
-            {' It will contain your pull secret and SSH public key in plain text. Treat it like a password: do not mail, commit, attach or share it, store it only where you keep other secrets, and delete it once the boot media is built. Nothing is saved on the server, and the box clears after this download.'}
-          </div>
-        )}
+        <p style={{ marginTop: 6, fontSize: 13, color: mutedTextColor }} data-testid={`${idPrefix}-handoff-secrets-disabled`}>
+          Credential-containing handoff bundles are disabled. This download is always credential-free
+          (redacted install-config placeholders only).
+        </p>
         <div style={{ marginTop: 8 }}>
           <Button
             variant="secondary"
@@ -352,7 +334,7 @@ export default function InstallHandoffPanels({
             isDisabled={busy || !handoff.summary.canExportBundle}
             onClick={onDownloadBundle}
           >
-            {busy ? <><Spinner size="sm" aria-label="Preparing bundle" /> Download handoff bundle</> : (includeSecrets ? 'Download handoff bundle with credentials' : 'Download handoff bundle')}
+            {busy ? <><Spinner size="sm" aria-label="Preparing bundle" /> Download handoff bundle</> : 'Download handoff bundle'}
           </Button>
           {!handoff.summary.canExportBundle && (
             <span style={{ fontSize: 13, color: mutedTextColor, marginLeft: 8 }}>Available once the configuration passes.</span>

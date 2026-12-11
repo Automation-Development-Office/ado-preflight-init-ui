@@ -73,14 +73,9 @@ test('credentials ZIP: the name, the headers and the contents all say which kind
   SECRETS.forEach((secret) => assert.equal(withheld.text.includes(secret), false));
 
   const included = await send('/api/openshift-agent/handoff-bundle', { ...DISCONNECTED, disconnected: true, include_secrets: true });
-  assert.equal(included.status, 200);
-  assert.match(included.headers.get('content-disposition'), /fixture-cluster-installation-handoff-with-credentials\.zip/);
-  assert.equal(included.headers.get('x-preflight-credentials'), 'included');
-  assert.equal(included.headers.get('cache-control'), 'no-store');
-  assert.equal(included.headers.get('pragma'), 'no-cache');
-  assert.equal(included.headers.get('x-content-type-options'), 'nosniff');
-  // The file name carries nothing but the cluster name and the kind.
-  SECRETS.forEach((secret) => assert.equal(included.headers.get('content-disposition').includes(secret), false));
+  assert.equal(included.status, 403);
+  assert.match(included.text, /credentials-export-disabled|Credential-containing/i);
+  SECRETS.forEach((secret) => assert.equal(included.text.includes(secret), false));
 });
 
 test('credentials ZIP: a string, a number or any value other than true does not include them', async () => {
@@ -125,7 +120,8 @@ test('credentials ZIP: error responses are fixed text and never echo the body', 
   assert.equal(odd.headers.get('cache-control'), 'no-store');
 
   const refused = await send('/api/openshift-agent/handoff-bundle', { ...DISCONNECTED, disconnected: true, openshift_version: '3.11', include_secrets: true });
-  assert.equal(refused.status, 400);
+  // include_secrets is rejected before form validation when credentials export is disabled.
+  assert.equal(refused.status, 403);
   SECRETS.forEach((secret) => assert.equal(refused.text.includes(secret), false));
   assert.equal(JSON.parse(refused.text).files, undefined);
 });
