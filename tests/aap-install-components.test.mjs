@@ -384,7 +384,7 @@ test('App wires component-aware tabs, General sections, conditional licensing, A
   // Admin/Vault password export uses live Install draft; secrets export is explicit.
   assert.match(appSrc, /resolveLiveFormSource/);
   assert.match(appSrc, /stripSecretsForBrowserPersistence/);
-  assert.doesNotMatch(appSrc, /Download JSON — With Secrets/);
+  assert.match(appSrc, /Download JSON — With Secrets/);
   assert.match(appSrc, /Download JSON — Without Secrets/);
   assert.match(appSrc, /Download Encrypted JSON/);
   assert.match(appSrc, /ado-secret-input-toggle/);

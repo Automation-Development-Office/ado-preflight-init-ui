@@ -649,16 +649,56 @@ function stepPercent(state, seen, expected) {
 }
 
 /**
- * Ordered rows for the console workflow panel: bootstrap chain, then the
- * Contoller nodes this form will actually generate.
+ * Filter buildBootstrapSteps to the stages that apply for this execution phase.
+ * Kept here (same module as buildBootstrapSteps) to avoid import cycles with
+ * consoleWorkflowPlan.mjs.
+ */
+export function resolveApplicableBootstrapSteps(ctx = {}) {
+  const usingAap = ctx.usingAap !== false;
+  const phase = String(ctx.executionPhase || 'generation');
+  const simulation = ctx.simulation === true;
+
+  if (phase === 'idle') return [];
+
+  if (phase === 'playbooks') {
+    return [
+      {
+        id: 'bs-playbooks',
+        label: 'Execute selected playbooks',
+        detail: 'Local ansible-playbook runs for selected generated playbooks (No AAP)',
+        kind: 'playbooks'
+      }
+    ];
+  }
+
+  const planCtx = {
+    ...ctx,
+    clusterPrepDuringBootstrap: usingAap && ctx.clusterPrepDuringBootstrap === true,
+    includePlaybookExecution: !usingAap && !simulation && phase === 'session',
+    gitAutoPush: simulation ? false : ctx.gitAutoPush === true
+  };
+
+  let steps = buildBootstrapSteps(planCtx).filter((step) => step.id !== 'bs-launch');
+  if (!usingAap) {
+    steps = steps.filter((step) => step.id !== 'bs-cluster-prep');
+  }
+  if (phase === 'generation') {
+    steps = steps.filter((step) => step.id !== 'bs-playbooks');
+  }
+  return steps;
+}
+
+/**
+ * Ordered rows for the console workflow panel from the applicable execution plan.
+ * Pass ctx.executionPhase so No AAP playbook reruns do not list generation or Git,
+ * and No AAP never lists Bootstrap cluster prep.
  */
 export function bootstrapWorkflowRows(preflight = {}, ctx = {}) {
   const installAap = preflight?.pre_installs?.install_aap === true;
-  let steps = buildBootstrapSteps(ctx).filter((step) => step.id !== 'bs-launch');
+  let steps = resolveApplicableBootstrapSteps(ctx);
   // Install AAP does not scaffold playbooks, push Git, or apply Contoller objects.
-  // Showing those rows at 0% (or ticking "Git push") hides what really ran.
   if (installAap) steps = steps.filter((step) => INSTALL_AAP_BOOTSTRAP_STEP_IDS.has(step.id));
-  const controller = (ctx.usingAap === false || installAap)
+  const controller = (ctx.usingAap === false || installAap || ctx.executionPhase === 'playbooks')
     ? []
     : filterOpenShiftWorkflow(preflight, ctx).nodes;
   return [
@@ -666,7 +706,7 @@ export function bootstrapWorkflowRows(preflight = {}, ctx = {}) {
       id: step.id,
       label: step.label,
       detail: step.detail,
-      kind: 'bootstrap',
+      kind: step.kind || 'bootstrap',
       ...(installAap ? { group: WORKFLOW_GROUP_BOOTSTRAP } : {}),
       expected: BOOTSTRAP_TASK_TOTALS[step.id] || 8,
     })),
@@ -781,7 +821,7 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
             ? 'Running'
             : state === 'failed'
               ? 'Failed'
-              : 'Not started'
+              : 'Pending'
       };
     }
     const did = started.has(row.id);
@@ -790,11 +830,11 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
     if (running && did && row.id === currentId) state = 'running';
     else if (failed && did && row.id === currentId) state = 'failed';
     else if (did) state = 'done';
-    // Local generation only — never promote external bootstrap rows via PLAY RECAP.
+    // Local generation only — never promote Git / Hub / apply via PLAY RECAP alone.
     else if ((complete || playbookActive) && recap && localGeneration) {
       state = 'done';
     } else if (playbookActive && localGeneration && (complete || playbooksOnce || playbookExec !== 'idle')) {
-      // Generation finished before local playbooks; keep bars Complete while playbooks run/fail.
+      // Prior generation finished; keep Complete while playbooks run (session view).
       state = 'done';
     }
     const doneLabel = simulation ? SIMULATION_GENERATED_LABEL : 'Complete';
@@ -808,7 +848,7 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
           ? 'Running'
           : state === 'failed'
             ? 'Failed'
-            : 'Not started'
+            : 'Pending'
     };
   });
 

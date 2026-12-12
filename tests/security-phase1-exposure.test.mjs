@@ -21,12 +21,13 @@ function read(rel) {
   return fs.readFileSync(path.join(root, rel), 'utf8');
 }
 
-test('UI source no longer offers plaintext kube / With Secrets / Pod Terminal', () => {
+test('UI source blocks install auth downloads and Pod Terminal; keeps intentional With Secrets JSON', () => {
   const app = read('src/App.jsx');
   const iso = read('src/InstallIsoConsole.jsx');
   assert.doesNotMatch(app, /Download kubeconfig/);
   assert.doesNotMatch(app, /Download kubeadmin password/);
-  assert.doesNotMatch(app, /Download JSON — With Secrets/);
+  assert.match(app, /Download JSON — With Secrets/);
+  assert.match(app, /JSON_EXPORT_WITH_SECRETS_CONFIRM/);
   assert.doesNotMatch(app, /PodTerminal/);
   assert.doesNotMatch(app, /eventKey="terminal"/);
   assert.doesNotMatch(iso, /install-iso-kubeconfig/);

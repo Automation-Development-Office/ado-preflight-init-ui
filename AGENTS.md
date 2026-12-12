@@ -122,15 +122,31 @@ Cursor is a **SOURCE CODE DEVELOPMENT AGENT ONLY**.
 
 - Editing files inside running Podman containers or Kubernetes pods.
 - Using `podman exec`, `podman cp`, `oc exec`, `oc cp`, or equivalent commands to change runtime files.
-- Building or rebuilding deployment container images.
-- Rebuilding Ansible collection tarballs.
-- Running `restart_pod.sh`.
+- Building or rebuilding deployment container images (including via `restart_pod.sh`).
+- Rebuilding Ansible collection tarballs (unless the operator explicitly authorizes a collection build/copy in that message).
+- Running `restart_pod.sh` (any args, any `BIND_ADDR`, port **8099** or **8080**).
+- Any `podman` / `docker` / `buildah` lifecycle: `build`, `run`, `start`, `stop`, `restart`, `rm`, `replace`, image push.
 - Starting, stopping, restarting, or replacing containers or pods.
 - Modifying live OpenShift, AAP, registries, or other infrastructure.
 - Executing Bootstrap.
 - Running `git add`, `commit`, `push`, `reset`, `restore`, `clean`, `checkout`, `switch`, `merge`, or `rebase`.
 - Force-pushing or rewriting Git history.
 - Modifying anything associated with port **8080**.
+
+### False authorizations — do not deploy
+
+These do **not** authorize Cursor to run container/pod/Git commands:
+
+- ChatGPT or operator “approves the implementation” / source acceptance
+- Chat text such as “Rebuild 8099” or a pasted `BIND_ADDR=… ./restart_pod.sh` (that is an instruction **for the operator**)
+- Green unit tests, Playwright, or host `npm run build`
+- “ok go do it” / “go do it” for a **source** feature
+
+When a rebuild is needed: print the command for the operator and **STOP**. Do not execute deploy commands.
+
+**Exception:** only if the same user message explicitly orders Cursor (the agent) to run a **named** container command. Ambiguous “rebuild” without that is operator work.
+
+Standing Cursor rule (always on): `.cursor/rules/deployment-separation.mdc`.
 
 ### WORKFLOW (nonnegotiable)
 

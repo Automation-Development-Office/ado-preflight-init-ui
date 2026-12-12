@@ -1709,6 +1709,157 @@ form.ado-init-column-form.pf-v6-c-form {
   row-gap: 2px;
 }
 
+/* Bootstrap Console — compact single-column Workflow Progress (no nested scroll). */
+.ado-workflow-panel-compact .ado-workflow-body {
+  padding: 0 12px 12px;
+}
+
+.ado-workflow-summary-line {
+  margin: 4px 0 8px;
+  font-size: 13px;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-workflow-summary-line {
+  color: #c7c7c7;
+}
+
+.ado-workflow-overall-track {
+  height: 8px;
+  border-radius: 999px;
+  background: #e4e4e4;
+  overflow: hidden;
+}
+
+.ado-init-app.is-dark .ado-workflow-overall-track {
+  background: #3a3d41;
+}
+
+.ado-workflow-overall-fill {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #8b8d90;
+}
+
+.ado-workflow-overall-track.is-running .ado-workflow-overall-fill {
+  background: #2b9af3;
+}
+
+.ado-workflow-overall-track.is-complete .ado-workflow-overall-fill {
+  background: #3e8635;
+}
+
+.ado-workflow-overall-track.is-failed .ado-workflow-overall-fill {
+  background: #c9190b;
+}
+
+.ado-workflow-overall-caption {
+  margin: 6px 0 10px;
+  font-size: 12px;
+  color: #6a6e73;
+}
+
+.ado-init-app.is-dark .ado-workflow-overall-caption {
+  color: #c7c7c7;
+}
+
+.ado-workflow-panel-compact .ado-workflow-list,
+.ado-workflow-panel-compact .ado-workflow-list-compact {
+  max-height: none;
+  overflow: visible;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 0;
+  grid-template-columns: none;
+}
+
+.ado-workflow-list-compact li {
+  display: grid;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  padding: 4px 0;
+  font-size: 13px;
+}
+
+.ado-workflow-list-compact .ado-workflow-status-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #6a6e73;
+  white-space: nowrap;
+  justify-self: end;
+}
+
+.ado-workflow-list-compact li.is-done .ado-workflow-status-label {
+  color: #3e8635;
+}
+
+.ado-workflow-list-compact li.is-running .ado-workflow-status-label {
+  color: #2b9af3;
+}
+
+.ado-workflow-list-compact li.is-failed .ado-workflow-status-label {
+  color: #c9190b;
+}
+
+.ado-init-app.is-dark .ado-workflow-list-compact .ado-workflow-status-label {
+  color: #c7c7c7;
+}
+
+.ado-init-app.is-dark .ado-workflow-list-compact li.is-done .ado-workflow-status-label {
+  color: #8bc34a;
+}
+
+.ado-init-app.is-dark .ado-workflow-list-compact li.is-running .ado-workflow-status-label {
+  color: #73bcf7;
+}
+
+.ado-init-app.is-dark .ado-workflow-list-compact li.is-failed .ado-workflow-status-label {
+  color: #ff6b6b;
+}
+
+.ado-exec-summary-playbooks {
+  margin-top: 12px;
+}
+
+.ado-exec-summary-playbooks-title {
+  font-size: 13px;
+  font-weight: 650;
+  margin-bottom: 6px;
+}
+
+.ado-exec-summary-playbooks-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+
+.ado-exec-summary-playbooks-table th,
+.ado-exec-summary-playbooks-table td {
+  text-align: left;
+  padding: 4px 8px 4px 0;
+  border-bottom: 1px solid #d2d2d2;
+  vertical-align: top;
+}
+
+.ado-init-app.is-dark .ado-exec-summary-playbooks-table th,
+.ado-init-app.is-dark .ado-exec-summary-playbooks-table td {
+  border-bottom-color: #3c3f42;
+}
+
+.ado-exec-summary-playbooks-table td[data-status="passed"] {
+  color: #3e8635;
+  font-weight: 600;
+}
+
+.ado-exec-summary-playbooks-table td[data-status="failed"] {
+  color: #c9190b;
+  font-weight: 600;
+}
+
 /*
  * Install OpenShift — six lifecycle stages, no nested scroll / percent bars.
  * Status labels (Complete, Ready, Waiting, Running, Failed, Pending) only.
@@ -4036,6 +4187,139 @@ input[aria-invalid='true'],
   overflow: hidden;
   clip: rect(0 0 0 0);
   white-space: nowrap;
+}
+
+/* OpenShift API token help popover (wide) */
+.ado-field-help-body-wide {
+  max-width: min(600px, 90vw);
+}
+
+.ado-openshift-token-help .ado-openshift-token-help-alert {
+  margin: 8px 0 12px;
+}
+
+.ado-shell-command-block {
+  margin: 8px 0 12px;
+}
+
+.ado-shell-command-block pre {
+  margin: 0;
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre;
+}
+
+/* Generate API Token — compact modal (~680px) */
+.ado-ocp-generate-token-modal.pf-v6-c-modal-box,
+.ado-ocp-generate-token-modal.pf-v5-c-modal-box {
+  --pf-v6-c-modal-box--Width: min(680px, 96vw);
+  --pf-v5-c-modal-box--Width: min(680px, 96vw);
+  width: min(680px, 96vw);
+  max-width: min(680px, 96vw);
+}
+
+.ado-ocp-generate-token-form .pf-v6-c-form__group,
+.ado-ocp-generate-token-form .pf-v5-c-form__group {
+  margin-bottom: 0.65rem;
+}
+
+.ado-kubeconfig-drop {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  grid-template-areas:
+    'copy browse'
+    'note note';
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 6px;
+  padding: 10px 12px;
+  border: 1px dashed var(--pf-t--global--border--color--default, #c7c7c7);
+  border-radius: 4px;
+  background: var(--pf-t--global--background--color--secondary--default, #f5f5f5);
+  position: relative;
+}
+
+.ado-kubeconfig-drop-copy {
+  grid-area: copy;
+  min-width: 0;
+}
+
+.ado-kubeconfig-drop-copy strong {
+  display: block;
+  font-size: 13px;
+}
+
+.ado-kubeconfig-drop-hint {
+  font-size: 12px;
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+  margin-top: 2px;
+}
+
+.ado-kubeconfig-drop-footnote {
+  grid-area: note;
+  font-size: 11px;
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+}
+
+.ado-kubeconfig-drop input[type="file"] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  border: 0;
+  white-space: nowrap;
+}
+
+.ado-kubeconfig-drop [data-testid="ocp-generate-token-browse"] {
+  grid-area: browse;
+  justify-self: end;
+}
+
+.ado-ocp-generate-fields {
+  margin: 0.35rem 0 0.5rem;
+}
+
+.ado-ocp-generate-select {
+  width: 100%;
+  min-height: 36px;
+}
+
+.ado-ocp-generate-server {
+  margin: 0 0 0.35rem;
+  font-size: 12px;
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+}
+
+.ado-ocp-generate-alert {
+  margin: 0.45rem 0 0.25rem;
+}
+
+.ado-ocp-generate-check {
+  margin: 0.15rem 0 0.35rem;
+}
+
+.ado-ocp-generate-review-dl {
+  display: grid;
+  grid-template-columns: minmax(140px, max-content) 1fr;
+  column-gap: 12px;
+  row-gap: 4px;
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+.ado-ocp-generate-review-dl dt {
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+}
+
+.ado-ocp-generate-review-dl dd {
+  margin: 0;
+}
+
+.ado-init-app.is-dark .ado-kubeconfig-drop {
+  background: rgba(255, 255, 255, 0.04);
 }
 
 /* Tight inventory (under ~520px): shorter action and status columns; the actions wrap, never clip. */

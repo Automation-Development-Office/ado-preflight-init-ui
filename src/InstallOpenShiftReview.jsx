@@ -6,6 +6,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Button, Spinner } from '@patternfly/react-core';
 import { agentRequestBody, agentApiErrors } from './installOpenShiftOps.mjs';
+import { CP_READINESS_UNBOUND } from './credentialProtectionCopy.mjs';
 
 const TONE = {
   ready: '#3e8635',
@@ -53,26 +54,43 @@ export default function InstallOpenShiftReview({
   const [handoff, setHandoff] = useState(null);
   const [errors, setErrors] = useState([]);
   const [fingerprint, setFingerprint] = useState('');
+  const [cpState, setCpState] = useState({ loading: true, bound: false, state: 'unbound' });
 
   const load = useCallback(async () => {
     setBusy(true);
     setErrors([]);
     try {
       const body = agentRequestBody(getBody(), disconnected);
-      const res = await fetch('/api/openshift-agent/validate', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(body)
-      });
+      const [res, cpRes] = await Promise.all([
+        fetch('/api/openshift-agent/validate', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body)
+        }),
+        fetch('/api/credential-protection/status', {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' }
+        })
+      ]);
       const json = await res.json();
       if (!res.ok) {
         setErrors(agentApiErrors(JSON.stringify(json), res.status));
         setHandoff(null);
-        return;
+      } else {
+        setHandoff(json.handoff || null);
+        setErrors(json.valid ? [] : (json.errors || []));
       }
-      setHandoff(json.handoff || null);
-      setErrors(json.valid ? [] : (json.errors || []));
-      // Fingerprint for Step 6 stale detection (server recomputes; client carries the reviewed hash).
+      try {
+        const cpJson = await cpRes.json();
+        setCpState({
+          loading: false,
+          bound: Boolean(cpJson.bound),
+          state: cpJson.state || (cpJson.ok === false ? 'corrupt' : 'unbound')
+        });
+      } catch {
+        setCpState({ loading: false, bound: false, state: 'storage-unavailable' });
+      }
+      // Fingerprint for console stale detection (server recomputes; client carries the reviewed hash).
       const fpRes = await fetch('/api/openshift-agent/iso/fingerprint', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -113,10 +131,34 @@ export default function InstallOpenShiftReview({
   })();
   const diskAttention = attention.find((item) => item.id === 'installation-disks');
 
+  const cpRow = (() => {
+    if (cpState.loading) {
+      return { id: 'credential-protection', label: 'Credential protection', state: 'pending', labelOverride: 'Checking…' };
+    }
+    if (cpState.bound) {
+      return { id: 'credential-protection', label: 'Credential protection', state: 'ready', labelOverride: 'Active' };
+    }
+    if (cpState.state === 'corrupt' || cpState.state === 'storage-unavailable') {
+      return {
+        id: 'credential-protection',
+        label: 'Credential protection',
+        state: 'blocked',
+        labelOverride: cpState.state === 'storage-unavailable' ? 'Storage unavailable' : 'Corrupted'
+      };
+    }
+    return {
+      id: 'credential-protection',
+      label: 'Credential protection',
+      state: 'needs_configuration',
+      labelOverride: 'Not configured'
+    };
+  })();
+
   const rows = [
     { id: 'cluster', label: 'Cluster configuration', state: byId.cluster?.state },
     { id: 'nodes', label: 'Node configuration', state: byId.nodes?.state === 'not_verified' ? 'ready' : byId.nodes?.state },
     { id: 'artifacts', label: 'Installation artifacts', state: byId.artifacts?.state },
+    cpRow,
     { id: 'installer', label: 'OpenShift Installer', state: installer.state, labelOverride: installer.label },
     { id: 'oc', label: 'OpenShift CLI', state: oc.state, labelOverride: oc.label },
     { id: 'infra', label: 'Infrastructure verification', state: 'not_verified', labelOverride: 'Not verified' }
@@ -126,6 +168,12 @@ export default function InstallOpenShiftReview({
   if (byId.nodes?.state === 'not_verified') {
     rows[1] = { id: 'nodes', label: 'Node configuration', state: 'ready' };
   }
+
+  // Planning may continue without Active protection; media generation is blocked server-side.
+  const cpAttention = !cpState.loading && !cpState.bound
+    ? [{ id: 'credential-protection', title: 'Installation Security', detail: CP_READINESS_UNBOUND }]
+    : [];
+  const attentionWithCp = [...cpAttention, ...attention];
 
   return (
     <div data-testid="install-openshift-review" style={{ border: `1px solid ${borderColor}`, borderRadius: 8, padding: '16px 18px', background: '#fff' }}>
@@ -174,10 +222,10 @@ export default function InstallOpenShiftReview({
         ))}
       </div>
 
-      {attention.length > 0 && (
+      {attentionWithCp.length > 0 && (
         <div data-testid="install-openshift-review-attention" style={{ marginTop: 12, padding: '8px 12px', background: '#fffbeb', border: '1px solid #f0c14b', borderRadius: 4 }}>
           <div style={{ fontWeight: 600, marginBottom: 4 }}>Items requiring attention</div>
-          {attention.map((item) => (
+          {attentionWithCp.map((item) => (
             <div key={item.id} style={{ fontSize: 13, marginTop: 4 }}>
               <strong>{item.title}</strong>
               {item.detail ? <span style={{ color: mutedTextColor }}>{` — ${item.detail}`}</span> : null}

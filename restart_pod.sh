@@ -216,11 +216,29 @@ install_tools_mount_args() {
 }
 
 # Restrictive host dir for credential-protection store. Same rootless 0770 mapping as other state.
-# Application still writes files as 0600 inside. Never prints hashes or tokens.
+# Application accepts 0700/0750/0770 (not world-writable) and writes store files as 0600.
+# Do not chmod 0700 here — container UID 1001 (GID 0) needs group write under rootless mapping.
+# Never prints hashes or tokens.
 prepare_auth_dir() {
   local dir="$1"
   mkdir -p "${dir}"
   chmod 0770 "${dir}"
+  local mode
+  mode="$(stat -c '%a' "${dir}" 2>/dev/null || true)"
+  if [[ "${mode}" != "770" ]]; then
+    echo "Error: credential-protection auth dir ${dir} mode is ${mode:-unknown}; expected 770." >&2
+    echo "       Rootless Podman (UID 1001 / GID 0) requires group-writable auth without world write." >&2
+    return 1
+  fi
+  if [[ ! -r "${dir}" || ! -w "${dir}" || ! -x "${dir}" ]]; then
+    echo "Error: credential-protection auth dir ${dir} is not readable/writable/executable by this user." >&2
+    return 1
+  fi
+  # Reject symlink roots (application also refuses them).
+  if [[ -L "${dir}" ]]; then
+    echo "Error: credential-protection auth dir must not be a symbolic link: ${dir}" >&2
+    return 1
+  fi
   local group members
   group="$(id -gn 2>/dev/null || true)"
   members="$(getent group "${group}" 2>/dev/null | cut -d: -f4 || true)"
@@ -462,7 +480,7 @@ bound = bool(d.get("bound"))
 print(f"Credential protection: state={state} bound={str(bound).lower()}")
 if not bound:
     print("  Action: issue a setup token (podman exec … node scripts/preflight-admin.mjs setup-token)")
-    print("  then activate credential protection in Step 1. Do not paste tokens into shared logs.")
+    print("  then configure credential protection under Installation Security in Install OpenShift. Do not paste tokens into shared logs.")
 else:
     print("  Protection is active; container replacement should retain the bind (host auth mount).")
 PY
@@ -475,6 +493,12 @@ main() {
 
   # Fail fast: never rebuild then discover we cannot replace the container safely.
   guard_unpersisted_install_workspace || exit $?
+
+  # Catch frontend regressions (e.g. setIncludeSecrets) before tearing down a working container.
+  if ! node ./scripts/check-retired-identifiers.mjs; then
+    echo "Retired identifier check failed. Left the ${NAME} container running." >&2
+    exit 1
+  fi
 
   bash ./scripts/prepare-ado-ee-archive.sh
 
@@ -539,7 +563,10 @@ main() {
 
   KUBE_MOUNT=()
   if [[ -f "${HOME}/.kube/config" ]]; then
-    KUBE_MOUNT=(-v "${HOME}/.kube/config:/tmp/kube/config:ro" -e "KUBECONFIG=/tmp/kube/config")
+    # Mount for tools that pass an explicit path. Do NOT export KUBECONFIG —
+    # under rootless Podman the bind-mount is often unreadable, and Helm then
+    # fails on /tmp/kube/config before using OpenShift host/token from Ansible.
+    KUBE_MOUNT=(-v "${HOME}/.kube/config:/tmp/kube/config:ro")
   fi
 
   # Run History — sanitized only. Installations and tools are separate mounts (sensitive).
@@ -612,6 +639,8 @@ main() {
     --add-host=host.containers.internal:host-gateway \
     --tmpfs /run/ado-vault:rw,noexec,nosuid,nodev,size=1m,mode=0770 \
     -e AIRGAP_ARCHITECT_URL="${AIRGAP_ARCHITECT_URL:-http://host.containers.internal:8081}" \
+    -e AIRGAP_ARCHITECT_UI_URL="${AIRGAP_ARCHITECT_UI_URL:-}" \
+    -e AIRGAP_ARCHITECT_SKIP_TLS_VERIFY="${AIRGAP_ARCHITECT_SKIP_TLS_VERIFY:-}" \
     -e ADO_PREFLIGHT_DEPLOY_OPENSHIFT_ENABLED="${ADO_PREFLIGHT_DEPLOY_OPENSHIFT_ENABLED:-true}" \
     "${apply_env[@]}" \
     "${HISTORY_MOUNT[@]}" \
@@ -625,21 +654,32 @@ main() {
 
   local url
   url="$(probe_url)"
-  ready=0
-  for _ in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+  # Bounded readiness: tolerate connection-reset while Node is binding; require a successful
+  # /api/ui-version JSON response before declaring ready (distinct from frontend render health).
+  local ready=0
+  local attempt
+  local max_attempts="${ADO_PREFLIGHT_READY_ATTEMPTS:-60}"
+  local ready_url="${url%/}/api/ui-version"
+  for attempt in $(seq 1 "${max_attempts}"); do
     state="$(podman inspect --format '{{.State.Status}}' "${NAME}" 2>/dev/null || echo missing)"
-    if [[ "${state}" == "running" ]]; then
-      if curl -fsS -o /dev/null "${url}"; then
-        ready=1
-        break
-      fi
-    elif [[ "${state}" == "exited" || "${state}" == "dead" || "${state}" == "missing" ]]; then
+    if [[ "${state}" == "exited" || "${state}" == "dead" || "${state}" == "missing" ]]; then
+      echo "Container left ${state} during readiness (attempt ${attempt}/${max_attempts})." >&2
       break
+    fi
+    if [[ "${state}" == "running" ]]; then
+      if curl -fsS -o /tmp/ado-preflight-ready.json --connect-timeout 2 --max-time 5 "${ready_url}" 2>/dev/null; then
+        if python3 -c 'import json,sys; json.load(open("/tmp/ado-preflight-ready.json"))' 2>/dev/null; then
+          ready=1
+          break
+        fi
+      fi
     fi
     sleep 1
   done
+  rm -f /tmp/ado-preflight-ready.json 2>/dev/null || true
   if [[ "${ready}" != "1" ]]; then
-    echo "Preflight container ${NAME} did not stay up on port ${PORT}." >&2
+    echo "Preflight container ${NAME} did not become ready on port ${PORT} within ${max_attempts}s." >&2
+    echo "Server readiness failed (connection reset / timeout is not success)." >&2
     podman inspect --format 'status={{.State.Status}} exit={{.State.ExitCode}} error={{.State.Error}}' "${NAME}" >&2 || true
     echo "----- container logs -----" >&2
     podman logs "${NAME}" >&2 || true
@@ -647,9 +687,12 @@ main() {
     exit 1
   fi
 
-  echo "Preflight UI: ${url}"
-  echo "Airgap companion: ${AIRGAP_ARCHITECT_URL:-http://host.containers.internal:8081} (host :8081)"
+  echo "Preflight UI: ${url} (server ready via /api/ui-version)"
+  echo "Airgap Architect backend (AIRGAP_ARCHITECT_URL): ${AIRGAP_ARCHITECT_URL:-http://host.containers.internal:8081}"
+  echo "Airgap Architect UI (AIRGAP_ARCHITECT_UI_URL): ${AIRGAP_ARCHITECT_UI_URL:-unset — Open Architect disabled until set}"
+  echo "Note: backend and UI URLs are independent (different host/port is supported). Default lab backend publish is only a convenience, not the only supported layout."
   echo "Hub EE: baked at /opt/ado-ee/ado-ee.docker.tar — Push EE uses skopeo inside the pod (AAP admin password from the form)."
+  echo "Note: server readiness ≠ React render health. Run production-app-smoke before relying on the UI."
   validate_persistent_mounts_and_protection "${url}"
 }
 

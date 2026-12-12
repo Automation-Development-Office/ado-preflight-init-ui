@@ -76,6 +76,12 @@ const {
 const { createOpenshiftTransport, safeApiHost } = require('./src/ocpApiTransport.mjs');
 const { runVirtDiscovery, runVirtualizationCheck } = require('./src/ocpVirtApi.mjs');
 const { detectIngressDomain } = require('./src/ocpIngressDomain.mjs');
+const { runOpenShiftConnectionTest } = require('./src/openshiftConnectionTest.mjs');
+const { inspectKubeconfig } = require('./src/openshiftKubeconfigParse.mjs');
+const {
+  generateOpenShiftSaToken,
+  previewOpenShiftSaTokenPlan
+} = require('./src/openshiftSaTokenGenerate.mjs');
 const { runPermissionVerification, MAX_PERMISSION_NAMESPACES } = require('./src/ocpVirtPermissions.mjs');
 const { cleanNamespaceList } = require('./src/ocpVirtResourceStates.mjs');
 const { syncSelfServiceDefaults } = require('./src/openshiftVirtSelfService.mjs');
@@ -104,6 +110,11 @@ const {
   credentialFreeArchitectState,
   safeErrorText
 } = require('./src/airgapMapResponse.mjs');
+const {
+  architectConfigResponse,
+  discoverAirgapArchitect,
+  AIRGAP_DISCOVER_STATUS
+} = require('./src/airgapArchitectDiscover.mjs');
 const { stripUnsupportedImageSetMetadata } = require('./src/imagesetSchema.mjs');
 const { validateReleaseSelection, selectReleaseProfile, VALIDATED_MINORS } = require('./src/openshiftReleaseMatrix.mjs');
 const { getBundledCatalog, defaultMinor: defaultReleaseMinor, releaseChoices } = require('./src/openshiftReleaseCatalog.mjs');
@@ -4750,7 +4761,9 @@ async function mapAirgapArchitectHandoff(body) {
   if (!baseUrl) {
     warnings.push(
       'AIRGAP_ARCHITECT_URL unset — using local imageset stub + field manual. '
-      + 'Start ado-airgap-architect on :8081 and set AIRGAP_ARCHITECT_URL to enrich installer pieces.'
+      + 'Set AIRGAP_ARCHITECT_URL to your Architect backend API base when a companion is available. '
+      + 'Legacy Map for Airgap Architect still calls POST /api/generate; that contract may not match '
+      + 'current Architect install-config generate — AG1 discovery does not use this path.'
     );
     return finish();
   }
@@ -7199,25 +7212,236 @@ app.post('/api/openshift/packagemanifests', async (req, res) => {
   }
 });
 
-app.post('/api/openshift/ping', async (req, res) => {
-  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
-  const token = String(req.body?.token || req.body?.api_key || '').trim();
-  const skipTls = req.body?.skip_tls_verify !== false;
-  if (!apiHost || !token) {
-    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+app.post('/api/openshift/kubeconfig-inspect', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const raw = String(req.body?.kubeconfig || '');
+  // Never log kubeconfig contents.
+  const inspected = inspectKubeconfig(raw, { contextName: String(req.body?.context || '').trim() });
+  if (!inspected.ok) {
+    return res.status(400).json({ ok: false, code: inspected.code, error: inspected.error });
+  }
+  return res.status(200).json({
+    ok: true,
+    contexts: inspected.contexts,
+    contextName: inspected.contextName,
+    server: safeApiHost(inspected.server),
+    clusterName: inspected.clusterName,
+    userName: inspected.userName,
+    insecureSkipTlsSuggested: inspected.insecureSkipTlsSuggested === true,
+    hasCertificateAuthorityData: Boolean(inspected.certificateAuthorityData)
+    // Never return credentials or CA PEM material.
+  });
+});
+
+function openshiftSaTokenFailureStatus(code) {
+  if (code === 'cluster-mismatch' || code === 'binding-conflict' || code === 'review-mismatch') return 409;
+  if (code === 'insufficient-permissions') return 403;
+  return 400;
+}
+
+function sanitizeCreated(created) {
+  return {
+    sa: created?.sa === true,
+    binding: created?.binding === true
+  };
+}
+
+/**
+ * Read-only preview: plan create/reuse actions and reviewed snapshot. No mutations.
+ */
+app.post('/api/openshift/generate-sa-token/preview', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = req.body || {};
+  const kubeconfig = String(body.kubeconfig || '');
+  if (!kubeconfig.trim()) {
+    return res.status(400).json({ ok: false, code: 'missing-kubeconfig', error: 'Kubeconfig is required.' });
   }
   try {
-    const version = await openshiftApiGetJson(apiHost, token, '/version', skipTls);
-    event(`OpenShift ping ok ${apiHost}`);
-    return res.json({
+    const result = await previewOpenShiftSaTokenPlan({
+      kubeconfig,
+      contextName: String(body.context || body.contextName || '').trim(),
+      apiHost: String(body.api_host || body.host || '').trim(),
+      populateApiHost: body.populate_api_host === true,
+      skipTls: body.skip_tls_verify === true,
+      confirmInsecureTls: body.confirm_insecure_tls === true,
+      serviceAccount: String(body.service_account || '').trim(),
+      namespace: String(body.namespace || '').trim(),
+      duration: body.duration,
+      clusterRole: String(body.cluster_role || '').trim(),
+      confirmClusterRole: body.confirm_cluster_role === true
+    });
+    if (req.body) req.body.kubeconfig = '';
+    if (!result.ok) {
+      event(`OpenShift SA token preview: ${result.code || 'failed'}`);
+      return res.status(openshiftSaTokenFailureStatus(result.code)).json({
+        ok: false,
+        code: result.code,
+        error: result.error,
+        created: sanitizeCreated(result.created),
+        failedStage: result.failedStage || 'validation',
+        kubeHost: result.kubeHost,
+        formHost: result.formHost,
+        conflict: result.conflict || undefined
+      });
+    }
+    return res.status(200).json({
       ok: true,
-      url: apiHost,
-      gitVersion: version?.gitVersion || version?.openshiftVersion || '',
-      platform: version?.platform || ''
+      apiHost: result.apiHost,
+      contextName: result.contextName,
+      serviceAccount: result.serviceAccount,
+      namespace: result.namespace,
+      clusterRole: result.clusterRole,
+      durationSeconds: result.durationSeconds,
+      skipTls: result.skipTls === true,
+      insecureSkipTlsSuggested: result.insecureSkipTlsSuggested === true,
+      hasCertificateAuthorityData: result.hasCertificateAuthorityData === true,
+      reviewed: result.reviewed,
+      plan: result.plan
     });
   } catch (err) {
-    event(`OpenShift ping failed: ${err.message}`);
-    return res.status(502).json({ error: err.message });
+    if (req.body) req.body.kubeconfig = '';
+    const message = String(err?.message || 'Preview failed.').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+    event(`OpenShift SA token preview failed: ${message}`);
+    return res.status(502).json({ ok: false, code: 'internal-error', error: message });
+  }
+});
+
+/**
+ * Mutating: create/reuse SA + optional ClusterRoleBinding, mint TokenRequest.
+ * Kubeconfig is processed in memory only and never logged or returned.
+ */
+app.post('/api/openshift/generate-sa-token', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = req.body || {};
+  const kubeconfig = String(body.kubeconfig || '');
+  if (!kubeconfig.trim()) {
+    return res.status(400).json({ ok: false, code: 'missing-kubeconfig', error: 'Kubeconfig is required.' });
+  }
+  try {
+    const result = await generateOpenShiftSaToken({
+      kubeconfig,
+      contextName: String(body.context || body.contextName || '').trim(),
+      apiHost: String(body.api_host || body.host || '').trim(),
+      populateApiHost: body.populate_api_host === true,
+      skipTls: body.skip_tls_verify === true,
+      confirmInsecureTls: body.confirm_insecure_tls === true,
+      serviceAccount: String(body.service_account || '').trim(),
+      namespace: String(body.namespace || '').trim(),
+      duration: body.duration,
+      clusterRole: String(body.cluster_role || '').trim(),
+      confirmClusterRole: body.confirm_cluster_role === true,
+      confirmMutations: body.confirm_mutations === true,
+      reviewed: body.reviewed && typeof body.reviewed === 'object' ? body.reviewed : null,
+      requireReviewed: true
+    });
+    // Drop kubeconfig from memory references ASAP (req.body retained by Express until GC).
+    if (req.body) req.body.kubeconfig = '';
+    if (!result.ok) {
+      event(
+        `OpenShift SA token generate: ${result.code || 'failed'}`
+        + ` created_sa=${result.created?.sa === true} created_binding=${result.created?.binding === true}`
+        + ` stage=${result.failedStage || 'validation'}`
+      );
+      return res.status(openshiftSaTokenFailureStatus(result.code)).json({
+        ok: false,
+        code: result.code,
+        error: result.error,
+        created: sanitizeCreated(result.created),
+        failedStage: result.failedStage || 'validation',
+        kubeHost: result.kubeHost,
+        formHost: result.formHost,
+        conflict: result.conflict || undefined
+      });
+    }
+    event(
+      `OpenShift SA token generate ok @ ${result.apiHost} `
+      + `sa=${result.namespace}/${result.serviceAccount} `
+      + `created_sa=${result.created?.sa === true} created_binding=${result.created?.binding === true}`
+    );
+    return res.status(200).json({
+      ok: true,
+      token: result.token,
+      expirationTimestamp: result.expirationTimestamp,
+      apiHost: result.apiHost,
+      populatedApiHost: result.populatedApiHost === true,
+      serviceAccount: result.serviceAccount,
+      namespace: result.namespace,
+      clusterRole: result.clusterRole,
+      contextName: result.contextName,
+      durationSeconds: result.durationSeconds,
+      created: sanitizeCreated(result.created),
+      plan: result.plan,
+      warnings: result.warnings || []
+    });
+  } catch (err) {
+    if (req.body) req.body.kubeconfig = '';
+    const message = String(err?.message || 'Token generation failed.').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+    event(`OpenShift SA token generate failed: ${message}`);
+    return res.status(502).json({
+      ok: false,
+      code: 'internal-error',
+      error: message,
+      created: sanitizeCreated(null),
+      failedStage: 'internal'
+    });
+  }
+});
+
+app.post('/api/openshift/ping', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  // Respect the form checkbox explicitly (same as other OpenShift discovery routes).
+  const skipTls = req.body?.skip_tls_verify !== false;
+  const configuredAppsDomain = String(req.body?.apps_domain || '').trim();
+  if (!apiHost || !token) {
+    return res.status(400).json({
+      ok: false,
+      error: 'OpenShift API host and token are required.',
+      code: 'missing-fields'
+    });
+  }
+  const hostSafe = safeApiHost(apiHost);
+  if (!hostSafe) {
+    return res.status(400).json({
+      ok: false,
+      error: 'OpenShift API URL is not a usable https address.',
+      code: 'invalid-api-url'
+    });
+  }
+  try {
+    const { get } = createOpenshiftTransport({ apiHost: hostSafe, token, skipTls });
+    const result = await runOpenShiftConnectionTest({
+      get,
+      configuredAppsDomain,
+      skipTls
+    });
+    // Never echo the token. Log only the safe host + outcome code.
+    event(`OpenShift connection test @ ${hostSafe}: ${result.ok ? 'ok' : result.code || 'failed'}`);
+    const status = result.ok ? 200 : (
+      result.code === 'authentication-failed' ? 401
+        : result.code === 'tls-failed' ? 502
+          : (result.code === 'unreachable' || result.code === 'timeout') ? 502
+            : 502
+    );
+    return res.status(status).json({
+      ...result,
+      apiHost: hostSafe,
+      // Backward-compatible fields used by older UI callers
+      url: hostSafe,
+      gitVersion: result.gitVersion || result.openshiftVersion || ''
+    });
+  } catch (err) {
+    const message = String(err?.message || 'OpenShift connection test failed.');
+    // Strip anything that looks like a bearer token from the public error.
+    const safeMessage = message.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+    event(`OpenShift connection test failed @ ${hostSafe}: ${safeMessage}`);
+    return res.status(502).json({
+      ok: false,
+      error: safeMessage,
+      code: 'internal-error',
+      apiHost: hostSafe
+    });
   }
 });
 
@@ -9604,7 +9828,7 @@ app.post('/api/openshift-agent/iso/generate', async (req, res) => {
       return res.status(503).json({
         ok: false,
         code: 'credential-protection-corrupt',
-        message: 'Credential protection is unavailable. Activate or repair it in Step 1 before generating OpenShift installation credentials.'
+        message: 'Credential protection is unavailable. Configure or repair it under Installation Security in the Install OpenShift Quick Action before generating installation media.'
       });
     }
     if (!cpGate.ok) {
@@ -9612,7 +9836,7 @@ app.post('/api/openshift-agent/iso/generate', async (req, res) => {
         ok: false,
         code: cpGate.code,
         message: cpGate.message
-          || 'Activate credential protection in Step 1 before generating OpenShift installation credentials.'
+          || 'Configure credential protection under Installation Security in the Install OpenShift Quick Action before generating installation media.'
       });
     }
     const body = req.body && typeof req.body === 'object' ? req.body : {};
@@ -10198,6 +10422,47 @@ app.post('/api/airgap-architect/map', async (req, res) => {
     // Neither the log nor the response quotes the request: it can hold credentials.
     event(`Airgap Architect map failed: ${safeErrorText(err)}`);
     res.status(500).json(airgapMapFailureResponse());
+  }
+});
+
+/**
+ * AG1 — Architect Connect/Discover (config only; no network probe).
+ * Backend URL comes from AIRGAP_ARCHITECT_URL. UI URL from AIRGAP_ARCHITECT_UI_URL.
+ * Browser cannot supply an arbitrary outbound probe target.
+ */
+app.get('/api/airgap-architect/config', (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  return res.status(200).json(architectConfigResponse(process.env));
+});
+
+/**
+ * AG1 — explicit Test Connection. Probes only /api/health, /api/ready, /api/build-info
+ * against the infrastructure-configured backend. No mirroring endpoints. No credentials.
+ */
+app.post('/api/airgap-architect/discover', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    const result = await discoverAirgapArchitect({ env: process.env });
+    const origin = result.backendOrigin || 'unset';
+    event(`Airgap Architect discover @ ${origin}: ${result.status}`);
+    const httpStatus = result.status === AIRGAP_DISCOVER_STATUS.NOT_CONFIGURED
+      ? 200
+      : (result.ok ? 200 : (
+        result.status === AIRGAP_DISCOVER_STATUS.AUTH_REQUIRED ? 401 : 200
+      ));
+    // Always return the shaped payload (even on auth/unreachable) so the UI can show status.
+    return res.status(httpStatus).json(result);
+  } catch (err) {
+    event(`Airgap Architect discover failed: ${safeErrorText(err)}`);
+    return res.status(502).json({
+      ok: false,
+      status: AIRGAP_DISCOVER_STATUS.UNREACHABLE,
+      statusLabel: 'Unreachable',
+      message: 'Architect discovery failed.',
+      installationReady: false,
+      mirroringVerified: false,
+      legacyGenerateUsed: false
+    });
   }
 });
 

@@ -33,12 +33,13 @@ export function createCredentialProtectionStore(options = {}) {
   }
 
   /**
-   * @returns {{ state: 'unbound'|'bound'|'corrupt', record?: object, code?: string }}
+   * @returns {{ state: 'unbound'|'bound'|'corrupt'|'storage-unavailable', record?: object, code?: string }}
    */
   async function getState() {
     try {
       await ensureRoot();
       const record = await readSecureJson(protectionPath);
+      // Empty / missing protection file after a writable root → not activated (not corrupt).
       if (record == null) return { state: 'unbound', record: null };
       if (
         record.version !== CREDENTIAL_PROTECTION_VERSION
@@ -61,12 +62,30 @@ export function createCredentialProtectionStore(options = {}) {
         }
       };
     } catch (err) {
-      if (err && (err.code === 'auth-store-corrupt' || err.code === 'auth-store-symlink')) {
+      if (err && err.code === 'auth-store-corrupt') {
         return { state: 'corrupt', record: null, code: 'credential-protection-corrupt' };
       }
-      // Unwritable / missing auth volume (e.g. host without /workspace) — fail closed.
-      if (err && (err.code === 'ENOENT' || err.code === 'EACCES' || err.code === 'EROFS')) {
+      if (err && err.code === 'auth-store-symlink') {
         return { state: 'corrupt', record: null, code: 'credential-protection-corrupt' };
+      }
+      // Permission / ownership / unwritable volume — fail closed with an accurate code.
+      if (
+        err
+        && (
+          err.code === 'auth-store-permission'
+          || err.code === 'auth-store-insecure'
+          || err.code === 'auth-store-invalid'
+          || err.code === 'EACCES'
+          || err.code === 'EPERM'
+          || err.code === 'EROFS'
+          || err.code === 'ENOENT'
+        )
+      ) {
+        return {
+          state: 'storage-unavailable',
+          record: null,
+          code: 'credential-protection-storage-unavailable'
+        };
       }
       throw err;
     }
@@ -78,6 +97,11 @@ export function createCredentialProtectionStore(options = {}) {
       if (current.state === 'corrupt') {
         const err = new Error('Credential protection store is corrupted.');
         err.code = 'credential-protection-corrupt';
+        throw err;
+      }
+      if (current.state === 'storage-unavailable') {
+        const err = new Error('Credential protection storage is unavailable.');
+        err.code = 'credential-protection-storage-unavailable';
         throw err;
       }
       if (current.state === 'bound') {

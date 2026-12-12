@@ -30,6 +30,7 @@ import {
   publishInstallMonitorLifecycle,
   resetInstallMonitorLog
 } from './installMonitorLogStore.mjs';
+import { CP_READINESS_UNBOUND } from './credentialProtectionCopy.mjs';
 
 export default function InstallIsoConsole({
   getBody,
@@ -43,6 +44,8 @@ export default function InstallIsoConsole({
   toolsEpoch = 0
 }) {
   const [assessment, setAssessment] = useState(null);
+  const [cpBound, setCpBound] = useState(null); // null=loading, true/false
+  const cpBoundRef = useRef(null);
   const [job, setJob] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState('');
@@ -68,6 +71,7 @@ export default function InstallIsoConsole({
   busyRef.current = busy;
   downloadInitiatedRef.current = downloadInitiated;
   errorRef.current = error;
+  cpBoundRef.current = cpBound;
   const { confirm: askConfirm, dialog: confirmDialog } = useConfirmDialog();
   const body = useCallback(() => agentRequestBody(getBody(), disconnected), [getBody, disconnected]);
 
@@ -103,7 +107,8 @@ export default function InstallIsoConsole({
       verification: safeJob?.verification,
       busy: nextBusy,
       downloadInitiated: nextDownloadInitiated,
-      media
+      media,
+      credentialProtectionBound: cpBoundRef.current
     });
     // Lifecycle only — never push installer DEBUG text into App preview state.
     onSnapshotRef.current({
@@ -244,6 +249,23 @@ export default function InstallIsoConsole({
     };
   }, [refreshAssessment, toolsEpoch, disconnected]);
 
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch('/api/credential-protection/status', {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' }
+        });
+        const json = await res.json().catch(() => ({}));
+        if (!cancelled) setCpBound(Boolean(json.bound));
+      } catch {
+        if (!cancelled) setCpBound(false);
+      }
+    })();
+    return () => { cancelled = true; };
+  }, [toolsEpoch]);
+
   useEffect(() => () => {
     stopPoll();
     if (assessAbortRef.current) {
@@ -272,7 +294,7 @@ export default function InstallIsoConsole({
 
   useEffect(() => {
     publish(job, assessment, busy, error, downloadInitiated);
-  }, [job, assessment, busy, error, downloadInitiated, publish]);
+  }, [job, assessment, busy, error, downloadInitiated, cpBound, publish]);
 
   const generate = async () => {
     setBusy('generate');
@@ -697,11 +719,22 @@ export default function InstallIsoConsole({
           <Button
             variant="primary"
             data-testid="install-iso-generate"
-            isDisabled={busy === 'generate' || !assessment?.ok || Boolean(job?.state === 'generating')}
+            isDisabled={
+              busy === 'generate'
+              || !assessment?.ok
+              || cpBound === false
+              || Boolean(job?.state === 'generating')
+            }
             onClick={generate}
+            title={cpBound === false ? CP_READINESS_UNBOUND : undefined}
           >
             {busy === 'generate' ? <Spinner size="md" /> : null} {generateLabel}
           </Button>
+        )}
+        {!mediaReady && cpBound === false && (
+          <div data-testid="install-iso-cp-required" style={{ width: '100%', fontSize: 12, color: '#c9190b' }}>
+            {CP_READINESS_UNBOUND}
+          </div>
         )}
         {job?.monitor?.active && (
           <Button variant="secondary" data-testid="install-iso-monitor-stop" onClick={stopMonitoring}>

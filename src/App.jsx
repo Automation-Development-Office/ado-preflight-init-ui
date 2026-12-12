@@ -9,10 +9,19 @@ import {
   bootstrapWorkflowRows,
   markWorkflowRows,
   simulationSkippedLabels,
-  workflowActiveRows,
   workflowPreviewKeys,
   SIMULATION_SKIPPED_LABEL
 } from './controllerWorkflowCatalog.mjs';
+import {
+  resolveWorkflowExecutionPhase,
+  resolveWorkflowProgressBadge,
+  summarizeApplicableStageProgress,
+  WORKFLOW_PROGRESS_BADGE_LABEL
+} from './consoleWorkflowPlan.mjs';
+import {
+  formatPlaybookRecapRows,
+  parsePlaybookRecapResults
+} from './playbookRecapResults.mjs';
 import {
   appendConsoleRunBanner,
   buildConsoleFailureSummary,
@@ -22,7 +31,9 @@ import {
   freezeWorkflowSnapshot,
   parsePlaybookRunCounts,
   resolveConsoleResultLabel,
-  resolveDisplayedWorkflowRows
+  resolveDisplayedWorkflowRows,
+  workflowSnapshotGenerationRunId,
+  workflowSnapshotIdentity
 } from './consoleRunProgress.mjs';
 import {
   activeRunExitCode,
@@ -165,6 +176,10 @@ import {
   resolveSharedConnection,
   usableToken
 } from './openshiftConnection.mjs';
+import { openshiftConnectionFingerprint } from './openshiftConnectionTest.mjs';
+import { OPENSHIFT_TOKEN_HELP } from './openshiftTokenHelp.mjs';
+import ShellCommandBlock from './ShellCommandBlock.jsx';
+import OpenShiftGenerateTokenModal from './OpenShiftGenerateTokenModal.jsx';
 import {
   COMPONENT_RUN_FOCUSED_MESSAGE,
   REVIEW_STATUS,
@@ -461,7 +476,8 @@ import {
 } from './executionContext.mjs';
 import {
   applyImportedCredentialPipeline,
-  buildJsonExportPayload
+  buildJsonExportPayload,
+  JSON_EXPORT_WITH_SECRETS_CONFIRM
 } from './preflightJsonCredentials.mjs';
 import {
   hasTargetPlatform,
@@ -641,7 +657,8 @@ import {
   ModalHeader,
   ModalBody,
   ModalFooter,
-  Alert
+  Alert,
+  AlertVariant
 } from '@patternfly/react-core';
 import {
   NFS_VERSION_OPTIONS,
@@ -1768,6 +1785,8 @@ const agentInstallerDefaults = {
   registry_trust_not_required: false,
   disconnected_registry: '',
   mirror_config_key: '',
+  /** AG1: existing = use mirror mappings already filled; architect = connect to Airgap Architect. */
+  mirror_content_source: 'existing',
   require_root_device: false,
   kernel_arguments: '',
   nodes: [0, 1, 2].map(defaultAgentInstallerNode)
@@ -3118,6 +3137,8 @@ function App() {
   /** Inline Generated Playbooks panel on Step 6 (replaces blocking modal). */
   const [playbookPanelExpanded, setPlaybookPanelExpanded] = useState(false);
   const [playbooksExecutedOnce, setPlaybooksExecutedOnce] = useState(false);
+  /** True when this playbook run is "Run Again" — progress lists execute only. */
+  const [playbookRunIsRerun, setPlaybookRunIsRerun] = useState(false);
   const [playbookExecutionStatus, setPlaybookExecutionStatus] = useState('idle');
   const [componentCommandPreview, setComponentCommandPreview] = useState('');
   const [componentPreviewCommands, setComponentPreviewCommands] = useState([]);
@@ -3492,6 +3513,14 @@ function App() {
   });
   // Airgap Architect mapping for Install OpenShift. Text only; nothing is mirrored.
   const [airgapMap, setAirgapMap] = useState({ busy: false, error: '', result: null });
+  // AG1 Connect/Discover — explicit Test Connection only; never proves install readiness.
+  const [airgapArchitect, setAirgapArchitect] = useState({
+    busy: false,
+    configLoaded: false,
+    config: null,
+    result: null,
+    error: ''
+  });
   const [hubCheck, setHubCheck] = useState(null);
   // The last local simulation of the ACM enrollment plan. Nothing is sent anywhere to produce it.
   const [enrollmentSim, setEnrollmentSim] = useState(null);
@@ -3536,7 +3565,14 @@ function App() {
   const [ocpOperatorSearch, setOcpOperatorSearch] = useState('');
   const [ocpPingBusy, setOcpPingBusy] = useState(false);
   const [ocpPingMessage, setOcpPingMessage] = useState('');
-  const [ocpPingStatus, setOcpPingStatus] = useState('');
+  const [ocpPingStatus, setOcpPingStatus] = useState(''); // '' | success | error — from /api/openshift/ping
+  const [ocpPingResult, setOcpPingResult] = useState(null); // compact rows from connection test
+  const [ocpGenerateTokenOpen, setOcpGenerateTokenOpen] = useState(false);
+  const [ocpGeneratedTokenExpiry, setOcpGeneratedTokenExpiry] = useState('');
+  const ocpPingReqRef = useRef(0);
+  const ocpPingFingerprintRef = useRef('');
+  /** After Generate API Token succeeds, ping once the new token is in form state. */
+  const ocpDeferPingAfterGenerateRef = useRef(false);
   /** Read-only Install AAP existing-install discovery (never auto-deletes). */
   const [aapInstallDiscovery, setAapInstallDiscovery] = useState({
     busy: false,
@@ -3714,6 +3750,55 @@ function App() {
     setAapPingStatus('');
     setAapPingMessage('');
   };
+
+  const clearOcpPingStatus = () => {
+    setOcpPingBusy(false);
+    setOcpPingStatus('');
+    setOcpPingMessage('');
+    setOcpPingResult(null);
+  };
+
+  const currentOpenShiftConnectionFingerprint = () => openshiftConnectionFingerprint({
+    apiHost: data.openshift?.api_host || '',
+    token: data.openshift?.token || '',
+    appsDomain: data.openshift?.apps_domain || '',
+    skipTls: data.openshift?.skip_tls_verify !== false
+  });
+
+  // Drop stale connection results when API URL, token, apps domain, or TLS setting changes.
+  // Configuration "Ready" (fields filled) stays separate from connection "Verified".
+  useEffect(() => {
+    const fp = openshiftConnectionFingerprint({
+      apiHost: data.openshift?.api_host || '',
+      token: data.openshift?.token || '',
+      appsDomain: data.openshift?.apps_domain || '',
+      skipTls: data.openshift?.skip_tls_verify !== false
+    });
+    if (ocpPingFingerprintRef.current && ocpPingFingerprintRef.current !== fp) {
+      ocpPingReqRef.current += 1; // invalidate in-flight responses
+      clearOcpPingStatus();
+    }
+    ocpPingFingerprintRef.current = fp;
+  }, [
+    data.openshift?.api_host,
+    data.openshift?.token,
+    data.openshift?.apps_domain,
+    data.openshift?.skip_tls_verify
+  ]);
+
+  // Generate-token success sets the form token, then asks for one read-only ping with that new state.
+  useEffect(() => {
+    if (!ocpDeferPingAfterGenerateRef.current) return;
+    if (!String(data.openshift?.token || '').trim()) return;
+    ocpDeferPingAfterGenerateRef.current = false;
+    pingOpenShiftCluster();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- intentional: fire once after generated token lands in state
+  }, [
+    data.openshift?.api_host,
+    data.openshift?.token,
+    data.openshift?.apps_domain,
+    data.openshift?.skip_tls_verify
+  ]);
 
   const renderAapGeneralConfiguration = () => {
     const connStatus = aapConnectionStatusLabel();
@@ -5024,6 +5109,14 @@ function App() {
     if (!terminal) return undefined;
     const logText = `${events || ''}\n${preview || ''}`;
     if (!String(logText).trim()) return undefined;
+    const freezePhase = resolveWorkflowExecutionPhase({
+      bootstrapStatus,
+      playbookExecutionStatus,
+      playbooksExecutedOnce,
+      playbookRunIsRerun,
+      usingAap: data.aap?.enabled !== false,
+      simulation: simulationMode
+    });
     const rows = markWorkflowRows(
       bootstrapWorkflowRows(data, {
         environment: data.environment || 'prod',
@@ -5031,8 +5124,8 @@ function App() {
         varsOnly: data.git?.vars_only === true,
         gitAutoPush: data.git?.auto_push === true,
         gitUrl: data.aap?.git_url || data.git?.url || '',
-        includePlaybookExecution: data.aap?.enabled === false
-          && (playbooksExecutedOnce || playbookExecutionStatus !== 'idle' || Boolean(componentPlan))
+        simulation: simulationMode,
+        executionPhase: freezePhase
       }),
       logText,
       bootstrapStatus === BOOTSTRAP_STATUS.idle && playbookExecutionStatus === 'failed'
@@ -5045,11 +5138,27 @@ function App() {
       }
     );
     if (!rows.some((row) => row.state === 'done' || row.state === 'failed')) return undefined;
-    const frozen = freezeWorkflowSnapshot(rows);
+    const identity = workflowSnapshotIdentity({
+      fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
+        || lastBootstrapResult?.fingerprintDigest
+        || null,
+      environment: data.environment || data.env || null,
+      apiHost: data.openshift?.api_host || data.openshift?.host || null,
+      runId: workflowSnapshotGenerationRunId({
+        playbookExecutionStatus,
+        playbooksExecutedOnce,
+        bootstrapRunMeta,
+        lastBootstrapResult
+      })
+    });
+    const frozen = freezeWorkflowSnapshot(rows, identity);
     setWorkflowProgressSnapshot((prev) => {
-      if (prev && prev.length === frozen.length
-        && prev.every((row, i) => row.id === frozen[i].id && row.state === frozen[i].state
-          && row.percent === frozen[i].percent)) {
+      const prevRows = Array.isArray(prev) ? prev : prev?.rows;
+      const nextRows = frozen.rows || frozen;
+      if (prevRows && nextRows && prevRows.length === nextRows.length
+        && prev?.identity?.fingerprintDigest === frozen.identity?.fingerprintDigest
+        && prevRows.every((row, i) => row.id === nextRows[i].id && row.state === nextRows[i].state
+          && row.percent === nextRows[i].percent)) {
         return prev;
       }
       return frozen;
@@ -5069,6 +5178,59 @@ function App() {
     data.environment,
     data.git?.vars_only,
     data.git?.auto_push
+  ]);
+
+  // Drop a frozen snapshot when env / cluster / config identity disagree —
+  // never paint a prior successful run onto a different generation.
+  // Only clear when both sides have a value and they differ (avoid wiping when
+  // fingerprint arrives after freeze).
+  useEffect(() => {
+    setWorkflowProgressSnapshot((prev) => {
+      if (!prev) return prev;
+      if (Array.isArray(prev)) return null;
+      const frozen = workflowSnapshotIdentity(prev.identity || {});
+      const current = workflowSnapshotIdentity({
+        fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
+          || lastBootstrapResult?.fingerprintDigest
+          || null,
+        environment: data.environment || data.env || null,
+        apiHost: data.openshift?.api_host || data.openshift?.host || null,
+        runId: workflowSnapshotGenerationRunId({
+          playbookExecutionStatus,
+          playbooksExecutedOnce,
+          bootstrapRunMeta,
+          lastBootstrapResult
+        })
+      });
+      if (frozen.environment && current.environment && frozen.environment !== current.environment) {
+        return null;
+      }
+      if (frozen.apiHost && current.apiHost && frozen.apiHost !== current.apiHost) {
+        return null;
+      }
+      if (
+        frozen.fingerprintDigest
+        && current.fingerprintDigest
+        && frozen.fingerprintDigest !== current.fingerprintDigest
+      ) {
+        return null;
+      }
+      if (frozen.runId && current.runId && frozen.runId !== current.runId) {
+        return null;
+      }
+      return prev;
+    });
+  }, [
+    data.environment,
+    data.env,
+    data.openshift?.api_host,
+    data.openshift?.host,
+    bootstrapRunMeta?.fingerprintDigest,
+    bootstrapRunMeta?.runId,
+    lastBootstrapResult?.fingerprintDigest,
+    lastBootstrapResult?.runId,
+    playbookExecutionStatus,
+    playbooksExecutedOnce
   ]);
 
   useEffect(() => {
@@ -5659,9 +5821,12 @@ function App() {
   };
 
   const pingOpenShiftCluster = async () => {
+    const requestFingerprint = currentOpenShiftConnectionFingerprint();
+    const reqId = ++ocpPingReqRef.current;
     setOcpPingBusy(true);
     setOcpPingMessage('');
     setOcpPingStatus('');
+    setOcpPingResult(null);
     try {
       const response = await fetch('/api/openshift/ping', {
         method: 'POST',
@@ -5669,20 +5834,50 @@ function App() {
         body: JSON.stringify({
           api_host: data.openshift?.api_host || '',
           token: data.openshift?.token || '',
+          apps_domain: data.openshift?.apps_domain || '',
           skip_tls_verify: data.openshift?.skip_tls_verify !== false
         })
       });
       const payload = await response.json().catch(() => ({}));
-      if (!response.ok) throw new Error(payload.error || `HTTP ${response.status}`);
+      // Ignore responses for a superseded request or a different cluster config.
+      if (reqId !== ocpPingReqRef.current
+        || requestFingerprint !== currentOpenShiftConnectionFingerprint()) {
+        return;
+      }
+      const rows = Array.isArray(payload.rows) ? payload.rows : null;
+      if (rows) {
+        setOcpPingResult(payload);
+        if (payload.ok) {
+          setOcpPingStatus('success');
+          setOcpPingMessage(payload.summary || 'Connection successful');
+        } else {
+          setOcpPingStatus('error');
+          setOcpPingMessage(payload.summary || payload.error || 'Connection failed');
+        }
+        return;
+      }
+      if (!response.ok) {
+        throw new Error(payload.error || payload.summary || `HTTP ${response.status}`);
+      }
       setOcpPingStatus('success');
       setOcpPingMessage(
-        `Connected${payload.gitVersion ? ` — ${payload.gitVersion}` : ''}`
+        payload.summary
+          || `Connection successful${payload.openshiftVersion || payload.gitVersion
+            ? ` — ${payload.openshiftVersion || payload.gitVersion}`
+            : ''}`
       );
     } catch (err) {
+      if (reqId !== ocpPingReqRef.current
+        || requestFingerprint !== currentOpenShiftConnectionFingerprint()) {
+        return;
+      }
       setOcpPingStatus('error');
       setOcpPingMessage(`Failed: ${err.message}`);
+      setOcpPingResult(null);
     } finally {
-      setOcpPingBusy(false);
+      if (reqId === ocpPingReqRef.current) {
+        setOcpPingBusy(false);
+      }
     }
   };
 
@@ -8609,6 +8804,64 @@ function App() {
     }
   };
 
+  /** AG1: load infrastructure Architect config (no probe). */
+  const loadAirgapArchitectConfig = async () => {
+    try {
+      const response = await fetch('/api/airgap-architect/config', { method: 'GET' });
+      const json = await response.json().catch(() => ({}));
+      setAirgapArchitect((prev) => ({
+        ...prev,
+        configLoaded: true,
+        config: json,
+        error: response.ok ? '' : (json.message || 'Could not load Architect configuration.')
+      }));
+    } catch (err) {
+      setAirgapArchitect((prev) => ({
+        ...prev,
+        configLoaded: true,
+        config: null,
+        error: String(err.message || err)
+      }));
+    }
+  };
+
+  /** AG1: explicit Test Connection — health/ready/build-info only. */
+  const testAirgapArchitectConnection = async () => {
+    setAirgapArchitect((prev) => ({ ...prev, busy: true, error: '', result: null }));
+    try {
+      const response = await fetch('/api/airgap-architect/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}'
+      });
+      const json = await response.json().catch(() => ({}));
+      setAirgapArchitect((prev) => ({
+        ...prev,
+        busy: false,
+        result: json,
+        error: json?.message && !json.ok && json.status === 'not_configured'
+          ? json.message
+          : ''
+      }));
+    } catch (err) {
+      setAirgapArchitect((prev) => ({
+        ...prev,
+        busy: false,
+        result: null,
+        error: String(err.message || err)
+      }));
+    }
+  };
+
+  // AG1: load Architect config once when Air-Gapped Installation is selected (no probe).
+  useEffect(() => {
+    const method = installMethodOf(data.openshift?.agent_installer || {});
+    if (method !== INSTALL_METHOD_AIRGAPPED) return undefined;
+    if (airgapArchitect.configLoaded) return undefined;
+    loadAirgapArchitectConfig();
+    return undefined;
+  }, [data.openshift?.agent_installer?.install_method, airgapArchitect.configLoaded]);
+
   // Read-only hub check. Uses the Platform Configuration connection the form already has;
   // nothing is created, changed or imported, and the token is not kept after the request.
   // With `withEnrollment` the same request also reads what ACM enrollment needs (still GET only).
@@ -9217,14 +9470,41 @@ function App() {
     downloadFile(artifactFilename(session.base, 'json'), JSON.stringify(payload, null, 2));
     setDownloadSecretsNotice(
       'Downloaded JSON — Without Secrets. Credentials are [redacted]. '
-      + 'Importing this file into a fresh session cannot restore credentials. Use Download Encrypted JSON for a secure backup when available.'
+      + 'Importing this file into a fresh session cannot restore credentials. '
+      + 'Use With Secrets or Download Encrypted JSON for a full backup.'
     );
     window.setTimeout(() => setDownloadSecretsNotice(''), 12000);
     setActionsOpen(false);
     setDownloadMenuOpen(false);
   };
 
-
+  /** Intentional plaintext backup of operator-entered configuration (not install kubeadmin/kubeconfig). */
+  const downloadJson = async () => {
+    const exportOk = await askConfirm({
+      title: 'Download JSON with secrets?',
+      message: JSON_EXPORT_WITH_SECRETS_CONFIRM,
+      confirmLabel: 'Download with secrets',
+      danger: true
+    });
+    if (!exportOk) {
+      setDownloadMenuOpen(false);
+      setActionsOpen(false);
+      return;
+    }
+    const raw = buildPreflightPayload();
+    syncFormSelectionFromPayload(raw);
+    // Full backup — exact live credentials; never re-scrub. Does not clear live form state.
+    const payload = buildJsonExportPayload(raw, { includeSecrets: true });
+    const session = beginArtifactSession(raw, { forceNew: true });
+    downloadFile(artifactFilename(session.base, 'secrets-json'), JSON.stringify(payload, null, 2));
+    setDownloadSecretsNotice(
+      'Downloaded JSON — With Secrets includes plaintext credentials (Git PAT, tokens, passwords). '
+      + 'Store it securely. Use Without Secrets for tickets or sharing.'
+    );
+    window.setTimeout(() => setDownloadSecretsNotice(''), 12000);
+    setActionsOpen(false);
+    setDownloadMenuOpen(false);
+  };
 
   const downloadLog = () => {
     if (installOpenShiftOwned) {
@@ -10464,6 +10744,7 @@ function App() {
     });
     if (runComponents) {
       // Keep prior Bootstrap output so Workflow Progress does not reset generation stages to 0%.
+      setPlaybookRunIsRerun(playbooksExecutedOnce === true);
       setPreview((prev) => appendConsoleRunBanner(
         prev,
         '=== Starting selected playbooks inside container ==='
@@ -10476,6 +10757,7 @@ function App() {
       });
     } else {
       setWorkflowProgressSnapshot(null);
+      setPlaybookRunIsRerun(false);
       setPreview(simulationMode
         ? `${SIMULATION_RESULT_LABEL}\nStarting real local scaffolding (no external apply/push)...\n`
         : (generateOnly
@@ -10513,6 +10795,15 @@ function App() {
         ? (status === 'complete' ? 'complete' : (status === 'failed' ? 'failed' : status))
         : playbookExecutionStatus;
       const snapLog = `${eventsText || events || ''}\n${previewText !== undefined ? previewText : (preview || '')}`;
+      const snapPhase = resolveWorkflowExecutionPhase({
+        // Playbook runs must not treat the component exit status as Bootstrap status.
+        bootstrapStatus: runComponents ? bootstrapStatus : status,
+        playbookExecutionStatus: pbStatus,
+        playbooksExecutedOnce: runComponents || playbooksExecutedOnce,
+        playbookRunIsRerun: runComponents ? playbooksExecutedOnce === true : false,
+        usingAap: data.aap?.enabled !== false,
+        simulation: simulationMode
+      });
       const snapRows = markWorkflowRows(
         bootstrapWorkflowRows(data, {
           environment: data.environment || 'prod',
@@ -10527,7 +10818,34 @@ function App() {
           hubPublishPreflight: data.aap?.hub_publish_preflight_collections === true,
           hubPushEe: data.aap?.hub_push_ee === true,
           hubOnly: aapStandaloneRun(data),
-          includePlaybookExecution: data.aap?.enabled === false && (runComponents || playbooksExecutedOnce || pbStatus !== 'idle')
+          clusterPrepDuringBootstrap: Boolean(
+            (
+              data.openshift?.install_nfs_during_bootstrap !== false
+              && data.openshift?.storage_class_nfs !== false
+              && (
+                (data.component_options?.openshift || []).includes('storage_class')
+                || (data.component_options?.openshift || []).includes('nfs_csi')
+              )
+            )
+            || (
+              data.openshift?.install_htpasswd_during_bootstrap === true
+              && (data.component_options?.openshift || []).includes('admin_htpasswd')
+            )
+            || (
+              data.openshift?.install_image_registry_during_bootstrap !== false
+              && (data.component_options?.openshift || []).includes('integrated_image_registry')
+            )
+            || (
+              data.openshift?.install_iscsi_during_bootstrap === true
+              && data.openshift?.storage_class_iscsi === true
+              && (
+                (data.component_options?.openshift || []).includes('storage_class')
+                || (data.component_options?.openshift || []).includes('iscsi_csi')
+              )
+            )
+          ),
+          simulation: simulationMode,
+          executionPhase: snapPhase
         }),
         snapLog,
         status,
@@ -10541,7 +10859,22 @@ function App() {
         ['complete', 'failed', 'interrupted'].includes(status)
         && snapRows.some((row) => row.state === 'done' || row.state === 'failed')
       ) {
-        setWorkflowProgressSnapshot(freezeWorkflowSnapshot(snapRows));
+        setWorkflowProgressSnapshot(freezeWorkflowSnapshot(snapRows, workflowSnapshotIdentity({
+          fingerprintDigest: clientFingerprint
+            || bootstrapRunMeta?.fingerprintDigest
+            || null,
+          environment: data.environment || data.env || null,
+          apiHost: data.openshift?.api_host || data.openshift?.host || null,
+          runId: workflowSnapshotGenerationRunId({
+            playbookExecutionStatus: runComponents ? 'running' : playbookExecutionStatus,
+            playbooksExecutedOnce: runComponents || playbooksExecutedOnce,
+            bootstrapRunMeta,
+            // Generation finish: prefer this run's id. Playbook finish: keep prior generation id.
+            lastBootstrapResult: runComponents
+              ? lastBootstrapResult
+              : { runId: bootstrapRunMeta?.runId || lastBootstrapResult?.runId || null }
+          })
+        })));
       }
       if (runComponents) {
         setPlaybooksExecutedOnce(true);
@@ -11315,13 +11648,21 @@ function App() {
     const docPath = field?.docPath || (entry?.doc ? `ado-preflight-ui/${entry.doc}` : '');
     const docSection = field?.section || entry?.section || '';
 
+    const wideHelp = fieldPath === 'openshift.token' || helpId === 'openshift.token';
     return (
       <span style={{ display: 'inline-flex', alignItems: 'center', gap: '6px' }}>
         <span>{label}</span>
         <Popover
           headerContent={labelText}
+          position={wideHelp ? 'right' : undefined}
+          minWidth={wideHelp ? 'min(600px, 90vw)' : undefined}
+          maxWidth={wideHelp ? 'min(600px, 90vw)' : undefined}
           bodyContent={(
-            <div style={{ maxWidth: '340px' }}>
+            <div
+              className={wideHelp ? 'ado-field-help-body ado-field-help-body-wide' : 'ado-field-help-body'}
+              style={wideHelp ? undefined : { maxWidth: '340px' }}
+              data-testid={wideHelp ? 'openshift-token-help-popover' : undefined}
+            >
               {body && <div>{body}</div>}
               {field?.required && (
                 <div style={{ marginTop: '6px', fontSize: '12px', color: mutedTextColor }}>Required.</div>
@@ -11950,17 +12291,22 @@ function App() {
     appsDomain: 'Autofilled from the OpenShift API URL as apps.<cluster>. Edit to override; matching the suggestion tracks the API host again.',
     skipTls: 'Skip OpenShift API certificate validation for self-signed or lab certificates.',
     token: (
-      <div>
-        <p>Use a cluster-admin service account token for OpenShift automation.</p>
-        <pre style={{ whiteSpace: 'pre-wrap', margin: 0 }}>
-{`oc create serviceaccount ansible-sa -n kube-system
-oc adm policy add-cluster-role-to-user cluster-admin system:serviceaccount:kube-system:ansible-sa
-export TOKEN=$(oc create token ansible-sa -n kube-system --duration=876000h)
-echo $TOKEN
-
-# Paste the printed token into this field.`}
-        </pre>
-        <p style={{ marginBottom: 0 }}>The token is stored in generated vault files.</p>
+      <div className="ado-openshift-token-help" data-testid="openshift-token-help-body">
+        <p style={{ marginTop: 0 }}>{OPENSHIFT_TOKEN_HELP.intro}</p>
+        <Alert
+          variant={AlertVariant.warning}
+          isInline
+          title={OPENSHIFT_TOKEN_HELP.warningTitle}
+          className="ado-openshift-token-help-alert"
+        >
+          {OPENSHIFT_TOKEN_HELP.warningBody}
+        </Alert>
+        <ShellCommandBlock text={OPENSHIFT_TOKEN_HELP.commands} lang="bash" data-testid="openshift-token-help-commands" />
+        <p style={{ marginBottom: 4 }}>
+          <strong>{OPENSHIFT_TOKEN_HELP.expirationTitle}</strong>
+        </p>
+        <p style={{ marginTop: 0 }}>{OPENSHIFT_TOKEN_HELP.expirationBody}</p>
+        <p style={{ marginBottom: 0 }}>{OPENSHIFT_TOKEN_HELP.footer}</p>
       </div>
     ),
     certSource: 'Certificate source used by cert-manager automation: custom certificate, IdM ACME, or AWS PCA.',
@@ -11991,12 +12337,38 @@ echo $TOKEN
       <div>
         <p>
           NFS protocol passed to the StorageClass as <code>mountOptions: nfsvers=…</code>.
-          The NFS server must support the selected protocol.
+          The NFS server must support the selected protocol. CSI chart version stays separate.
+        </p>
+        <p>
+          Choose <strong>Auto</strong> to omit an explicit nfsvers option.
+        </p>
+        <p>
+          Changing NFS version does <strong>not</strong> update <code>mountOptions</code> on an
+          existing StorageClass. If a class with that name already exists with a different
+          <code>nfsvers</code>, Bootstrap will fail. Use a new StorageClass name for the new
+          protocol (for example <code>nfs-csi-v3</code>). Use <strong>Refresh</strong> next to
+          StorageClass name to compare against the live cluster.
         </p>
         <p style={{ marginBottom: 0 }}>
-          Choose <strong>Auto</strong> to omit an explicit nfsvers option.
-          Changing version does not rewrite an existing StorageClass — use a new
-          StorageClass name when switching protocols (for example nfs-csi-v3).
+          Only an actual conflict found after Refresh is shown as a red error under this field.
+        </p>
+      </div>
+    ),
+    nfsDriverVersion: (
+      <div>
+        <p>
+          Helm chart version for <code>csi-driver-nfs</code> (no leading <code>v</code>).
+          Preflight installs the chart that ships with the ADO collection for this version.
+        </p>
+        <p>
+          <strong>Leave the default (4.11.0) unless you know which chart to use</strong>
+          {' '}or you have a matching chart archive to provide. A wrong value fails bootstrap
+          looking for a chart that is not bundled (for example <code>3.1.0</code> when only
+          <code>4.11.0</code> is shipped).
+        </p>
+        <p style={{ marginBottom: 0 }}>
+          This is not the NFS protocol version (v3 / v4) above. Only change it when an engineer
+          has confirmed a specific chart version for your site.
         </p>
       </div>
     ),
@@ -17031,7 +17403,10 @@ replace: console=tty0`}</pre>
                 id="field-openshift-api-token"
                 type={showOpenShiftToken ? 'text' : 'password'}
                 value={data.openshift.token}
-                onChange={(_, v) => set('openshift.token', v)}
+                onChange={(_, v) => {
+                  set('openshift.token', v);
+                  if (ocpGeneratedTokenExpiry) setOcpGeneratedTokenExpiry('');
+                }}
                 validated={tokenMissing ? 'error' : 'default'}
                 aria-invalid={tokenMissing}
                 className={tokenMissing ? 'ado-input-error' : undefined}
@@ -17050,6 +17425,135 @@ replace: console=tty0`}</pre>
                 : 'OpenShift API Token is required.'}
             </div>
           )}
+          {(() => {
+            const canTest = Boolean(
+              String(data.openshift?.api_host || '').trim()
+              && usableToken(data.openshift?.token)
+            );
+            const rowStatusColor = (status) => {
+              if (status === 'pass') return '#3e8635';
+              if (status === 'fail') return '#c9190b';
+              if (status === 'warn' || status === 'skipped') return mutedTextColor;
+              return mutedTextColor;
+            };
+            const verifiedLabel = ocpPingBusy
+              ? 'Testing…'
+              : ocpPingStatus === 'success'
+                ? 'Verified'
+                : ocpPingStatus === 'error'
+                  ? 'Not verified'
+                  : 'Not tested';
+            return (
+              <div style={{ marginTop: '12px' }} data-testid="ocp-connection-test">
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    data-testid="ocp-test-connection"
+                    isDisabled={ocpPingBusy || !canTest}
+                    onClick={pingOpenShiftCluster}
+                  >
+                    {ocpPingBusy ? 'Testing…' : 'Test OpenShift Connection'}
+                  </Button>
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    data-testid="ocp-generate-token"
+                    onClick={() => setOcpGenerateTokenOpen(true)}
+                  >
+                    Generate API Token from Kubeconfig
+                  </Button>
+                  <span
+                    className={`ado-tab-status ado-tab-status-${
+                      ocpPingBusy ? 'busy'
+                        : ocpPingStatus === 'success' ? 'ready'
+                          : ocpPingStatus === 'error' ? 'needs'
+                            : 'not'
+                    }`}
+                    data-testid="ocp-connection-verified"
+                    title="Optional check — configuration Ready means required fields are filled; Verified means a live connection test succeeded."
+                  >
+                    {verifiedLabel}
+                  </span>
+                </div>
+                {ocpGeneratedTokenExpiry && (
+                  <p
+                    style={{ margin: '8px 0 0', fontSize: 12, color: mutedTextColor }}
+                    data-testid="ocp-generated-token-expiry"
+                    role="status"
+                  >
+                    Generated token expiration (from API): {ocpGeneratedTokenExpiry}
+                  </p>
+                )}
+                {ocpPingMessage && (
+                  <p
+                    style={{
+                      margin: '8px 0 0',
+                      color: ocpPingStatus === 'success'
+                        ? '#3e8635'
+                        : ocpPingStatus === 'error'
+                          ? '#c9190b'
+                          : mutedTextColor,
+                      fontSize: '13px',
+                      fontWeight: ocpPingStatus ? 600 : 400
+                    }}
+                    role="status"
+                    data-testid="ocp-connection-summary"
+                  >
+                    {ocpPingMessage}
+                  </p>
+                )}
+                {Array.isArray(ocpPingResult?.rows) && ocpPingResult.rows.length > 0 && (
+                  <dl
+                    data-testid="ocp-connection-rows"
+                    style={{
+                      margin: '8px 0 0',
+                      display: 'grid',
+                      gridTemplateColumns: 'minmax(140px, max-content) 1fr',
+                      columnGap: '12px',
+                      rowGap: '2px',
+                      fontSize: '12px'
+                    }}
+                  >
+                    {ocpPingResult.rows.map((item) => (
+                      <React.Fragment key={item.id || item.label}>
+                        <dt style={{ color: mutedTextColor, margin: 0 }}>{item.label}</dt>
+                        <dd style={{ margin: 0, color: rowStatusColor(item.status), fontWeight: 600 }}>
+                          {item.detail || item.status}
+                        </dd>
+                      </React.Fragment>
+                    ))}
+                  </dl>
+                )}
+                <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 6 }}>
+                  Optional. Required fields can be Ready without a live cluster check — useful when preparing offline.
+                </div>
+                <OpenShiftGenerateTokenModal
+                  isOpen={ocpGenerateTokenOpen}
+                  onClose={() => setOcpGenerateTokenOpen(false)}
+                  apiHost={data.openshift?.api_host || ''}
+                  skipTls={data.openshift?.skip_tls_verify === true}
+                  onSuccess={(result) => {
+                    if (result?.token) {
+                      // Keep masked; operator may use Show (30s remask). Auto-ping after commit.
+                      ocpDeferPingAfterGenerateRef.current = true;
+                      set('openshift.token', result.token);
+                      setShowOpenShiftToken(false);
+                    }
+                    if (result?.populatedApiHost && result?.apiHost) {
+                      set('openshift.api_host', result.apiHost);
+                    }
+                    setOcpGeneratedTokenExpiry(
+                      result?.expirationTimestamp
+                        ? String(result.expirationTimestamp)
+                        : ''
+                    );
+                    setOcpGenerateTokenOpen(false);
+                  }}
+                />
+              </div>
+            );
+          })()}
         </GridItem>
       </Grid>
       {(data.component_apps?.openshift || []).includes('cert_manager') && (
@@ -17669,11 +18173,13 @@ replace: console=tty0`}</pre>
                   ))}
                 </SelectList>
               </Select>
-              <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '6px' }}>
-                The NFS server must support this protocol. CSI chart version stays separate.
-              </div>
               {knownConflict && (
-                <div style={{ color: '#c9190b', fontSize: '12px', marginTop: '6px' }}>
+                <div
+                  className="ado-field-error"
+                  role="alert"
+                  style={{ color: '#c9190b', fontSize: '12px', marginTop: '6px' }}
+                  data-testid="nfs-version-storageclass-conflict"
+                >
                   {nfsVersionStorageClassConflictMessage({
                     storageClassName: scName,
                     nfsVersion,
@@ -17681,26 +18187,26 @@ replace: console=tty0`}</pre>
                   })}
                 </div>
               )}
-              {!knownConflict && scName && (
-                <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '6px' }}>
-                  {nfsVersionStorageClassConflictMessage({
-                    storageClassName: scName,
-                    nfsVersion
-                  })}
-                  {' '}
-                  Use Refresh to compare against the live cluster.
-                </div>
-              )}
             </FormGroup>
           );
         })()}
       </GridItem>
       <GridItem span={3}>
-        <FormGroup label={labelWithHelp('CSI chart version', 'csi-driver-nfs Helm chart version (no leading v).')}>
+        <FormGroup
+          label={labelWithHelp('CSI chart version', openshiftHelp.nfsDriverVersion, 'openshift.nfs_driver_version')}
+        >
           <TextInput
+            id="field-openshift-nfs-driver-version"
+            data-testid="nfs-csi-chart-version"
+            data-field-path="openshift.nfs_driver_version"
             value={data.openshift.nfs_driver_version || '4.11.0'}
             onChange={(_, v) => set('openshift.nfs_driver_version', v)}
+            placeholder="4.11.0"
           />
+          <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '6px' }}>
+            Leave <code>4.11.0</code> unless you know the chart version to use or have a matching chart to provide.
+            Do not confuse this with NFS protocol (v3 / v4).
+          </div>
         </FormGroup>
       </GridItem>
       <GridItem span={6}>
@@ -18335,6 +18841,143 @@ replace: console=tty0`}</pre>
                 <div data-testid="install-disconnected-origin" style={{ marginTop: 4, fontSize: 12, color: mutedTextColor }}>
                   Target disconnected: yes (Air-Gapped Installation). Step 1 is {disconnectedInfo.step1 === 'disconnected' ? 'Disconnected' : 'Connected'}.
                 </div>
+                {(() => {
+                  const mirrorSource = String(config.mirror_content_source || 'existing');
+                  const discover = airgapArchitect.result;
+                  const statusKey = airgapArchitect.busy
+                    ? 'connecting'
+                    : (discover?.status || airgapArchitect.config?.status || 'not_checked');
+                  const statusLabel = airgapArchitect.busy
+                    ? 'Connecting'
+                    : (discover?.statusLabel
+                      || airgapArchitect.config?.statusLabel
+                      || 'Not checked');
+                  const statusColor = statusKey === 'connected_ready'
+                    ? '#3e8635'
+                    : (statusKey === 'connected_not_ready' ? '#8a6d3b'
+                      : (statusKey === 'authentication_required' || statusKey === 'unreachable'
+                        || statusKey === 'timeout' || statusKey === 'tls_failed'
+                        || statusKey === 'unsupported_api' || statusKey === 'oversized_response'
+                        || statusKey === 'redirect_refused'
+                        ? '#c9190b' : mutedTextColor));
+                  const openUi = airgapArchitect.config?.uiUrl
+                    || airgapArchitect.result?.uiUrl
+                    || '';
+                  return (
+                    <div
+                      data-testid="airgap-mirror-source-section"
+                      style={{
+                        marginTop: 12,
+                        padding: '10px 12px',
+                        border: `1px solid ${borderColor}`,
+                        borderRadius: 4
+                      }}
+                    >
+                      <div style={{ fontWeight: 700, marginBottom: 6 }}>Mirror content source</div>
+                      <div style={{ fontSize: 12, color: mutedTextColor, marginBottom: 8 }}>
+                        Choose how this air-gapped install obtains mirrored content. Connecting to Architect
+                        does not prove the mirror is filled or that installation is ready.
+                      </div>
+                      <FormGroup role="radiogroup" label="Content source">
+                        <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                          <Radio
+                            id="mirror-source-existing"
+                            name="mirror-content-source"
+                            data-testid="mirror-source-existing"
+                            label="Use existing mirror registry"
+                            description="Enter image content sources and trust settings you already have. Architect is not required."
+                            isChecked={mirrorSource === 'existing'}
+                            onChange={() => setAgentInstaller('mirror_content_source', 'existing')}
+                          />
+                          <Radio
+                            id="mirror-source-architect"
+                            name="mirror-content-source"
+                            data-testid="mirror-source-architect"
+                            label="Use Airgap Architect"
+                            description="Connect to an independently running Architect for mirroring (AG1: discover only). Profile create and mirror run come later."
+                            isChecked={mirrorSource === 'architect'}
+                            onChange={() => setAgentInstaller('mirror_content_source', 'architect')}
+                          />
+                        </div>
+                      </FormGroup>
+                      {mirrorSource === 'architect' && (
+                        <div data-testid="airgap-architect-connection" style={{ marginTop: 12 }}>
+                          <div style={{ fontWeight: 600, marginBottom: 4 }}>Airgap Architect connection</div>
+                          <div style={{ fontSize: 12, color: mutedTextColor, marginBottom: 6 }}>
+                            Backend API (server-side):{' '}
+                            <code data-testid="airgap-architect-backend">
+                              {airgapArchitect.config?.backendOrigin || airgapArchitect.result?.backendOrigin || 'Not configured'}
+                            </code>
+                            . Browser UI (Open Architect):{' '}
+                            <code data-testid="airgap-architect-ui">
+                              {openUi || 'Not configured (set AIRGAP_ARCHITECT_UI_URL)'}
+                            </code>
+                            . These URLs are independent and may use different hosts or ports.
+                          </div>
+                          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, alignItems: 'center' }}>
+                            <Button
+                              type="button"
+                              variant="secondary"
+                              data-testid="airgap-architect-test"
+                              isDisabled={airgapArchitect.busy || airgapArchitect.config?.configured === false}
+                              onClick={testAirgapArchitectConnection}
+                            >
+                              {airgapArchitect.busy ? 'Connecting…' : 'Test Connection'}
+                            </Button>
+                            {openUi ? (
+                              <Button
+                                component="a"
+                                href={openUi}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                variant="link"
+                                isInline
+                                data-testid="airgap-architect-open"
+                              >
+                                Open Architect
+                              </Button>
+                            ) : (
+                              <span style={{ fontSize: 12, color: mutedTextColor }}>
+                                Open Architect unavailable until AIRGAP_ARCHITECT_UI_URL is set.
+                              </span>
+                            )}
+                            <span
+                              data-testid="airgap-architect-status"
+                              style={{ fontSize: 13, fontWeight: 600, color: statusColor }}
+                            >
+                              {statusLabel}
+                            </span>
+                          </div>
+                          {(discover?.message || airgapArchitect.error) && (
+                            <p
+                              data-testid="airgap-architect-message"
+                              role="status"
+                              style={{ margin: '8px 0 0', fontSize: 13, color: statusColor }}
+                            >
+                              {discover?.message || airgapArchitect.error}
+                            </p>
+                          )}
+                          {discover?.version && (
+                            <div data-testid="airgap-architect-version" style={{ marginTop: 6, fontSize: 12 }}>
+                              Reported version: <code>{discover.version}</code>
+                              {discover.gitSha ? <> · git <code>{discover.gitSha}</code></> : null}
+                            </div>
+                          )}
+                          {Array.isArray(discover?.warnings) && discover.warnings.length > 0 && (
+                            <ul style={{ margin: '6px 0 0 18px', fontSize: 12, color: '#8a6d3b' }}>
+                              {discover.warnings.map((w) => <li key={w}>{w}</li>)}
+                            </ul>
+                          )}
+                          <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 8 }}>
+                            Existing mirror mappings below stay available. Legacy “Map for Airgap Architect”
+                            still builds a local imageset; it does not establish verified mirroring or
+                            installation readiness. Architect profile create / oc-mirror run are not part of AG1.
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
               </GridItem>
             )}
             {method === INSTALL_METHOD_AGENT && (
@@ -18939,6 +19582,15 @@ replace: console=tty0`}</pre>
                 </div>
               )}
             </div>
+            {workspace && (
+              <CredentialProtectionPanel
+                vaultPassword={data.aap?.vault_password || ''}
+                vaultEditedSinceBind={vaultEditedSinceCredentialProtection}
+                onVaultEditedSinceBindChange={setVaultEditedSinceCredentialProtection}
+                mutedTextColor={mutedTextColor}
+                borderColor={borderColor}
+              />
+            )}
             <div style={{ fontWeight: 700, marginBottom: '8px' }}>Cluster details</div>
             <Grid hasGutter>
               {agentField('Cluster name', 'cluster_name', openshiftHelp.agentClusterName)}
@@ -23400,14 +24052,6 @@ replace: console=tty0`}</pre>
     const tab = OCP_CONFIGURE_TABS.some(item => item.id === activeOcpConfigureTab)
       ? activeOcpConfigureTab
       : 'general';
-    const ocpConnStatus = ocpPingBusy
-      ? { key: 'busy', label: 'Testing…' }
-      : ocpPingStatus === 'success'
-        ? { key: 'ready', label: 'Connected' }
-        : ocpPingStatus === 'error'
-          ? { key: 'needs', label: 'Connection failed' }
-          : { key: 'not', label: 'Not tested' };
-
     const renderOptionCard = (option, body) => (
       <div key={option.id} className="ado-ocp-node-card">
         <Checkbox
@@ -23473,30 +24117,6 @@ replace: console=tty0`}</pre>
             <div className="ado-aap-general-section">
               <div className="ado-git-section-title" style={{ marginBottom: '10px' }}>Cluster Connection</div>
               {renderOpenShiftIntegration({ showIntro: false })}
-              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center', marginTop: '12px' }}>
-                <Button
-                  type="button"
-                  variant="primary"
-                  isDisabled={ocpPingBusy || !String(data.openshift?.api_host || '').trim() || !String(data.openshift?.token || '').trim()}
-                  onClick={pingOpenShiftCluster}
-                >
-                  {ocpPingBusy ? 'Testing…' : 'Test Connection'}
-                </Button>
-                <span className={`ado-tab-status ado-tab-status-${ocpConnStatus.key}`}>
-                  {ocpConnStatus.label}
-                </span>
-              </div>
-              {ocpPingMessage && (
-                <p style={{
-                  margin: '8px 0 0',
-                  color: ocpPingStatus === 'success' ? '#3e8635' : ocpPingStatus === 'error' ? '#c9190b' : mutedTextColor,
-                  fontSize: '13px',
-                  fontWeight: ocpPingStatus ? 600 : 400
-                }}
-                >
-                  {ocpPingMessage}
-                </p>
-              )}
             </div>
             <div style={{ marginTop: '16px' }}>
               <div style={{ fontWeight: 700, marginBottom: '8px' }}>Configuration profile</div>
@@ -26335,23 +26955,22 @@ ${vaultYaml}
       && (ocpOpts.includes('storage_class') || ocpOpts.includes('iscsi_csi'))
     )
   );
-  const includePlaybookExecution = data.aap?.enabled === false
-    && !workflowSimulation
-    && (
-      submittedConsoleView.consolePlaybookExecutionStatus === 'running'
-      || submittedConsoleView.consolePlaybookExecutionStatus === 'failed'
-      || submittedConsoleView.consolePlaybookExecutionStatus === 'complete'
-      || submittedConsoleView.consolePlaybooksExecutedOnce
-      || Boolean(consoleComponentPlan)
-    );
+  const consolePlaybookStatus = submittedConsoleView.consolePlaybookExecutionStatus;
+  const consolePlaybooksOnce = submittedConsoleView.consolePlaybooksExecutedOnce;
+  const workflowExecutionPhase = resolveWorkflowExecutionPhase({
+    bootstrapStatus: consoleBootstrapStatus,
+    playbookExecutionStatus: consolePlaybookStatus,
+    playbooksExecutedOnce: consolePlaybooksOnce,
+    playbookRunIsRerun,
+    usingAap: data.aap?.enabled !== false,
+    simulation: workflowSimulation
+  });
   const liveWorkflowRows = markWorkflowRows(
     bootstrapWorkflowRows(data, {
       environment: data.environment || 'prod',
       usingAap: data.aap?.enabled !== false,
       varsOnly: data.git?.vars_only === true,
-      // Show Git push / sync rows when Simulation is on so they can display as Skipped
-      // even if the form still has auto_push (server forces it off for the run).
-      gitAutoPush: data.git?.auto_push === true || (workflowSimulation && Boolean(data.aap?.git_url || data.git?.url)),
+      gitAutoPush: data.git?.auto_push === true,
       gitUrl: data.aap?.git_url || data.git?.url || '',
       gitBranch: data.aap?.git_branch || data.git?.branch || 'main',
       aapProject: data.aap?.project || '',
@@ -26361,7 +26980,8 @@ ${vaultYaml}
       hubPushEe: data.aap?.hub_push_ee === true,
       hubOnly: aapStandaloneRun(data),
       clusterPrepDuringBootstrap,
-      includePlaybookExecution
+      simulation: workflowSimulation,
+      executionPhase: workflowExecutionPhase
     }),
     consoleWorkflowLog,
     consoleBootstrapStatus === BOOTSTRAP_STATUS.idle && playbookExecutionStatus === 'failed'
@@ -26369,18 +26989,33 @@ ${vaultYaml}
       : consoleBootstrapStatus,
     {
       simulation: workflowSimulation,
-      playbookExecutionStatus: submittedConsoleView.consolePlaybookExecutionStatus,
-      playbooksExecutedOnce: submittedConsoleView.consolePlaybooksExecutedOnce
+      playbookExecutionStatus: consolePlaybookStatus,
+      playbooksExecutedOnce: consolePlaybooksOnce
     }
   );
+  const workflowSnapshotCurrentIdentity = workflowSnapshotIdentity({
+    fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
+      || lastBootstrapResult?.fingerprintDigest
+      || null,
+    environment: data.environment || data.env || null,
+    apiHost: data.openshift?.api_host || data.openshift?.host || null,
+    runId: workflowSnapshotGenerationRunId({
+      playbookExecutionStatus: consolePlaybookStatus,
+      playbooksExecutedOnce: consolePlaybooksOnce,
+      bootstrapRunMeta,
+      lastBootstrapResult
+    })
+  });
   const workflowRows = resolveDisplayedWorkflowRows({
     liveRows: liveWorkflowRows,
     snapshot: submittedConsoleView.consoleWorkflowSnapshot,
     isRunning: consoleBootstrapStatus === BOOTSTRAP_STATUS.running
       || bootstrapStatus === BOOTSTRAP_STATUS.running
+      || consolePlaybookStatus === 'running',
+    currentIdentity: workflowSnapshotCurrentIdentity
   });
-  const workflowActive = workflowActiveRows(workflowRows);
   const workflowSkippedLabels = simulationSkippedLabels(workflowRows);
+  const workflowStageSummary = summarizeApplicableStageProgress(workflowRows);
   const consolePlaybookCounts = parsePlaybookRunCounts(
     consoleWorkflowLog,
     componentSteps
@@ -26414,23 +27049,19 @@ ${vaultYaml}
     playbookCounts: consolePlaybookCounts,
     workflowRows
   });
-  const workflowBadge = presentedBootstrapStatus === BOOTSTRAP_STATUS.interrupted
-    ? 'interrupted'
-    : workflowRows.some((row) => row.state === 'failed') || presentedBootstrapStatus === 'failed'
-      ? 'failed'
-      : workflowActive.some((row) => row.state === 'running') || bootstrapStatus === 'running'
-        ? 'running'
-        : workflowActive.some((row) => row.state === 'done')
-          ? (workflowActive.every((row) => row.state === 'done') ? 'complete' : 'partial')
-          : 'ready';
-  const workflowBadgeLabel = {
-    running: 'Running',
-    failed: consoleResultLabel === 'Partial Failure' ? 'Partial Failure' : 'Failed',
-    complete: workflowSkippedLabels.length ? 'Complete (local only)' : 'Complete',
-    partial: 'In progress',
-    ready: 'Ready',
-    interrupted: 'Cancelled'
-  }[workflowBadge];
+  const workflowBadge = resolveWorkflowProgressBadge({
+    rows: workflowRows,
+    bootstrapStatus: consoleBootstrapStatus,
+    playbookExecutionStatus: consolePlaybookStatus,
+    presentedBootstrapStatus
+  });
+  const workflowBadgeLabel = workflowBadge === 'failed' && consoleResultLabel === 'Partial Failure'
+    ? 'Partial Failure'
+    : (
+      workflowBadge === 'complete' && workflowSkippedLabels.length
+        ? 'Complete (local only)'
+        : (WORKFLOW_PROGRESS_BADGE_LABEL[workflowBadge] || 'Ready')
+    );
 
 
   const handleInstallConsoleSnapshot = useCallback((snap) => {
@@ -26533,10 +27164,25 @@ ${vaultYaml}
         value: preferredOperation === 'install-aap' ? 'Install AAP (local generate)' : 'No AAP'
       }]
       : [])];
+    const playbookRecapRows = formatPlaybookRecapRows(parsePlaybookRecapResults(consoleWorkflowLog));
+    if (playbookRecapRows.length > 0 && !staleOrHidden) {
+      const passed = playbookRecapRows.filter((row) => row.status === 'passed').length;
+      const failed = playbookRecapRows.filter((row) => row.status === 'failed').length;
+      phaseChips.push({
+        id: 'playbooks-passed',
+        label: 'Playbooks passed',
+        value: `${passed} / ${playbookRecapRows.length}`
+      });
+      phaseChips.push({
+        id: 'playbooks-failed',
+        label: 'Playbooks failed',
+        value: String(failed)
+      });
+    }
     const runId = focusedKind !== 'legacy'
       ? (focusedAcceptedRunId || bootstrapRunMeta?.runId || lastBootstrapResult?.runId || '')
       : (bootstrapRunMeta?.runId || lastBootstrapResult?.runId || '');
-    return buildExecutionSummary({
+    const summaryModel = buildExecutionSummary({
       kind: focusedKind,
       focusedInfo,
       review: focusedReview,
@@ -26570,6 +27216,10 @@ ${vaultYaml}
       workflowRows,
       phaseChips
     });
+    if (!staleOrHidden && playbookRecapRows.length > 0) {
+      summaryModel.playbookResults = playbookRecapRows;
+    }
+    return summaryModel;
   })();
 
   // The operations Step 6 plans (a focused run: the server's reviewed plan; otherwise the Step 6
@@ -26963,6 +27613,12 @@ ${vaultYaml}
               )}
             >
               <DropdownList className="ado-masthead-dropdown-list">
+                <DropdownItem
+                  onClick={downloadJson}
+                  description="Full backup including credentials you entered. Requires confirmation. Not an install kubeconfig/kubeadmin download."
+                >
+                  Download JSON — With Secrets
+                </DropdownItem>
                 <DropdownItem
                   onClick={downloadScrubbedJson}
                   description="Safe share export. Passwords, tokens, and secrets → [redacted]. Cannot restore credentials into a fresh session alone."
@@ -27864,13 +28520,6 @@ ${vaultYaml}
                               Required.
                             </div>
                           )}
-                          <CredentialProtectionPanel
-                            vaultPassword={data.aap.vault_password || ''}
-                            vaultEditedSinceBind={vaultEditedSinceCredentialProtection}
-                            onVaultEditedSinceBindChange={setVaultEditedSinceCredentialProtection}
-                            mutedTextColor={mutedTextColor}
-                            borderColor={borderColor}
-                          />
                         </FormGroup>
                       </GridItem>
                       <GridItem span={12}>
@@ -31223,8 +31872,14 @@ ${vaultYaml}
                       </DropdownItem>
                       )}
                       <DropdownItem
+                        onClick={downloadJson}
+                        description="Full backup including credentials you entered. Requires confirmation."
+                      >
+                        Download JSON — With Secrets
+                      </DropdownItem>
+                      <DropdownItem
                         onClick={downloadScrubbedJson}
-                        description="Safe share export. Passwords, tokens, kubeconfig, manifests → [redacted]."
+                        description="Safe share export. Passwords, tokens, and secrets → [redacted]."
                       >
                         Download JSON — Without Secrets
                       </DropdownItem>
@@ -31381,7 +32036,10 @@ ${vaultYaml}
               />
 
               {!installOpenShiftOwned && workflowRows.length > 0 && (
-                <section className={`ado-workflow-panel${workflowPanelOpen ? ' is-open' : ''}`}>
+                <section
+                  className={`ado-workflow-panel ado-workflow-panel-compact${workflowPanelOpen ? ' is-open' : ''}`}
+                  data-testid="workflow-progress"
+                >
                   <button
                     type="button"
                     className="ado-workflow-toggle"
@@ -31390,79 +32048,70 @@ ${vaultYaml}
                   >
                     <span className="ado-workflow-chevron" aria-hidden="true">{workflowPanelOpen ? '▾' : '▸'}</span>
                     <span className="ado-workflow-title">Workflow Progress</span>
-                    <span className={`ado-workflow-badge is-${workflowBadge}`}>{workflowBadgeLabel}</span>
+                    <span className={`ado-workflow-badge is-${workflowBadge}`} data-testid="workflow-progress-badge">
+                      {workflowBadgeLabel}
+                    </span>
                   </button>
-                  {!bootstrapConfigStale && (consoleBootstrapStatus === 'complete' || consoleBootstrapStatus === 'failed'
-                    || submittedConsoleView.consolePlaybookExecutionStatus === 'complete'
-                    || submittedConsoleView.consolePlaybookExecutionStatus === 'failed'
-                    || presentedBootstrapStatus === BOOTSTRAP_STATUS.interrupted) && (
-                    <div
-                      className="ado-console-result-line"
-                      style={{ margin: '8px 0 0', fontSize: 13, color: mutedTextColor }}
-                      role="status"
-                    >
-                      <strong style={{ color: textColor }}>{consoleResultLabel}</strong>
-                      {(data.aap?.enabled === false) ? ' · Local / No AAP · Completed run' : ' · Completed run'}
-                      {consolePlaybookCounts.selected > 0 && (
-                        <>
-                          {' · '}
-                          {consolePlaybookCounts.selected} playbook
-                          {consolePlaybookCounts.selected === 1 ? '' : 's'}
-                          {' · '}
-                          {consolePlaybookCounts.passed} passed
-                          {' · '}
-                          {consolePlaybookCounts.failed} failed
-                        </>
-                      )}
-                    </div>
-                  )}
                   {workflowPanelOpen && (
-                    <ol className="ado-workflow-list">
-                      {workflowRows.map((row, rowIndex) => (
-                        <React.Fragment key={row.id}>
-                        {row.group && row.group !== workflowRows[rowIndex - 1]?.group && (
-                          <li
-                            className="ado-workflow-group"
-                            aria-hidden="true"
-                            style={{ listStyle: 'none', fontWeight: 700, fontSize: 12, textTransform: 'uppercase', letterSpacing: 0.4, opacity: 0.75, marginTop: rowIndex === 0 ? 0 : 8 }}
-                          >
-                            {row.group}
-                          </li>
-                        )}
-                        <li className={`is-${row.state}`} title={row.detail || row.label}>
-                          <span className="ado-workflow-mark" aria-hidden="true">
-                            {row.state === 'done' ? '✓' : row.state === 'failed' ? '!' : row.state === 'skipped' ? '–' : ''}
-                          </span>
-                          <span className="ado-workflow-name">{row.label}</span>
-                          <span className="ado-workflow-status-label" style={{ fontSize: 12, opacity: 0.85, minWidth: 72 }}>
-                            {row.statusLabel || (row.state === 'done' ? 'Complete' : row.state === 'failed' ? 'Failed' : '')}
-                          </span>
-                          {row.state === 'skipped' ? (
-                            <span
-                              className="ado-workflow-skipped"
-                              aria-label={`${row.label} ${SIMULATION_SKIPPED_LABEL}`}
-                            >
-                              {SIMULATION_SKIPPED_LABEL}
-                            </span>
-                          ) : (
-                            <>
-                              <span
-                                className="ado-workflow-track"
-                                role="progressbar"
-                                aria-valuemin={0}
-                                aria-valuemax={100}
-                                aria-valuenow={row.percent}
-                                aria-label={`${row.label} ${row.percent} percent`}
-                              >
-                                <span className="ado-workflow-fill" style={{ width: `${row.percent}%` }} />
-                              </span>
-                              <span className="ado-workflow-pct">{row.percent}%</span>
-                            </>
+                    <div className="ado-workflow-body">
+                      <div className="ado-workflow-summary-line" role="status">
+                        {(data.aap?.enabled === false) ? 'Local / No AAP' : 'Using AAP'}
+                        {workflowBadge === 'running' ? ' · Executing automation' : null}
+                        {workflowBadge !== 'running' && consolePlaybookCounts.selected > 0 ? (
+                          <>
+                            {' · '}
+                            {consolePlaybookCounts.passed} playbook
+                            {consolePlaybookCounts.passed === 1 ? '' : 's'} passed
+                            {' · '}
+                            {consolePlaybookCounts.failed} failed
+                          </>
+                        ) : null}
+                        {bootstrapRuntime ? ` · ${bootstrapRuntime}` : null}
+                      </div>
+                      <div
+                        className={`ado-workflow-overall-track is-${workflowBadge}`}
+                        role="progressbar"
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        aria-valuenow={workflowStageSummary.percent}
+                        aria-label={`Workflow ${workflowStageSummary.completed} of ${workflowStageSummary.total} stages`}
+                      >
+                        <span
+                          className="ado-workflow-overall-fill"
+                          style={{ width: `${workflowStageSummary.percent}%` }}
+                        />
+                      </div>
+                      <div className="ado-workflow-overall-caption">
+                        {workflowStageSummary.total > 0
+                          ? `${workflowStageSummary.completed} of ${workflowStageSummary.total} applicable stages completed`
+                          : 'No applicable stages'}
+                        {workflowStageSummary.failed > 0
+                          ? ` · ${workflowStageSummary.failed} failed`
+                          : ''}
+                      </div>
+                      <ol className="ado-workflow-list ado-workflow-list-compact">
+                        {workflowRows.map((row, rowIndex) => (
+                          <React.Fragment key={row.id}>
+                          {row.group && row.group !== workflowRows[rowIndex - 1]?.group && (
+                            <li className="ado-workflow-group" aria-hidden="true">
+                              {row.group}
+                            </li>
                           )}
-                        </li>
-                        </React.Fragment>
-                      ))}
-                    </ol>
+                          <li className={`is-${row.state}`} title={row.detail || row.label}>
+                            <span className="ado-workflow-mark" aria-hidden="true">
+                              {row.state === 'done' ? '✓' : row.state === 'failed' ? '!' : row.state === 'skipped' ? '–' : row.state === 'running' ? '◌' : '○'}
+                            </span>
+                            <span className="ado-workflow-name">{row.label}</span>
+                            <span className="ado-workflow-status-label">
+                              {row.state === 'skipped'
+                                ? SIMULATION_SKIPPED_LABEL
+                                : (row.statusLabel || (row.state === 'done' ? 'Complete' : row.state === 'failed' ? 'Failed' : row.state === 'running' ? 'Running' : 'Pending'))}
+                            </span>
+                          </li>
+                          </React.Fragment>
+                        ))}
+                      </ol>
+                    </div>
                   )}
                   {consoleFailureSummary && !staleOrHidden && (
                     <div
@@ -32106,8 +32755,8 @@ ${vaultYaml}
       usingAap={data.aap?.enabled !== false}
       environment={data.environment || 'prod'}
       gitAutoPush={data.git?.auto_push === true}
-      gitUrl={data.aap?.git_url || ''}
-      gitBranch={data.aap?.git_branch || 'main'}
+      gitUrl={data.aap?.git_url || data.git?.url || ''}
+      gitBranch={data.aap?.git_branch || data.git?.branch || 'main'}
       aapProject={data.aap?.project || ''}
       aapOrganization={data.aap?.organization || ''}
       hubPublishAdo={data.aap?.hub_publish_ado_collection === true}
@@ -32115,6 +32764,10 @@ ${vaultYaml}
       hubPushEe={data.aap?.hub_push_ee === true}
       hubOnly={isStandaloneRun(data)}
       varsOnly={data.git?.vars_only === true}
+      clusterPrepDuringBootstrap={clusterPrepDuringBootstrap}
+      selectedPlaybookLabels={(componentPlan?.steps || [])
+        .filter((step) => componentSteps.includes(step.id))
+        .map((step) => step.label || step.id)}
     />
     {platformDependencyDialog && (
       <Modal

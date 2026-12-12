@@ -69,7 +69,9 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
     dropNext: false,
     previews: 0,
     verifies: 0,
-    lastToken: null
+    lastToken: null,
+    /** Optional override for GET /api/logs (acceptance screenshots). */
+    logText: null
   };
 
   const plain = (value) => JSON.parse(JSON.stringify(value));
@@ -118,8 +120,9 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       return sendJson(res, accepted.status, accepted.body);
     }
     engine.runId = `harness-run-${engine.accepted.length + 1}`;
-    // Like the real server: the digest of the configuration this run was started with.
-    engine.fingerprintDigest = bootstrapExecutionFingerprintDigest(plain(body));
+    // Digest the prepared execution payload (same shape the UI fingerprints), not the
+    // raw POST wrapper (review_token / run_scope keys).
+    engine.fingerprintDigest = bootstrapExecutionFingerprintDigest(plain(data));
     engine.exitCode = null;
     const persisted = serializePersistedPayload(data);
     const replayed = normalizePayload(normalizePayload(JSON.parse(persisted)));
@@ -174,8 +177,27 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       return sendJson(res, 200, { ok: true });
     }
     if (route === 'POST /__harness/reset') {
-      Object.assign(engine, { busy: false, runId: null, fingerprintDigest: null, outcome: 'idle', exitCode: null, accepted: [], refused: [], requests: [], dropNext: false, previews: 0, verifies: 0, lastToken: null });
+      Object.assign(engine, {
+        busy: false,
+        runId: null,
+        fingerprintDigest: null,
+        outcome: 'idle',
+        exitCode: null,
+        accepted: [],
+        refused: [],
+        requests: [],
+        dropNext: false,
+        previews: 0,
+        verifies: 0,
+        lastToken: null,
+        logText: null
+      });
       tokens = createReviewTokenService({ ttlSeconds });
+      return sendJson(res, 200, { ok: true });
+    }
+    if (route === 'POST /__harness/logs') {
+      const body = JSON.parse(raw.toString('utf8') || '{}');
+      engine.logText = typeof body.text === 'string' ? body.text : null;
       return sendJson(res, 200, { ok: true });
     }
     if (route === 'POST /__harness/drop') {
@@ -216,7 +238,33 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       }
       if (route === 'GET /api/logs' && engine.outcome !== 'idle') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });
+        if (typeof engine.logText === 'string') return res.end(engine.logText);
         return res.end(engine.outcome === 'running' ? 'harness: fake Bootstrap running\n' : 'harness: fake Bootstrap output\n');
+      }
+      if (route === 'POST /api/components/run') {
+        // Same fake engine contract as bootstrap — used for No-AAP playbook reruns.
+        let body = {};
+        try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { /* ignore */ }
+        engine.outcome = 'running';
+        engine.runId = `harness-playbooks-${engine.accepted.length + 1}`;
+        try {
+          engine.fingerprintDigest = bootstrapExecutionFingerprintDigest(plain(body));
+        } catch {
+          engine.fingerprintDigest = engine.fingerprintDigest || `harness-pb-${Date.now()}`;
+        }
+        engine.exitCode = null;
+        engine.accepted.push({
+          runId: engine.runId,
+          engine: 'playbooks',
+          operations: Array.isArray(body.steps) ? body.steps.map((s) => s.id || s).sort() : []
+        });
+        return sendJson(res, 202, {
+          status: 'started',
+          runId: engine.runId,
+          startedAt: Date.now(),
+          mode: 'playbooks',
+          fingerprintDigest: engine.fingerprintDigest
+        });
       }
       if (route === 'GET /api/events' && engine.outcome !== 'idle') {
         res.writeHead(200, { 'Content-Type': 'text/plain' });

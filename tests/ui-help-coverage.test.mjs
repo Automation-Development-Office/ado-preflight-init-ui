@@ -123,6 +123,17 @@ test('Under Construction features are labeled', () => {
   assert.match(archive.answer, /persist|retention|history|runs/i);
 });
 
+test('CSI chart version help says leave the default unless you know the chart', () => {
+  const documents = loadGuideDocs();
+  const ask = uiHelpById('openshift.nfs_driver_version').ask;
+  const result = answerQuestion(ask, documents, []);
+  assert.match(result.answer, /4\.11\.0|default|Leave|do not change|unless you know/i);
+  assert.match(result.answer, /chart|csi-driver-nfs|NFS protocol|v3|v4/i);
+  const summary = uiHelpSummary('openshift.nfs_driver_version');
+  assert.match(summary, /4\.11\.0/);
+  assert.match(summary, /unless you know|matching chart/i);
+});
+
 test('pickUiGuideSection prefers Without Secrets for scrubbed questions', () => {
   const doc = loadGuideDocs().find(item => item.path.includes('toolbar-and-json'));
   const hit = pickUiGuideSection(doc, 'What is Download JSON Without Secrets?');

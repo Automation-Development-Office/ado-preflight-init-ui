@@ -85,6 +85,34 @@ export default function ExecutionSummary({ model, onReview = null, onEditOperati
         ) : null}
       </dl>
 
+      {Array.isArray(model.playbookResults) && model.playbookResults.length > 0 ? (
+        <div className="ado-exec-summary-playbooks" data-testid="execution-summary-playbook-results">
+          <div className="ado-exec-summary-playbooks-title">Playbook results</div>
+          <table className="ado-exec-summary-playbooks-table">
+            <thead>
+              <tr>
+                <th scope="col">Playbook</th>
+                <th scope="col">OK</th>
+                <th scope="col">Changed</th>
+                <th scope="col">Failed</th>
+                <th scope="col">Result</th>
+              </tr>
+            </thead>
+            <tbody>
+              {model.playbookResults.map((row) => (
+                <tr key={row.name}>
+                  <td>{row.name}</td>
+                  <td>{row.displayOk}</td>
+                  <td>{row.displayChanged}</td>
+                  <td>{row.displayFailed}</td>
+                  <td data-status={row.status}>{row.statusLabel}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+
       {model.run && model.run.lastEvent ? (
         <div className="ado-exec-summary-line" data-testid="execution-summary-last-event">Last event: {model.run.lastEvent}</div>
       ) : null}

@@ -65,8 +65,8 @@ export default function InstallOpenShiftOperations({
 
   const body = () => agentRequestBody(getBody(), disconnected);
 
-  // Credentials are an explicit choice for each download. A changed form does not keep a ticked box.
-  useEffect(() => { setIncludeSecrets(false); }, [bodyKey]);
+  // Plaintext "Include Secrets" export was removed (S1). Handoff always uses include_secrets: false.
+  // Do not reintroduce includeSecrets state or setIncludeSecrets — that crashed the production UI.
 
   // Prerequisites depend on release / architecture / connectivity / tools — not on node edits.
   const prereqKey = (() => {

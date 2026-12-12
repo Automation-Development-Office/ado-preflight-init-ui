@@ -1,9 +1,12 @@
 /**
  * JSON export/import credential policy for Preflight Init.
  *
- * Plaintext "With Secrets" browser export is disabled (Phase 1 security hardening).
- * Without Secrets (safe): [redacted] placeholders; never restores secrets alone.
- * Encrypted Vault JSON remains a separate secure path when used.
+ * Two export modes for operator-entered configuration:
+ * - With Secrets (full backup): plaintext credentials; UI must confirm first.
+ * - Without Secrets (safe): [redacted] placeholders; never restores secrets alone.
+ *
+ * Encrypted Vault JSON remains a separate secure path.
+ * Generated OpenShift installation auth artifacts (kubeconfig / kubeadmin) stay restricted.
  *
  * Import never logs secret values. Redacted/empty leaves never overwrite live secrets.
  */
@@ -22,15 +25,23 @@ import {
 
 export { cloneLivePayloadForVaultEncrypt };
 
-/** @deprecated Plaintext With Secrets download is removed; kept for message grep tests. */
+/** Explicit confirmation before writing plaintext operator credentials to a download. */
 export const JSON_EXPORT_WITH_SECRETS_CONFIRM = [
-  'Download JSON — With Secrets is disabled.',
-  'Use Download JSON — Without Secrets, or encrypt with Ansible Vault.',
-  'Do not write plaintext credentials to a downloadable file.'
+  'Download JSON — With Secrets includes plaintext credentials',
+  '(Git PAT, OpenShift tokens, passwords, and other secrets).',
+  '',
+  'Store the file securely. Do not commit it to Git or share it.',
+  '',
+  'Continue with the secrets backup?'
 ].join('\n');
 
-/** Masthead / Actions menu order (plaintext secret export removed). */
+/** Masthead / Actions menu order (With Secrets first). */
 export const JSON_DOWNLOAD_MENU_ORDER = Object.freeze([
+  {
+    id: 'with-secrets',
+    label: 'Download JSON — With Secrets',
+    includeSecrets: true
+  },
   {
     id: 'without-secrets',
     label: 'Download JSON — Without Secrets',
@@ -55,19 +66,12 @@ export function classifyCredentialLeaf(container, key) {
 }
 
 /**
- * Build a downloadable JSON export. Always redacts secrets.
- * Passing ``includeSecrets: true`` throws (plaintext credential download removed).
+ * Build a downloadable JSON export of the current operator configuration.
+ * Does not mutate the live form object. Does not fetch server-side secrets.
  */
 export function buildJsonExportPayload(livePayload, { includeSecrets = false } = {}) {
-  if (includeSecrets === true) {
-    const err = new Error(
-      'Plaintext credential JSON export is disabled. Use Download JSON — Without Secrets, or encrypt with Ansible Vault.'
-    );
-    err.code = 'plaintext-secret-export-disabled';
-    throw err;
-  }
   const snapshot = JSON.parse(JSON.stringify(livePayload || {}));
-  return exportPreflightPayload(snapshot, { includeSecrets: false });
+  return exportPreflightPayload(snapshot, { includeSecrets: includeSecrets === true });
 }
 
 /**

@@ -3,12 +3,14 @@ import {
   buildBootstrapSteps,
   buildCombinedPreviewGraph,
   layoutWorkflowLayers,
+  resolveApplicableBootstrapSteps,
 } from './controllerWorkflowCatalog.mjs';
 import './ControllerWorkflowPreview.css';
 
 /**
- * View-only preview of bootstrap playbook chain + Contoller OpenShift workflow.
- * Does not launch jobs — shows what Run Bootstrap / Contoller will wire.
+ * View-only preview of the actual execution plan for the selected mode.
+ * No AAP: generation, optional Git, selected playbook order — no Controller tab.
+ * Using AAP: bootstrap chain + Controller JT/workflow graph.
  */
 export default function ControllerWorkflowPreview({
   isOpen,
@@ -26,8 +28,10 @@ export default function ControllerWorkflowPreview({
   hubPushEe = false,
   hubOnly = false,
   varsOnly = false,
+  clusterPrepDuringBootstrap = false,
+  selectedPlaybookLabels = [],
 }) {
-  const [tab, setTab] = useState(usingAap ? 'controller' : 'bootstrap');
+  const [tab, setTab] = useState(usingAap ? 'controller' : 'plan');
   const [zoom, setZoom] = useState(1);
   const [natural, setNatural] = useState({ w: 0, h: 0 });
   const scrollRef = useRef(null);
@@ -35,6 +39,11 @@ export default function ControllerWorkflowPreview({
   const clampZoom = (value) => Math.min(2.5, Math.max(0.15, value));
   const zoomOut = () => setZoom((z) => clampZoom(Math.round((z - 0.1) * 10) / 10));
   const zoomIn = () => setZoom((z) => clampZoom(Math.round((z + 0.1) * 10) / 10));
+  const planTab = usingAap ? 'bootstrap' : 'plan';
+
+  useEffect(() => {
+    setTab(usingAap ? 'controller' : 'plan');
+  }, [usingAap, isOpen]);
 
   const fitToScreen = () => {
     const scroll = scrollRef.current;
@@ -65,20 +74,31 @@ export default function ControllerWorkflowPreview({
     hubPublishPreflight,
     hubPushEe,
     hubOnly,
+    clusterPrepDuringBootstrap: usingAap && clusterPrepDuringBootstrap,
+    executionPhase: usingAap ? 'generation' : 'session',
+    includePlaybookExecution: !usingAap,
   }), [
     environment, usingAap, varsOnly, gitAutoPush, gitUrl, gitBranch,
     aapProject, aapOrganization, hubPublishAdo, hubPublishPreflight, hubPushEe, hubOnly,
+    clusterPrepDuringBootstrap,
   ]);
 
-  const bootstrapSteps = useMemo(() => buildBootstrapSteps(formCtx), [formCtx]);
+  const planSteps = useMemo(
+    () => (usingAap ? buildBootstrapSteps(formCtx) : resolveApplicableBootstrapSteps(formCtx)),
+    [formCtx, usingAap]
+  );
   const graph = useMemo(
     () => buildCombinedPreviewGraph(selectedComponents, formCtx),
     [selectedComponents, formCtx]
   );
   const layers = useMemo(() => layoutWorkflowLayers(graph), [graph]);
+  const playbookLabels = useMemo(
+    () => (Array.isArray(selectedPlaybookLabels) ? selectedPlaybookLabels.filter(Boolean) : []),
+    [selectedPlaybookLabels]
+  );
 
   useLayoutEffect(() => {
-    if (!isOpen || tab !== 'controller') return undefined;
+    if (!isOpen || tab !== 'controller' || !usingAap) return undefined;
     let frame = 0;
     const run = () => {
       const scroll = scrollRef.current;
@@ -90,11 +110,11 @@ export default function ControllerWorkflowPreview({
     };
     run();
     return () => cancelAnimationFrame(frame);
-  }, [isOpen, tab, graph]);
+  }, [isOpen, tab, graph, usingAap]);
 
   useEffect(() => {
     const el = scrollRef.current;
-    if (!isOpen || tab !== 'controller' || !el) return undefined;
+    if (!isOpen || tab !== 'controller' || !usingAap || !el) return undefined;
     const onWheel = (event) => {
       event.preventDefault();
       const step = event.deltaY > 0 ? -0.08 : 0.08;
@@ -102,7 +122,7 @@ export default function ControllerWorkflowPreview({
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [isOpen, tab, graph.nodes.length]);
+  }, [isOpen, tab, graph.nodes.length, usingAap]);
 
   if (!isOpen) return null;
 
@@ -127,8 +147,9 @@ export default function ControllerWorkflowPreview({
           <div>
             <h2 id="ado-wf-title">Workflow preview (view only)</h2>
             <p>
-              Shows how this form&apos;s selection maps to bootstrap playbooks and Contoller
-              job/workflow templates after sync. Nothing is launched from here.
+              {usingAap
+                ? 'Shows how this form maps to bootstrap steps and Contoller job/workflow templates. Nothing is launched from here.'
+                : 'Shows the Local / No AAP execution plan: generation, optional Git publication, and selected playbooks. Nothing is launched from here.'}
             </p>
           </div>
           <button type="button" className="pf-v5-c-button pf-m-plain" onClick={onClose} aria-label="Close">
@@ -140,31 +161,35 @@ export default function ControllerWorkflowPreview({
           <button
             type="button"
             role="tab"
-            className={`ado-wf-tab${tab === 'bootstrap' ? ' is-active' : ''}`}
-            aria-selected={tab === 'bootstrap'}
-            onClick={() => setTab('bootstrap')}
+            className={`ado-wf-tab${tab === planTab ? ' is-active' : ''}`}
+            aria-selected={tab === planTab}
+            onClick={() => setTab(planTab)}
           >
-            Bootstrap playbooks
+            {usingAap ? 'Bootstrap playbooks' : 'Execution plan'}
           </button>
-          <button
-            type="button"
-            role="tab"
-            className={`ado-wf-tab${tab === 'controller' ? ' is-active' : ''}`}
-            aria-selected={tab === 'controller'}
-            onClick={() => setTab('controller')}
-          >
-            Contoller JT / workflow
-          </button>
+          {usingAap ? (
+            <button
+              type="button"
+              role="tab"
+              className={`ado-wf-tab${tab === 'controller' ? ' is-active' : ''}`}
+              aria-selected={tab === 'controller'}
+              onClick={() => setTab('controller')}
+            >
+              Contoller JT / workflow
+            </button>
+          ) : null}
         </div>
 
         <div className="ado-wf-body">
-          {tab === 'bootstrap' && (
+          {tab === planTab && (
             <>
               <p style={{ marginTop: 0, color: '#475569', fontSize: '0.9rem' }}>
-                <strong>Preflight Bootstrap</strong> — only the steps this form will actually run.
+                <strong>{usingAap ? 'Preflight Bootstrap' : 'Local / No AAP'}</strong>
+                {' — '}
+                only the steps this form will actually run.
               </p>
               <ol className="ado-wf-bootstrap-list">
-                {bootstrapSteps.map((step, idx) => (
+                {planSteps.map((step, idx) => (
                   <li key={step.id}>
                     <div className="ado-wf-step-num">{idx + 1}</div>
                     <div>
@@ -174,93 +199,60 @@ export default function ControllerWorkflowPreview({
                   </li>
                 ))}
               </ol>
+              {!usingAap && playbookLabels.length > 0 ? (
+                <>
+                  <p style={{ marginTop: 16, color: '#475569', fontSize: '0.9rem' }}>
+                    <strong>Selected playbooks</strong> (execution order)
+                  </p>
+                  <ol className="ado-wf-bootstrap-list">
+                    {playbookLabels.map((label, idx) => (
+                      <li key={`${label}-${idx}`}>
+                        <div className="ado-wf-step-num">{idx + 1}</div>
+                        <div>
+                          <div className="ado-wf-step-label">{label}</div>
+                        </div>
+                      </li>
+                    ))}
+                  </ol>
+                </>
+              ) : null}
             </>
           )}
 
-          {tab === 'controller' && (
+          {usingAap && tab === 'controller' && (
             <>
-              {!usingAap && (
-                <p style={{ color: '#b45309', marginTop: 0 }}>
-                  Form is set to not using AAP — Contoller objects may not be applied.
-                  Graph still shows what an AAP bootstrap would wire for the selected apps.
-                </p>
-              )}
-              <p style={{ marginTop: 0, color: '#475569', fontSize: '0.9rem' }}>
-                <strong>{graph.name}</strong> — {graph.description}
-                {graph.inactiveCount > 0
-                  ? ` (${graph.inactiveCount} nodes hidden — component not selected).`
-                  : ''}
-              </p>
-              <div className="ado-wf-legend">
-                <span><i className="ado-wf-dot bootstrap" /> Bootstrap step</span>
-                <span><i className="ado-wf-dot jt" /> Job template</span>
-                <span><i className="ado-wf-dot workflow" /> Nested workflow</span>
-                <span><i className="ado-wf-dot sink" /> Converge / finish</span>
+              <div className="ado-wf-toolbar">
+                <button type="button" className="pf-v5-c-button pf-m-secondary pf-m-small" onClick={zoomOut}>−</button>
+                <button type="button" className="pf-v5-c-button pf-m-secondary pf-m-small" onClick={fitToScreen}>Fit</button>
+                <button type="button" className="pf-v5-c-button pf-m-secondary pf-m-small" onClick={zoomIn}>+</button>
+                <span className="ado-wf-zoom-label">{Math.round(zoom * 100)}%</span>
               </div>
-              <div className="ado-wf-zoombar">
-                <button type="button" onClick={zoomOut} aria-label="Zoom out">−</button>
-                <button type="button" onClick={fitToScreen} aria-label="Fit workflow to screen">
-                  Fit {Math.round(zoom * 100)}%
-                </button>
-                <button type="button" onClick={zoomIn} aria-label="Zoom in">+</button>
+              <div className="ado-wf-scroll" ref={scrollRef}>
+                <div
+                  ref={contentRef}
+                  className="ado-wf-canvas"
+                  style={{
+                    transform: `scale(${zoom})`,
+                    transformOrigin: 'top left',
+                    width: natural.w || undefined,
+                  }}
+                >
+                  {layers.map((layer, li) => (
+                    <div key={`layer-${li}`} className="ado-wf-layer">
+                      {layer.map((node) => (
+                        <div key={node.id} className={`ado-wf-node is-${nodeKind(node)}`} title={node.jobTemplate || node.label}>
+                          {node.label}
+                        </div>
+                      ))}
+                    </div>
+                  ))}
+                </div>
               </div>
               {graph.nodes.length === 0 ? (
-                <div className="ado-wf-empty">
-                  No Contoller workflow nodes for the current selection.
-                  Select OpenShift apps (or All) on the form.
-                </div>
-              ) : (
-                <div className="ado-wf-canvas-scroll" ref={scrollRef}>
-                  <div
-                    className="ado-wf-canvas-spacer"
-                    style={{
-                      width: natural.w ? natural.w * zoom : undefined,
-                      height: natural.h ? natural.h * zoom : undefined,
-                    }}
-                  >
-                    <div
-                      className="ado-wf-canvas"
-                      ref={contentRef}
-                      style={{ transform: `scale(${zoom})` }}
-                    >
-                      <div className="ado-wf-layers">
-                      {layers.map((layer, li) => (
-                        <React.Fragment key={`layer-${li}`}>
-                          {li > 0 && <div className="ado-wf-arrow-col" aria-hidden>→</div>}
-                          <div className="ado-wf-layer">
-                            <div className="ado-wf-layer-label">Stage {li + 1}</div>
-                            {layer.map((node) => {
-                              const kind = nodeKind(node);
-                              return (
-                                <div
-                                  key={node.id}
-                                  className={`ado-wf-node kind-${kind}`}
-                                  title={node.jobTemplate}
-                                >
-                                  <div className="ado-wf-node-title">{node.label}</div>
-                                  <div className="ado-wf-node-meta">{node.jobTemplate}</div>
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </React.Fragment>
-                      ))}
-                      </div>
-                    </div>
-                  </div>
-                </div>
-              )}
+                <p style={{ color: '#6a6e73' }}>No Contoller workflow nodes for the current selection.</p>
+              ) : null}
             </>
           )}
-        </div>
-
-        <div className="ado-wf-footer">
-          <span>
-            Seeded from infra.automation_development_office Contoller workflow YAML — not a live AAP API poll.
-          </span>
-          <button type="button" className="pf-v5-c-button pf-m-secondary" onClick={onClose}>
-            Close
-          </button>
         </div>
       </div>
     </div>

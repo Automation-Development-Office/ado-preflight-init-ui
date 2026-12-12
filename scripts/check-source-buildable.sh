@@ -30,6 +30,17 @@ echo "Required files present. Checking documentation and Assistant bundle…"
 # Read-only. ADO README drift is a warning here; restart_pod.sh enforces it at deploy time.
 node scripts/check-docs-fresh.mjs --drift=warn || fail "documentation is stale or has broken links (run: npm run docs:sync)"
 
+echo "Checking retired security identifiers (S1 plaintext export / Pod Terminal)…"
+node scripts/check-retired-identifiers.mjs || fail "retired identifier still referenced in src/"
+
 echo "Running npm run build…"
 npm run build
+
+# Production bundle must not embed the retired setter that crashed 8099 (defense in depth).
+if rg -n --hidden -g '!node_modules' 'setIncludeSecrets' dist/ >/dev/null 2>&1; then
+  fail "production bundle still contains setIncludeSecrets — UI would crash at runtime"
+fi
+
 echo "BUILDABLE CHECK OK"
+echo "Reminder: run Playwright production-app-smoke against the real dist/ before replacing 8099:"
+echo "  npx playwright test -c playwright.focused.config.mjs e2e/focused/production-app-smoke.spec.mjs"

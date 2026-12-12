@@ -33,6 +33,17 @@ Install NFS CSI and/or Synology iSCSI CSI StorageClasses for the cluster.
 
 ### What does it do?
 Maps to `infra.automation_development_office.ocp_nfs_storage` and sibling iSCSI automation. Require `nfs_server` / `nfs_share` when NFS is enabled.
+
+## CSI chart version
+<!-- help-id: openshift.nfs_driver_version -->
+
+### What is it?
+**CSI chart version** on Configure OpenShift → Storage & Registry → NFS CSI (`openshift.nfs_driver_version`). It selects which `csi-driver-nfs` Helm chart the collection installs.
+
+### What should I set?
+**Do not change this if you do not know what it should be.** Keep the default **`4.11.0`** unless you have a confirmed matching chart to provide. A stale import value such as `3.1.0` breaks bootstrap when that chart is not shipped in the collection.
+
+This is separate from **NFS version** (protocol v3 / v4) on the same panel.
 - **Operators** — ADO-supported apps (ACM, GitOps, ACS, cert-manager, Virt, …) are **Available**. Catalog PackageManifest discover + selection/config is **Available**; **Generate Subscriptions / Install** is **Under Construction** until collection Subscription automation exists (`component_config.catalog_operators` stores intent). Optional ACM/YAML **deployment outputs** (view equivalent manifests, downloadable ACM policy packages) are **Tabled** on the [ADO Product Roadmap](ado-product-roadmap.md) — not part of this workspace yet.
 - **Tools** — Deploy ADO Preflight Init (namespace/route/image preview, detect existing deployment, confirm modal) plus draft review.
 
@@ -99,6 +110,32 @@ A bearer token (or kubeadmin/service-account token) with rights to manage the na
 ### What does it do?
 Required for Step 3 OpenShift connection, Test Connection, catalog lookups, and Deploy. An empty token shows a red validation error when OpenShift is in scope.
 
+### How do I create one?
+You can paste a token you already have, or use **Generate API Token from Kubeconfig** next to Test OpenShift Connection.
+
+Manual `oc` example (8-hour token; do not use multi-year durations):
+
+```bash
+# Create service account
+oc create serviceaccount ansible-sa \
+  -n kube-system
+
+# Assign cluster role
+oc adm policy add-cluster-role-to-user \
+  cluster-admin \
+  system:serviceaccount:kube-system:ansible-sa
+
+# Generate an 8-hour token
+oc create token ansible-sa \
+  -n kube-system --duration=8h
+```
+
+**Administrative privileges:** the example grants `cluster-admin`. Use appropriately scoped RBAC for production.
+
+**Token expiration:** the requested lifetime is 8 hours. The API server decides the actual expiration. The service account and role binding remain after the token expires.
+
+**Generate from kubeconfig:** upload a kubeconfig that already authenticates to the target cluster (any filename — including extensionless `kubeconfig` or `.kube/config`; contents are validated, not the extension). In-memory token or client-certificate-data only — exec plugins and external file paths are rejected. Preflight shows a review of the exact API URL, context, namespace, service account, role, duration, and create/reuse plan. You must confirm that review before any cluster change. Server-side checks reject a mutated review. Embedded `certificate-authority-data` is used when TLS verification is on; insecure TLS from the form or kubeconfig requires explicit approval and is never applied silently. Conflicting same-name ClusterRoleBindings stop the flow. On partial failure, Preflight reports what was already created and does not roll back. The generated token fills the masked OpenShift API Token field and runs Test Connection; use Show for the usual 30-second remask. The kubeconfig is cleared after success, failure, cancel, or close.
+
 ## OpenShift TLS Certificate Verification
 <!-- help-id: openshift.skip_tls -->
 
@@ -128,6 +165,8 @@ Nothing executable. The control must remain non-executable until implemented.
 | Endpoint | Purpose |
 |----------|---------|
 | `POST /api/openshift/ping` | Test Connection |
+| `POST /api/openshift/kubeconfig-inspect` | Preview contexts from an uploaded kubeconfig (no persistence) |
+| `POST /api/openshift/generate-sa-token` | Mint an SA token via TokenRequest (mutating; confirmation required) |
 | `POST /api/openshift/packagemanifests` | Catalog operator discover (ADO-owned packages excluded) |
 | `POST /api/openshift/subscriptions` | Installed Subscription warnings |
 | `POST /api/openshift/preflight-status` | Detect existing preflight deploy |

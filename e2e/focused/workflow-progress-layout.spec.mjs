@@ -1,0 +1,320 @@
+/**
+ * Track A acceptance — Workflow Progress in the real Bootstrap Console.
+ *
+ * Production React dist + focused stub harness (mocked bootstrap / playbook
+ * outcomes). Never uses standalone CSS harnesses as acceptance evidence.
+ * Never touches 8080/8099, live AAP, Git, or clusters.
+ */
+import { test, expect } from '@playwright/test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startFocusedHarness } from './focusedHarness.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SHOT_DIR = path.join(ROOT, 'docs/design/p0-screenshots');
+const FIXTURE = path.join(ROOT, 'e2e/fixtures/focused-run.json');
+const VIEWPORT = { width: 1440, height: 1600 };
+
+const BANNER_PB = 'playbooks/openshift/ado-configure-console-banner-bootstrap.yml';
+
+const GEN_RUNNING_LOG = `Writing preflight JSON
+TASK [bootstrap_generate_env_vars : Generate env] ***
+ok: [localhost]
+TASK [bootstrap_generate_playbook_repo : Scaffold] ***
+changed: [localhost]
+`;
+
+const GEN_COMPLETE_LOG = `${GEN_RUNNING_LOG}
+PLAY RECAP *********************************************************************
+localhost                  : ok=12   changed=4    unreachable=0    failed=0
+=== ADO Bootstrap Recap ===
+`;
+
+const GEN_FAILED_LOG = `Writing preflight JSON
+TASK [bootstrap_generate_env_vars : Generate env] ***
+ok: [localhost]
+TASK [bootstrap_generate_playbook_repo : Scaffold playbooks] ***
+fatal: [localhost]: FAILED! => {"msg": "fixture failure"}
+PLAY RECAP *********************************************************************
+localhost                  : ok=4    changed=0    unreachable=0    failed=1
+=== ADO Bootstrap Recap ===
+`;
+
+const PLAYBOOK_RUNNING_LOG = `=== Starting selected playbooks inside container ===
+PLAY [ADO | Configure Console Banner] ******************************************
+TASK [Configure console banner] ***
+ok: [localhost]
+`;
+
+test.describe.configure({ mode: 'serial' });
+
+let harness;
+let tmp;
+let baseFixture;
+
+test.beforeAll(async () => {
+  fs.mkdirSync(SHOT_DIR, { recursive: true });
+  if (!fs.existsSync(path.join(ROOT, 'dist/index.html'))) {
+    throw new Error('dist/ missing — run npm run build first');
+  }
+  baseFixture = JSON.parse(fs.readFileSync(FIXTURE, 'utf8'));
+  tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'wf-progress-'));
+  harness = await startFocusedHarness({ mode: 'stub', ttlSeconds: 600 });
+});
+
+test.afterAll(async () => {
+  await harness?.stop();
+  if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test.beforeEach(async () => {
+  await harness.control('reset');
+});
+
+let counter = 0;
+function writeForm({ aap = true, env = 'e2efocus', apiHost = 'https://api.ocp-a.example.test:6443' } = {}) {
+  const form = JSON.parse(JSON.stringify(baseFixture));
+  Object.assign(form, {
+    environment: env,
+    components: ['openshift'],
+    component_apps: { openshift: [] },
+    component_options: { openshift: ['console_banner'] },
+    component_config: {},
+    aap: { ...baseFixture.aap, enabled: aap },
+    git: { auto_push: false, vars_only: false, branch: 'main' },
+    openshift: {
+      api_host: apiHost,
+      token: 'CANARY-fake-e2e-token',
+      apps_domain: 'apps.ocp-a.example.test',
+      skip_tls_verify: true
+    }
+  });
+  counter += 1;
+  const file = path.join(tmp, `form-${counter}.json`);
+  fs.writeFileSync(file, JSON.stringify(form));
+  return file;
+}
+
+async function importFile(page, file) {
+  await page.getByRole('button', { name: /^Import JSON$/i }).click();
+  await page.locator('input[type="file"][accept="application/json,.json"]').setInputFiles(file);
+  const apply = page.getByRole('button', { name: /^Apply to Wizard$/i });
+  if (await apply.isVisible().catch(() => false)) await apply.click();
+  await page.waitForTimeout(600);
+  await page.keyboard.press('Escape');
+}
+
+async function routePlan(page, formPath = null) {
+  const form = formPath ? JSON.parse(fs.readFileSync(formPath, 'utf8')) : {};
+  // Omit fingerprintDigest so the UI adopts the fixture plan after Bootstrap
+  // (a mismatched digest would clear the plan and keep "Run OpenShift Bootstrap").
+  await page.route('**/api/components/plan', (route) => route.fulfill({
+    status: 200,
+    contentType: 'application/json',
+    body: JSON.stringify({
+      planId: 'visual-fixture-workflow-progress',
+      environment: form.environment || 'e2efocus',
+      steps: [
+        {
+          id: BANNER_PB,
+          playbook: BANNER_PB,
+          title: 'ADO | Configure Console Banner',
+          component: 'openshift',
+          available: true,
+          recommended: true
+        }
+      ]
+    })
+  }));
+}
+
+const runButton = (page) => page.locator('#assistant-run-bootstrap');
+const summary = (page) => page.getByTestId('execution-summary');
+const workflow = (page) => page.getByTestId('workflow-progress');
+const nextButton = (page) => page.getByRole('button', { name: 'Next', exact: true }).first();
+const continueButton = (page) => page.getByRole('button', { name: 'Continue to Bootstrap', exact: true });
+
+async function toStep6ConfigureOpenShift(page) {
+  await page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).click();
+  await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 15_000 });
+  await nextButton(page).click();
+  await expect(continueButton(page)).toBeVisible({ timeout: 20_000 });
+  await continueButton(page).click();
+  await expect(summary(page)).toBeVisible({ timeout: 15_000 });
+}
+
+async function toStep6ConfigureAap(page) {
+  await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
+  await page.getByRole('tab', { name: /Galaxy/i }).click();
+  await nextButton(page).click();
+  const scopeOnly = page.getByRole('button', { name: 'Configure AAP only', exact: true });
+  if (await scopeOnly.isVisible().catch(() => false)) await scopeOnly.click();
+  await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, {
+    timeout: 20_000
+  });
+  await continueButton(page).click();
+  await expect(summary(page)).toBeVisible({ timeout: 15_000 });
+}
+
+async function assertNoInternalWorkflowScroll(page) {
+  const metrics = await workflow(page).evaluate((panel) => {
+    const list = panel.querySelector('.ado-workflow-list, .ado-workflow-list-compact');
+    const body = panel.querySelector('.ado-workflow-body');
+    const style = (el) => (el ? window.getComputedStyle(el) : null);
+    const listStyle = style(list);
+    const bodyStyle = style(body);
+    return {
+      listOverflowY: listStyle?.overflowY || '',
+      listMaxHeight: listStyle?.maxHeight || '',
+      listScrollable: list ? list.scrollHeight > list.clientHeight + 1 : false,
+      bodyOverflowY: bodyStyle?.overflowY || '',
+      columns: listStyle?.gridTemplateColumns || '',
+      display: listStyle?.display || ''
+    };
+  });
+  expect(metrics.listOverflowY).toMatch(/^(visible|clip)$/);
+  expect(metrics.listMaxHeight === 'none' || metrics.listMaxHeight === '' || Number.parseFloat(metrics.listMaxHeight) > 500)
+    .toBeTruthy();
+  expect(metrics.listScrollable).toBe(false);
+  expect(metrics.display).toMatch(/flex/);
+}
+
+async function shotWorkflow(page, name) {
+  await page.setViewportSize(VIEWPORT);
+  await workflow(page).scrollIntoViewIfNeeded();
+  await page.waitForTimeout(200);
+  await workflow(page).screenshot({ path: path.join(SHOT_DIR, name) });
+  await page.screenshot({ path: path.join(SHOT_DIR, name.replace(/\.png$/, '-console.png')) });
+}
+
+async function startNoAapBootstrap(page, { form, logText }) {
+  await routePlan(page, form);
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await importFile(page, form);
+  await toStep6ConfigureOpenShift(page);
+  await harness.control('logs', { text: logText });
+  await runButton(page).click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBeGreaterThan(0);
+  await expect(workflow(page)).toBeVisible({ timeout: 15_000 });
+}
+
+test('real console: running Workflow Progress (No AAP)', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize(VIEWPORT);
+  const form = writeForm({ aap: false, env: 'e2erun' });
+  await startNoAapBootstrap(page, { form, logText: GEN_RUNNING_LOG });
+  await expect(workflow(page).getByTestId('workflow-progress-badge')).toContainText(/In progress|Running/i);
+  await expect(workflow(page)).toContainText(/Local \/ No AAP/);
+  await expect(workflow(page).locator('.ado-workflow-overall-track')).toBeVisible();
+  await expect(workflow(page).locator('.ado-workflow-track')).toHaveCount(0);
+  await assertNoInternalWorkflowScroll(page);
+  await shotWorkflow(page, 'workflow-progress-running.png');
+});
+
+test('real console: complete Workflow Progress (No AAP)', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize(VIEWPORT);
+  const form = writeForm({ aap: false, env: 'e2eok' });
+  await startNoAapBootstrap(page, { form, logText: GEN_COMPLETE_LOG });
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+  await expect(workflow(page).getByTestId('workflow-progress-badge')).toContainText(/Complete/i, {
+    timeout: 20_000
+  });
+  await expect(workflow(page)).not.toContainText(/Bootstrap cluster prep/i);
+  await expect(page.getByTestId('prior-run-notice')).toHaveCount(0);
+  await assertNoInternalWorkflowScroll(page);
+  await shotWorkflow(page, 'workflow-progress-complete.png');
+});
+
+test('real console: failed Workflow Progress (No AAP)', async ({ page }) => {
+  test.setTimeout(120_000);
+  await page.setViewportSize(VIEWPORT);
+  const form = writeForm({ aap: false, env: 'e2efail' });
+  await startNoAapBootstrap(page, { form, logText: GEN_FAILED_LOG });
+  await harness.control('outcome', { outcome: 'failed', exitCode: 2 });
+  await expect(workflow(page).getByTestId('workflow-progress-badge')).toContainText(/Failed/i, {
+    timeout: 20_000
+  });
+  await expect(page.getByTestId('prior-run-notice')).toHaveCount(0);
+  await assertNoInternalWorkflowScroll(page);
+  await shotWorkflow(page, 'workflow-progress-failed.png');
+});
+
+test('real console: playbook rerun shows execution-only stages', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(VIEWPORT);
+  const form = writeForm({ aap: false });
+  await routePlan(page, form);
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await importFile(page, form);
+  await toStep6ConfigureOpenShift(page);
+
+  await harness.control('logs', { text: GEN_COMPLETE_LOG });
+  await runButton(page).click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(1);
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+  await expect(workflow(page).getByTestId('workflow-progress-badge')).toContainText(/Complete/i, {
+    timeout: 20_000
+  });
+
+  // Primary action becomes Run Selected Playbooks after No-AAP generation.
+  const runPlaybooks = page.locator('#assistant-run-bootstrap');
+  await expect(runPlaybooks).toContainText(/Run Selected Playbooks/i, { timeout: 20_000 });
+
+  await harness.control('logs', { text: PLAYBOOK_RUNNING_LOG });
+  await runPlaybooks.click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(2);
+  await expect(workflow(page)).toBeVisible();
+  await expect(workflow(page)).toContainText(/Execute selected playbooks/i);
+  // Rerun must not re-list generation / Git publication stages.
+  await expect(workflow(page)).not.toContainText(/Write Preflight JSON/i);
+  await expect(workflow(page)).not.toContainText(/Generate environment/i);
+  await expect(workflow(page)).not.toContainText(/Git push/i);
+  await assertNoInternalWorkflowScroll(page);
+  await shotWorkflow(page, 'workflow-progress-playbook-rerun.png');
+
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+});
+
+test('real console: Workflow preview — No AAP vs Using AAP', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(VIEWPORT);
+
+  // No AAP
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await importFile(page, writeForm({ aap: false }));
+  await toStep6ConfigureOpenShift(page);
+  await page.locator('#assistant-workflow-preview').click();
+  const dialog = page.getByRole('dialog').filter({ hasText: /Workflow preview/i });
+  await expect(dialog).toBeVisible({ timeout: 10_000 });
+  await expect(dialog).toContainText(/Local \/ No AAP/i);
+  await expect(dialog.getByRole('tab', { name: /Execution plan/i })).toBeVisible();
+  await expect(dialog.getByRole('tab', { name: /Contoller JT|Controller JT/i })).toHaveCount(0);
+  await page.screenshot({ path: path.join(SHOT_DIR, 'workflow-preview-no-aap.png') });
+  await page.keyboard.press('Escape');
+
+  // Using AAP
+  await harness.control('reset');
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await importFile(page, writeForm({ aap: true }));
+  await toStep6ConfigureAap(page);
+  await page.locator('#assistant-workflow-preview').click();
+  const aapDialog = page.getByRole('dialog').filter({ hasText: /Workflow preview/i });
+  await expect(aapDialog).toBeVisible({ timeout: 10_000 });
+  await expect(aapDialog.getByRole('tab', { name: /Bootstrap playbooks/i })).toBeVisible();
+  await expect(aapDialog.getByRole('tab', { name: /Contoller JT|Controller JT/i })).toBeVisible();
+  await page.screenshot({ path: path.join(SHOT_DIR, 'workflow-preview-using-aap.png') });
+});
+
+test('production bundle CSS includes compact workflow progress rules', async () => {
+  const cssDir = path.join(ROOT, 'dist/assets');
+  const cssFile = fs.readdirSync(cssDir).find((name) => name.endsWith('.css'));
+  assert.ok(cssFile, 'built CSS missing');
+  const css = fs.readFileSync(path.join(cssDir, cssFile), 'utf8');
+  assert.match(css, /ado-workflow-panel-compact/);
+  assert.match(css, /ado-workflow-list-compact/);
+  assert.match(css, /ado-workflow-overall-track/);
+});

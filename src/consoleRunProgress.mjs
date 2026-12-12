@@ -18,11 +18,92 @@ const CENSORED_RE = /censored|no_log|output has been hidden|omitted due to no_lo
 const NO_LOG_FAILURE_REASON = 'Task failed. Detailed error protected by Ansible no_log.';
 
 /**
- * @param {object[]} rows
- * @returns {object[]}
+ * Identity that must match before a frozen snapshot can restore generation stages.
+ * Prevents a prior successful run from painting progress for a different config,
+ * environment, OpenShift API target, or generation (runId).
+ *
+ * @param {{
+ *   fingerprintDigest?: string|null,
+ *   environment?: string|null,
+ *   apiHost?: string|null,
+ *   runId?: string|null,
+ * }} [identity]
  */
-export function freezeWorkflowSnapshot(rows = []) {
-  return (Array.isArray(rows) ? rows : []).map((row) => ({
+export function workflowSnapshotIdentity(identity = {}) {
+  return {
+    fingerprintDigest: String(identity.fingerprintDigest || '').trim() || null,
+    environment: String(identity.environment || '').trim() || null,
+    apiHost: String(identity.apiHost || '').trim().replace(/\/+$/, '') || null,
+    runId: String(identity.runId || '').trim() || null
+  };
+}
+
+/**
+ * Generation run id for snapshot freeze/restore.
+ * During playbook execution the live meta runId may be the playbook job; keep
+ * correlating to the Bootstrap generation that produced the plan
+ * (lastBootstrapResult.runId) so generation stages can still restore.
+ *
+ * @param {{
+ *   playbookExecutionStatus?: string,
+ *   playbooksExecutedOnce?: boolean,
+ *   bootstrapRunMeta?: { runId?: string|null }|null,
+ *   lastBootstrapResult?: { runId?: string|null }|null,
+ * }} [opts]
+ */
+export function workflowSnapshotGenerationRunId({
+  playbookExecutionStatus = 'idle',
+  playbooksExecutedOnce = false,
+  bootstrapRunMeta = null,
+  lastBootstrapResult = null
+} = {}) {
+  const pb = String(playbookExecutionStatus || 'idle');
+  const playbookActive = pb === 'running'
+    || pb === 'failed'
+    || pb === 'complete'
+    || playbooksExecutedOnce === true;
+  if (playbookActive && lastBootstrapResult?.runId) {
+    return String(lastBootstrapResult.runId).trim() || null;
+  }
+  return String(bootstrapRunMeta?.runId || lastBootstrapResult?.runId || '').trim() || null;
+}
+
+/**
+ * @param {object|null} frozenIdentity
+ * @param {object|null} currentIdentity
+ */
+export function workflowSnapshotIdentityMatches(frozenIdentity, currentIdentity) {
+  const frozen = workflowSnapshotIdentity(frozenIdentity || {});
+  const current = workflowSnapshotIdentity(currentIdentity || {});
+  // Require fingerprint when either side has one — never merge across configs.
+  if (frozen.fingerprintDigest || current.fingerprintDigest) {
+    if (!frozen.fingerprintDigest || !current.fingerprintDigest) return false;
+    if (frozen.fingerprintDigest !== current.fingerprintDigest) return false;
+  }
+  if (frozen.environment || current.environment) {
+    if (frozen.environment !== current.environment) return false;
+  }
+  if (frozen.apiHost || current.apiHost) {
+    if (frozen.apiHost !== current.apiHost) return false;
+  }
+  // Generation identity: a new Bootstrap run with the same config must not
+  // inherit a prior generation's frozen progress.
+  if (frozen.runId || current.runId) {
+    if (!frozen.runId || !current.runId) return false;
+    if (frozen.runId !== current.runId) return false;
+  }
+  return true;
+}
+
+/**
+ * @param {object[]} rows
+ * @param {object} [identity]
+ * @returns {{ identity: object, rows: object[] }|object[]}
+ *   Object form with identity is preferred. Plain arrays remain readable for
+ *   older snapshots (treated as identity-less → never restored).
+ */
+export function freezeWorkflowSnapshot(rows = [], identity = null) {
+  const packedRows = (Array.isArray(rows) ? rows : []).map((row) => ({
     id: row.id,
     label: row.label,
     detail: row.detail || '',
@@ -33,34 +114,71 @@ export function freezeWorkflowSnapshot(rows = []) {
     percent: Number.isFinite(Number(row.percent)) ? Number(row.percent) : 0,
     statusLabel: row.statusLabel || ''
   }));
+  if (identity && typeof identity === 'object') {
+    return {
+      identity: workflowSnapshotIdentity(identity),
+      rows: packedRows
+    };
+  }
+  // Legacy bare array — resolveDisplayedWorkflowRows will not restore it.
+  return packedRows;
+}
+
+function snapshotRowsAndIdentity(snapshot) {
+  if (!snapshot) return { rows: null, identity: null };
+  if (Array.isArray(snapshot)) {
+    return { rows: snapshot, identity: null };
+  }
+  if (snapshot && Array.isArray(snapshot.rows)) {
+    return { rows: snapshot.rows, identity: snapshot.identity || null };
+  }
+  return { rows: null, identity: null };
 }
 
 /**
- * Prefer live running/failed updates; otherwise keep completed snapshot stages.
- * Never invent percentages — only preserve what markWorkflowRows (or a prior
- * freeze) already computed from backend status + logs.
+ * Prefer live running/failed updates; otherwise keep completed snapshot stages
+ * only when the snapshot identity matches the current generation.
+ * Never invent percentages or imply Git publication without evidence in the
+ * live/frozen row state.
  *
  * @param {{
  *   liveRows?: object[],
- *   snapshot?: object[]|null,
+ *   snapshot?: object[]|{ identity?: object, rows?: object[] }|null,
  *   isRunning?: boolean,
+ *   currentIdentity?: object|null,
  * }} opts
  */
 export function resolveDisplayedWorkflowRows({
   liveRows = [],
   snapshot = null,
-  isRunning = false
+  isRunning = false,
+  currentIdentity = null
 } = {}) {
   const live = Array.isArray(liveRows) ? liveRows : [];
-  const frozen = Array.isArray(snapshot) ? snapshot : null;
+  const { rows: frozenRows, identity: frozenIdentity } = snapshotRowsAndIdentity(snapshot);
 
-  if (!frozen || frozen.length === 0) return live;
-  const byId = new Map(frozen.map((row) => [row.id, row]));
+  if (!frozenRows || frozenRows.length === 0) return live;
+
+  // Bare legacy arrays and mismatched fingerprints/env/API must not restore progress.
+  if (!frozenIdentity || !workflowSnapshotIdentityMatches(frozenIdentity, currentIdentity)) {
+    return live;
+  }
+
+  const byId = new Map(frozenRows.map((row) => [row.id, row]));
   return live.map((row) => {
     const prev = byId.get(row.id);
     if (!prev) return row;
     if (row.state === 'running' || row.state === 'failed') return row;
     if (isRunning && row.state === 'done' && (row.percent || 0) > 0) return row;
+    // Never restore Git / Hub / apply / sync as Complete from a snapshot without
+    // live evidence — those stages claim external publication.
+    if (
+      prev.state === 'done'
+      && (row.id === 'bs-git' || row.id === 'bs-sync' || row.id === 'bs-hub' || row.id === 'bs-apply')
+      && row.state === 'pending'
+    ) {
+      return row;
+    }
     if (
       (row.state === 'pending' || (row.state === 'done' && (row.percent || 0) === 0))
       && (prev.state === 'done' || prev.state === 'failed' || prev.state === 'skipped')

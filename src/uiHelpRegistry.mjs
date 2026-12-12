@@ -268,7 +268,7 @@ export const UI_HELP_ENTRIES = [
     label: 'Workflow preview',
     locations: ['bootstrap-execution', 'git-tools'],
     doc: 'docs/preflight-user-guide/bootstrap-execution.md',
-    summary: 'Shows expected Controller/bootstrap workflow rows from the current form. Does not execute jobs.',
+    summary: 'Mode-aware view of the actual execution plan. No AAP: generation, optional Git, and selected playbooks. Using AAP: bootstrap steps plus Contoller JT/workflow graph. Does not execute jobs.',
     ask: 'What is Workflow preview?'
   },
   {
@@ -523,7 +523,8 @@ export const UI_HELP_ENTRIES = [
     label: 'OpenShift API Token',
     locations: ['wizard-step-3'],
     doc: 'docs/preflight-user-guide/configure-openshift.md',
-    summary: 'Bearer token for OpenShift API calls. Required when OpenShift automation or install paths need the cluster.',
+    summary:
+      'Bearer token for OpenShift API calls. Create with oc (example uses 8h) or Generate API Token from Kubeconfig. Required when OpenShift automation or install paths need the cluster.',
     ask: 'What OpenShift API token does Preflight need?'
   },
   {
@@ -533,6 +534,15 @@ export const UI_HELP_ENTRIES = [
     doc: 'docs/preflight-user-guide/configure-openshift.md',
     summary: 'Skip TLS for the OpenShift API. The Step 1 checkbox sets this and the other connections at once; this field still wins when changed afterwards.',
     ask: 'When should I skip OpenShift TLS certificate verification?'
+  },
+  {
+    id: 'openshift.nfs_driver_version',
+    label: 'CSI chart version',
+    locations: ['configure-openshift-storage', 'wizard-step-4'],
+    doc: 'docs/preflight-user-guide/configure-openshift.md',
+    summary:
+      'Leave the default 4.11.0 unless you know the csi-driver-nfs chart version to use or have a matching chart. Wrong values fail bootstrap. Not the NFS protocol (v3/v4).',
+    ask: 'What should I set for CSI chart version / nfs_driver_version?'
   },
 
   // —— Components / readiness ——

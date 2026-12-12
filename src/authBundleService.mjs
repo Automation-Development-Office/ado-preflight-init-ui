@@ -13,7 +13,7 @@ import {
 
 const PUBLIC = Object.freeze({
   'credential-protection-required':
-    'Activate credential protection in Step 1 before downloading authentication credentials.',
+    'Configure credential protection under Installation Security in the Install OpenShift Quick Action before downloading authentication credentials.',
   'credential-protection-corrupt':
     'Credential protection is unavailable because its store is corrupted.',
   unbound: 'Credential protection is not active.',

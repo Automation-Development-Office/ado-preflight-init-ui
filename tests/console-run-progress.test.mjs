@@ -15,7 +15,8 @@ import {
   parsePlaybookRunCounts,
   resolveConsoleResultLabel,
   resolveDisplayedWorkflowRows,
-  shouldPreserveCompletedProgress
+  shouldPreserveCompletedProgress,
+  workflowSnapshotGenerationRunId
 } from '../src/consoleRunProgress.mjs';
 import {
   bootstrapWorkflowRows,
@@ -55,7 +56,7 @@ const failPlaybookLog = [
 
 test('successful completed run keeps generation stages at Complete', () => {
   const rows = markWorkflowRows(
-    bootstrapWorkflowRows({}, { usingAap: false, includePlaybookExecution: true }),
+    bootstrapWorkflowRows({}, { usingAap: false, executionPhase: 'session' }),
     genLog,
     'complete',
     { playbookExecutionStatus: 'idle' }
@@ -72,7 +73,7 @@ test('successful completed run keeps generation stages at Complete', () => {
 
 test('failed completed run marks playbooks Failed and keeps generation Complete', () => {
   const rows = markWorkflowRows(
-    bootstrapWorkflowRows({}, { usingAap: false, includePlaybookExecution: true }),
+    bootstrapWorkflowRows({}, { usingAap: false, executionPhase: 'session' }),
     failPlaybookLog,
     'failed',
     { playbookExecutionStatus: 'failed', playbooksExecutedOnce: true }
@@ -114,15 +115,21 @@ test('mixed pass/fail playbook counts and censored failure summary', () => {
 });
 
 test('snapshot merge survives empty live log after completion (refresh / tab switch)', () => {
+  const identity = {
+    fingerprintDigest: 'fp-dev-ocp',
+    environment: 'dev',
+    apiHost: 'https://api.ocp-dev.example:6443',
+    runId: 'gen-run-1'
+  };
   const liveDone = markWorkflowRows(
-    bootstrapWorkflowRows({}, { usingAap: false, includePlaybookExecution: true }),
+    bootstrapWorkflowRows({}, { usingAap: false, executionPhase: 'session' }),
     failPlaybookLog,
     'failed',
     { playbookExecutionStatus: 'failed', playbooksExecutedOnce: true }
   );
-  const snapshot = freezeWorkflowSnapshot(liveDone);
+  const snapshot = freezeWorkflowSnapshot(liveDone, identity);
   const wiped = markWorkflowRows(
-    bootstrapWorkflowRows({}, { usingAap: false, includePlaybookExecution: true }),
+    bootstrapWorkflowRows({}, { usingAap: false, executionPhase: 'session' }),
     '',
     'failed',
     { playbookExecutionStatus: 'failed', playbooksExecutedOnce: true }
@@ -130,7 +137,8 @@ test('snapshot merge survives empty live log after completion (refresh / tab swi
   const displayed = resolveDisplayedWorkflowRows({
     liveRows: wiped,
     snapshot,
-    isRunning: false
+    isRunning: false,
+    currentIdentity: identity
   });
   assert.equal(displayed.find((r) => r.id === 'bs-preflight').state, 'done');
   assert.equal(displayed.find((r) => r.id === 'bs-playbooks').state, 'failed');
@@ -140,6 +148,137 @@ test('snapshot merge survives empty live log after completion (refresh / tab swi
     isRunning: false,
     hasSnapshot: true
   }), true);
+});
+
+function pendingSessionRows() {
+  return bootstrapWorkflowRows({}, { usingAap: false, executionPhase: 'session' }).map((row) => ({
+    ...row,
+    state: 'pending',
+    percent: 0,
+    statusLabel: 'Pending'
+  }));
+}
+
+test('snapshot merge refuses a different fingerprint, environment, API host, or generation runId', () => {
+  const identity = {
+    fingerprintDigest: 'fp-a',
+    environment: 'dev',
+    apiHost: 'https://api.ocp-dev.example:6443',
+    runId: 'gen-run-a'
+  };
+  const rows = markWorkflowRows(
+    bootstrapWorkflowRows({}, { usingAap: false, executionPhase: 'session' }),
+    failPlaybookLog,
+    'complete',
+    { playbookExecutionStatus: 'complete', playbooksExecutedOnce: true }
+  );
+  const snapshot = freezeWorkflowSnapshot(rows, identity);
+  const pending = pendingSessionRows();
+  const otherFp = resolveDisplayedWorkflowRows({
+    liveRows: pending,
+    snapshot,
+    currentIdentity: { ...identity, fingerprintDigest: 'fp-b' }
+  });
+  assert.equal(otherFp.find((r) => r.id === 'bs-preflight').state, 'pending');
+
+  const otherEnv = resolveDisplayedWorkflowRows({
+    liveRows: pending,
+    snapshot,
+    currentIdentity: { ...identity, environment: 'prod' }
+  });
+  assert.equal(otherEnv.find((r) => r.id === 'bs-preflight').state, 'pending');
+
+  const otherApi = resolveDisplayedWorkflowRows({
+    liveRows: pending,
+    snapshot,
+    currentIdentity: { ...identity, apiHost: 'https://api.other.example:6443' }
+  });
+  assert.equal(otherApi.find((r) => r.id === 'bs-preflight').state, 'pending');
+
+  // Same config fingerprint / env / API — different generation must not restore.
+  const otherGen = resolveDisplayedWorkflowRows({
+    liveRows: pending,
+    snapshot,
+    currentIdentity: { ...identity, runId: 'gen-run-b' }
+  });
+  assert.equal(otherGen.find((r) => r.id === 'bs-preflight').state, 'pending');
+});
+
+test('playbook phase keeps correlating to the generation runId', () => {
+  assert.equal(
+    workflowSnapshotGenerationRunId({
+      playbookExecutionStatus: 'running',
+      playbooksExecutedOnce: false,
+      bootstrapRunMeta: { runId: 'playbook-run-9' },
+      lastBootstrapResult: { runId: 'gen-run-1' }
+    }),
+    'gen-run-1'
+  );
+  assert.equal(
+    workflowSnapshotGenerationRunId({
+      playbookExecutionStatus: 'idle',
+      playbooksExecutedOnce: false,
+      bootstrapRunMeta: { runId: 'gen-run-2' },
+      lastBootstrapResult: { runId: 'gen-run-1' }
+    }),
+    'gen-run-2'
+  );
+});
+
+test('legacy bare-array snapshots are never restored', () => {
+  const rows = markWorkflowRows(
+    bootstrapWorkflowRows({}, { usingAap: false, executionPhase: 'session' }),
+    failPlaybookLog,
+    'complete',
+    { playbookExecutionStatus: 'complete', playbooksExecutedOnce: true }
+  );
+  const legacy = freezeWorkflowSnapshot(rows); // no identity
+  assert.ok(Array.isArray(legacy));
+  const displayed = resolveDisplayedWorkflowRows({
+    liveRows: pendingSessionRows(),
+    snapshot: legacy,
+    currentIdentity: {
+      fingerprintDigest: 'fp',
+      environment: 'dev',
+      apiHost: 'https://api.example:6443'
+    }
+  });
+  assert.equal(displayed.find((r) => r.id === 'bs-preflight').state, 'pending');
+});
+
+test('Git stage is never restored as Complete from snapshot alone', () => {
+  const identity = {
+    fingerprintDigest: 'fp-git',
+    environment: 'dev',
+    apiHost: 'https://api.ocp-dev.example:6443',
+    runId: 'gen-run-git'
+  };
+  const withGit = bootstrapWorkflowRows({}, {
+    usingAap: false,
+    executionPhase: 'generation',
+    gitAutoPush: true,
+    gitUrl: 'https://gitlab.example/bootstrap.git'
+  });
+  const done = withGit.map((row) => ({
+    ...row,
+    state: 'done',
+    percent: 100,
+    statusLabel: 'Complete'
+  }));
+  const snapshot = freezeWorkflowSnapshot(done, identity);
+  const pendingLive = withGit.map((row) => ({
+    ...row,
+    state: 'pending',
+    percent: 0,
+    statusLabel: 'Pending'
+  }));
+  const displayed = resolveDisplayedWorkflowRows({
+    liveRows: pendingLive,
+    snapshot,
+    currentIdentity: identity
+  });
+  assert.equal(displayed.find((r) => r.id === 'bs-git').state, 'pending');
+  assert.equal(displayed.find((r) => r.id === 'bs-preflight').state, 'done');
 });
 
 test('starting a new run banner appends without wiping prior output', () => {
@@ -167,9 +306,12 @@ test('Ask Assistant seed includes playbook, task, and rhbk_no_log guidance only'
 test('App wires snapshot freeze, append-on-playbooks, and failure summary', () => {
   assert.match(appSrc, /workflowProgressSnapshot/);
   assert.match(appSrc, /resolveDisplayedWorkflowRows/);
+  assert.match(appSrc, /workflowSnapshotIdentity/);
+  assert.match(appSrc, /workflowSnapshotGenerationRunId/);
+  assert.match(appSrc, /currentIdentity:\s*workflowSnapshotCurrentIdentity/);
   assert.match(appSrc, /appendConsoleRunBanner/);
   assert.match(appSrc, /Copy failure summary/);
   assert.match(appSrc, /buildFailureAssistantAsk/);
-  assert.match(appSrc, /includePlaybookExecution/);
+  assert.match(appSrc, /executionPhase/);
   assert.match(appSrc, /buildConsoleFailureSummary/);
 });

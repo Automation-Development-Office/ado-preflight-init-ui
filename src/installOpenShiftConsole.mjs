@@ -267,7 +267,8 @@ export function resolveInstallOpenShiftPrimaryAction({
   verification = null,
   busy = '',
   downloadInitiated = false,
-  media = null
+  media = null,
+  credentialProtectionBound = null
 } = {}) {
   const mediaKind = normalizeInstallMedia(media || job?.media || assessment?.media || 'iso');
   const generateLabel = mediaKind === 'pxe' ? 'Generate PXE' : 'Generate ISO';
@@ -331,6 +332,14 @@ export function resolveInstallOpenShiftPrimaryAction({
     };
   }
   if (assessment?.ok) {
+    if (credentialProtectionBound === false) {
+      return {
+        phase: INSTALL_PRIMARY.idle,
+        label: generateLabel,
+        disabled: true,
+        title: 'Configure credential protection under Installation Security in the Install OpenShift Quick Action before generating installation media.'
+      };
+    }
     return {
       phase: INSTALL_PRIMARY.generate_iso,
       label: generateLabel,

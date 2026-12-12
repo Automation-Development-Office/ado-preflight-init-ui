@@ -374,9 +374,8 @@ test('nested component credentials survive full-secret round-trip', () => {
   assert.equal(scrubbed.component_config.rhbk.admin_password, '[redacted]');
 });
 
-test('exportPreflightPayload rejects includeSecrets true', () => {
-  assert.throws(
-    () => exportPreflightPayload({ aap: { oauth_token: 'x' } }, { includeSecrets: true }),
-    (err) => err && err.code === 'plaintext-secret-export-disabled'
-  );
+test('exportPreflightPayload with includeSecrets keeps operator-entered tokens', () => {
+  const out = exportPreflightPayload({ aap: { oauth_token: 'x' } }, { includeSecrets: true });
+  assert.equal(out.aap.oauth_token, 'x');
+  assert.equal(out._scrubbed, undefined);
 });

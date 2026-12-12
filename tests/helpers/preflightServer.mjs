@@ -28,13 +28,17 @@ export async function startPreflight({ companionUrl, env: extraEnv = {} } = {}) 
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'airgap-map-home-'));
   const env = {
     ...process.env,
-    ...extraEnv,
     PORT: String(port),
     HOME: home,
-    ADO_VAULT_RUNTIME_DIR: path.join(home, 'vault')
+    ADO_VAULT_RUNTIME_DIR: path.join(home, 'vault'),
+    ...extraEnv
   };
-  delete env.AIRGAP_ARCHITECT_URL;
-  if (companionUrl) env.AIRGAP_ARCHITECT_URL = companionUrl;
+  // Isolate from the host's Architect URL unless the test opts in via companionUrl or extraEnv.
+  if (companionUrl) {
+    env.AIRGAP_ARCHITECT_URL = companionUrl;
+  } else if (!Object.prototype.hasOwnProperty.call(extraEnv, 'AIRGAP_ARCHITECT_URL')) {
+    delete env.AIRGAP_ARCHITECT_URL;
+  }
   const child = spawn(process.execPath, [SERVER], { cwd: ROOT, env, stdio: ['ignore', 'pipe', 'pipe'] });
   let log = '';
   child.stdout.on('data', (chunk) => { log += chunk; });

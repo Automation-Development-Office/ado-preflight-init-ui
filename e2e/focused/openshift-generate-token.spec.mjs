@@ -1,0 +1,335 @@
+/**
+ * Generate API Token from Kubeconfig — security corrections (mocked APIs).
+ */
+import { test, expect } from '@playwright/test';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { startFocusedHarness } from './focusedHarness.mjs';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const SHOT_DIR = path.join(ROOT, 'docs/design/p0-screenshots');
+
+// OpenShift installer layout (name sibling after nested context/cluster maps).
+const FAKE_KUBECONFIG = `apiVersion: v1
+clusters:
+- cluster:
+    server: https://api.ocp-dev.dev.rhlab:6443
+    insecure-skip-tls-verify: true
+  name: ocp-dev
+contexts:
+- context:
+    cluster: ocp-dev
+    user: admin
+  name: admin
+current-context: admin
+kind: Config
+users:
+- name: admin
+  user:
+    token: sha256~FAKECANARYOPENSHIFTTOKENFORUITESTONLY012345
+`;
+
+test.describe.configure({ mode: 'serial' });
+
+let harness;
+
+test.beforeAll(async () => {
+  fs.mkdirSync(SHOT_DIR, { recursive: true });
+  if (!fs.existsSync(path.join(ROOT, 'dist/index.html'))) {
+    throw new Error('dist/ missing — run npm run build first');
+  }
+  harness = await startFocusedHarness({ mode: 'passthrough', ttlSeconds: 600 });
+});
+
+test.afterAll(async () => {
+  await harness?.stop();
+});
+
+async function openSharedOpenShiftForm(page) {
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('button', { name: /^Import JSON$/i })).toBeVisible({ timeout: 30_000 });
+  const configureOcp = page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).first();
+  if (await configureOcp.isVisible().catch(() => false)) {
+    await configureOcp.click();
+  }
+  const apiHost = page.locator('#field-openshift-api-host');
+  await expect(apiHost).toBeVisible({ timeout: 20_000 });
+  await apiHost.fill('https://api.ocp-dev.dev.rhlab:6443');
+  const apps = page.locator('#field-openshift-apps-domain');
+  if (await apps.isVisible().catch(() => false)) {
+    await apps.fill('apps.ocp-dev.dev.rhlab');
+  }
+  // Ensure skip TLS is checked so generate flow discloses insecure confirmation.
+  const skipTls = page.getByLabel(/Skip TLS certificate verification/i);
+  if (await skipTls.isVisible().catch(() => false)) {
+    if (!(await skipTls.isChecked())) await skipTls.check();
+  }
+}
+
+function mockGenerateApis(page, { failPartial = false } = {}) {
+  return Promise.all([
+    page.route('**/api/openshift/kubeconfig-inspect', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          contexts: ['admin'],
+          contextName: 'admin',
+          server: 'https://api.ocp-dev.dev.rhlab:6443',
+          clusterName: 'lab',
+          userName: 'admin',
+          insecureSkipTlsSuggested: true,
+          hasCertificateAuthorityData: false
+        })
+      });
+    }),
+    page.route('**/api/openshift/generate-sa-token/preview', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+          contextName: 'admin',
+          serviceAccount: 'ansible-sa',
+          namespace: 'kube-system',
+          clusterRole: 'cluster-admin',
+          durationSeconds: 28800,
+          skipTls: true,
+          insecureSkipTlsSuggested: true,
+          hasCertificateAuthorityData: false,
+          reviewed: {
+            apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+            contextName: 'admin',
+            namespace: 'kube-system',
+            serviceAccount: 'ansible-sa',
+            clusterRole: 'cluster-admin',
+            durationSeconds: 28800,
+            skipTls: true,
+            confirmClusterRole: true
+          },
+          plan: {
+            serviceAccount: 'create',
+            clusterRoleBinding: 'create',
+            bindingName: 'ansible-sa-cluster-admin',
+            tokenRequest: 'create'
+          }
+        })
+      });
+    }),
+    page.route('**/api/openshift/generate-sa-token', async (route) => {
+      if (failPartial) {
+        await route.fulfill({
+          status: 403,
+          contentType: 'application/json',
+          body: JSON.stringify({
+            ok: false,
+            code: 'insufficient-permissions',
+            error: 'Insufficient permissions to create a service account token.',
+            created: { sa: true, binding: true },
+            failedStage: 'token'
+          })
+        });
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          token: 'sha256~GENERATEDFAKETOKENFORUITESTONLY888',
+          expirationTimestamp: '2099-06-01T12:00:00Z',
+          apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+          populatedApiHost: false,
+          serviceAccount: 'ansible-sa',
+          namespace: 'kube-system',
+          clusterRole: 'cluster-admin',
+          contextName: 'admin',
+          durationSeconds: 28800,
+          created: { sa: true, binding: true },
+          warnings: []
+        })
+      });
+    }),
+    page.route('**/api/openshift/ping', async (route) => {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          ok: true,
+          code: 'connected',
+          summary: 'Connection successful',
+          openshiftVersion: '4.21.8',
+          identity: 'system:serviceaccount:kube-system:ansible-sa',
+          appsDomainMatch: 'match',
+          skipTls: true,
+          rows: [
+            { id: 'api', label: 'API connectivity', status: 'pass', detail: 'Reachable' },
+            { id: 'auth', label: 'Authentication', status: 'pass', detail: 'Valid' }
+          ]
+        })
+      });
+    })
+  ]);
+}
+
+async function uploadAndConfirmPrivileges(page) {
+  await page.getByTestId('ocp-generate-token').click();
+  const modal = page.getByTestId('ocp-generate-token-modal');
+  await expect(modal).toBeVisible();
+  // Extensionless name — mirrors real ~/kubeconfig / ~/.kube/config picks.
+  await modal.getByTestId('ocp-generate-token-file').setInputFiles({
+    name: 'kubeconfig',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(FAKE_KUBECONFIG, 'utf8')
+  });
+  await page.getByTestId('ocp-generate-token-confirm-role').check();
+  await page.getByTestId('ocp-generate-token-confirm-insecure').check();
+  return modal;
+}
+
+test('token help popover shows 8h commands with Copy', async ({ page }) => {
+  await openSharedOpenShiftForm(page);
+  await page.getByRole('button', { name: 'OpenShift API Token help' }).click();
+  const helpBody = page.getByTestId('openshift-token-help-body');
+  await expect(helpBody).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('openshift-token-help-commands')).toContainText('--duration=8h');
+  await page.screenshot({
+    path: path.join(SHOT_DIR, 'ocp-token-help-popover.png'),
+    fullPage: false
+  });
+});
+
+test('rendered file input has no accept; upload and review screenshots', async ({ page }) => {
+  await mockGenerateApis(page);
+  await openSharedOpenShiftForm(page);
+  await page.getByTestId('ocp-generate-token').click();
+  const modal = page.getByTestId('ocp-generate-token-modal');
+  await expect(modal).toBeVisible();
+
+  // Prove the live DOM cannot filter by extension (native picker uses these attrs).
+  const fileAttrs = await page.getByTestId('ocp-generate-token-file').evaluate((el) => ({
+    tag: el.tagName,
+    type: el.getAttribute('type'),
+    accept: el.getAttribute('accept'),
+    hasAcceptProperty: Boolean(el.accept),
+    acceptProperty: el.accept || '',
+    outerHTML: el.outerHTML
+  }));
+  expect(fileAttrs.type).toBe('file');
+  expect(fileAttrs.accept).toBeNull();
+  expect(fileAttrs.hasAcceptProperty).toBe(false);
+  expect(fileAttrs.acceptProperty).toBe('');
+  expect(fileAttrs.outerHTML).not.toMatch(/\saccept=/i);
+
+  // Bundle must not ship showOpenFilePicker for this flow (that caused File type: Kubeconfig).
+  const bundleHit = await page.evaluate(async () => {
+    const scripts = [...document.querySelectorAll('script[src]')].map((s) => s.src);
+    const js = scripts.find((src) => /\/assets\/index-.*\.js$/.test(src));
+    if (!js) return { ok: false, reason: 'no index bundle' };
+    const text = await fetch(js).then((r) => r.text());
+    return {
+      ok: true,
+      hasShowOpenFilePicker: text.includes('showOpenFilePicker'),
+      hasKubeconfigTypeDesc: /description:\s*["']Kubeconfig["']/.test(text)
+        || text.includes('description:"Kubeconfig"')
+        || text.includes("description:'Kubeconfig'")
+    };
+  });
+  expect(bundleHit.ok).toBe(true);
+  expect(bundleHit.hasShowOpenFilePicker).toBe(false);
+  expect(bundleHit.hasKubeconfigTypeDesc).toBe(false);
+
+  await modal.getByTestId('ocp-generate-token-file').setInputFiles({
+    name: 'kubeconfig',
+    mimeType: 'application/octet-stream',
+    buffer: Buffer.from(FAKE_KUBECONFIG, 'utf8')
+  });
+  await page.getByTestId('ocp-generate-token-confirm-role').check();
+  await page.getByTestId('ocp-generate-token-confirm-insecure').check();
+  await expect(page.getByTestId('ocp-generate-token-kube-server')).toContainText('api.ocp-dev.dev.rhlab');
+  await page.getByTestId('ocp-generate-token-upload').scrollIntoViewIfNeeded();
+  await modal.screenshot({
+    path: path.join(SHOT_DIR, 'ocp-generate-token-upload-modal.png')
+  });
+
+  await page.getByTestId('ocp-generate-token-continue').click();
+  await expect(page.getByTestId('ocp-generate-token-review')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('ocp-review-api-host')).toContainText('api.ocp-dev.dev.rhlab');
+  await expect(page.getByTestId('ocp-review-sa')).toContainText('ansible-sa');
+  await expect(page.getByTestId('ocp-review-role')).toContainText('cluster-admin');
+  await expect(page.getByTestId('ocp-review-sa-action')).toContainText('create');
+  await modal.screenshot({
+    path: path.join(SHOT_DIR, 'ocp-generate-token-confirm-review.png')
+  });
+  await expect(modal).toBeVisible();
+
+  // Persist DOM proof for the report (not a claim about native OS filter UX).
+  fs.writeFileSync(
+    path.join(SHOT_DIR, 'ocp-generate-token-file-input-attrs.json'),
+    `${JSON.stringify({
+      verifiedAt: new Date().toISOString(),
+      beforeRootCause:
+        'Browse used window.showOpenFilePicker({ types:[{ description:"Kubeconfig", accept:{ "*/*":[".yaml",".yml",".json",...] } }], excludeAcceptAllOption:true }). '
+        + 'Chromium treated the extension list as File type: Kubeconfig and hid extensionless files.',
+      afterRenderedInput: fileAttrs,
+      productionBundle: bundleHit
+    }, null, 2)}\n`
+  );
+});
+
+test('successful generate keeps token masked and auto-tests connection', async ({ page }) => {
+  await mockGenerateApis(page);
+  await openSharedOpenShiftForm(page);
+  await uploadAndConfirmPrivileges(page);
+  await page.getByTestId('ocp-generate-token-continue').click();
+  await expect(page.getByTestId('ocp-generate-token-review')).toBeVisible();
+  await page.getByTestId('ocp-generate-token-submit').click();
+
+  await expect(page.getByTestId('ocp-generate-token-modal')).toBeHidden({ timeout: 15_000 });
+  const token = page.locator('#field-openshift-api-token');
+  await expect(token).toHaveValue('sha256~GENERATEDFAKETOKENFORUITESTONLY888');
+  await expect(token).toHaveAttribute('type', 'password');
+  await expect(page.getByRole('button', { name: /^Show$/i })).toBeVisible();
+  await expect(page.getByTestId('ocp-generated-token-expiry')).toContainText('2099-06-01');
+  await expect(page.getByTestId('ocp-connection-summary')).toContainText(/Connection successful/i, {
+    timeout: 10_000
+  });
+
+  await page.getByTestId('ocp-connection-test').scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(SHOT_DIR, 'ocp-generate-token-success-masked.png'),
+    fullPage: false
+  });
+});
+
+test('partial failure reports created resources and clears kubeconfig upload', async ({ page }) => {
+  await mockGenerateApis(page, { failPartial: true });
+  await openSharedOpenShiftForm(page);
+  await uploadAndConfirmPrivileges(page);
+  await page.getByTestId('ocp-generate-token-continue').click();
+  await expect(page.getByTestId('ocp-generate-token-review')).toBeVisible();
+  await page.getByTestId('ocp-generate-token-submit').click();
+
+  await expect(page.getByTestId('ocp-generate-token-error')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('ocp-generate-token-partial-created')).toContainText(/service account: yes/i);
+  await expect(page.getByTestId('ocp-generate-token-partial-created')).toContainText(/role binding: yes/i);
+  await expect(page.getByTestId('ocp-generate-token-upload')).toContainText(/kubeconfig/i);
+  await page.getByTestId('ocp-generate-token-error').scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(SHOT_DIR, 'ocp-generate-token-partial-failure.png'),
+    fullPage: false
+  });
+});
+
+test('Install OpenShift does not show Generate API Token', async ({ page }) => {
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('button', { name: /^Import JSON$/i })).toBeVisible({ timeout: 30_000 });
+  await page.locator('.ado-tool-link', { hasText: 'Install OpenShift' }).first().click();
+  await expect(page.getByRole('heading', { name: 'Install OpenShift', exact: true })).toBeVisible({
+    timeout: 15_000
+  });
+  await expect(page.getByTestId('ocp-generate-token')).toHaveCount(0);
+});

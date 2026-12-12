@@ -26,6 +26,7 @@
     "@xterm/xterm": "latest",
     "@zip.js/zip.js": "2.25.1",
     "express": "latest",
+    "js-yaml": "^4.3.1",
     "react": "latest",
     "react-dom": "latest",
     "vite": "latest",

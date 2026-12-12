@@ -15,6 +15,8 @@ const PUBLIC_ERROR = Object.freeze({
   unbound: 'Credential protection is not active.',
   'credential-protection-corrupt':
     'Credential protection is unavailable because its store is corrupted. Repair via infrastructure access.',
+  'credential-protection-storage-unavailable':
+    'Credential protection storage is unavailable (permissions or mount). Check PREFLIGHT_AUTH_DIR persistence.',
   'setup-token-missing': 'A valid infrastructure setup token is required.',
   'setup-token-invalid': 'The setup token is invalid.',
   'setup-token-expired': 'The setup token has expired.',
@@ -31,7 +33,7 @@ const PUBLIC_ERROR = Object.freeze({
   'historical-not-adopted':
     'This installation predates credential protection and has not been adopted by infrastructure.',
   'credential-protection-required':
-    'Activate credential protection in Step 1 before generating OpenShift installation credentials.'
+    'Configure credential protection under Installation Security in the Install OpenShift Quick Action before generating installation media.'
 });
 
 export function publicCredentialProtectionError(code, fallback = 'Credential protection request failed.') {
@@ -119,6 +121,17 @@ export function createCredentialProtectionService(options = {}) {
         ok: false,
         code: 'credential-protection-corrupt',
         state: 'corrupt',
+        bound: false,
+        boundAt: null,
+        setupAvailable: false,
+        passwordChangeAvailable: false
+      };
+    }
+    if (state.state === 'storage-unavailable') {
+      return {
+        ok: false,
+        code: 'credential-protection-storage-unavailable',
+        state: 'storage-unavailable',
         bound: false,
         boundAt: null,
         setupAvailable: false,
@@ -263,6 +276,13 @@ export function createCredentialProtectionService(options = {}) {
         message: publicCredentialProtectionError('credential-protection-corrupt')
       };
     }
+    if (state.state === 'storage-unavailable') {
+      return {
+        ok: false,
+        code: 'credential-protection-storage-unavailable',
+        message: publicCredentialProtectionError('credential-protection-storage-unavailable')
+      };
+    }
     if (state.state !== 'bound') {
       return {
         ok: false,
@@ -282,6 +302,9 @@ export function createCredentialProtectionService(options = {}) {
     const state = await store.getState();
     if (state.state === 'corrupt') {
       return { ok: false, code: 'credential-protection-corrupt', authorized: false };
+    }
+    if (state.state === 'storage-unavailable') {
+      return { ok: false, code: 'credential-protection-storage-unavailable', authorized: false };
     }
     if (state.state !== 'bound') {
       return { ok: false, code: 'unbound', authorized: false };

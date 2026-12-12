@@ -1,0 +1,17 @@
+{
+  "verifiedAt": "2026-12-12T13:11:17.439Z",
+  "beforeRootCause": "Browse used window.showOpenFilePicker({ types:[{ description:\"Kubeconfig\", accept:{ \"*/*\":[\".yaml\",\".yml\",\".json\",...] } }], excludeAcceptAllOption:true }). Chromium treated the extension list as File type: Kubeconfig and hid extensionless files.",
+  "afterRenderedInput": {
+    "tag": "INPUT",
+    "type": "file",
+    "accept": null,
+    "hasAcceptProperty": false,
+    "acceptProperty": "",
+    "outerHTML": "<input id=\"ocp-generate-token-file\" data-testid=\"ocp-generate-token-file\" aria-label=\"Browse kubeconfig files\" type=\"file\">"
+  },
+  "productionBundle": {
+    "ok": true,
+    "hasShowOpenFilePicker": false,
+    "hasKubeconfigTypeDesc": false
+  }
+}

@@ -130,22 +130,62 @@ export function isApprovedSsarBody(body) {
 
 /* ------------------------------------------------------------ the client */
 
+export function decodePemData(b64OrPem) {
+  const raw = String(b64OrPem || '').trim();
+  if (!raw) return null;
+  if (raw.includes('BEGIN ')) return raw;
+  try {
+    const decoded = Buffer.from(raw, 'base64').toString('utf8');
+    return decoded.includes('BEGIN ') ? decoded : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Validate embedded certificate-authority-data (PEM or base64 PEM). */
+export function decodeCertificateAuthorityData(raw) {
+  const pem = decodePemData(raw);
+  if (!pem) return null;
+  if (!/BEGIN CERTIFICATE/.test(pem)) return null;
+  return pem;
+}
+
 /**
- * @param {{ apiHost: string, token: string, skipTls?: boolean, timeoutMs?: number,
- *   maxBytes?: number, request?: Function }} options
+ * @param {{
+ *   apiHost: string,
+ *   token?: string,
+ *   clientCertificateData?: string,
+ *   clientKeyData?: string,
+ *   certificateAuthorityData?: string,
+ *   skipTls?: boolean,
+ *   timeoutMs?: number,
+ *   maxBytes?: number,
+ *   request?: Function,
+ *   allowMutating?: boolean
+ * }} options
  */
 export function createOpenshiftTransport({
   apiHost,
-  token,
+  token = '',
+  clientCertificateData = '',
+  clientKeyData = '',
+  certificateAuthorityData = '',
   skipTls = true,
   timeoutMs = 20000,
   maxBytes = 4000000,
-  request = https.request
+  request = https.request,
+  allowMutating = false
 } = {}) {
   const base = safeApiHost(apiHost);
+  const bearer = String(token || '').trim();
+  const cert = decodePemData(clientCertificateData);
+  const key = decodePemData(clientKeyData);
+  const ca = skipTls ? null : decodeCertificateAuthorityData(certificateAuthorityData);
+  const hasCert = Boolean(cert && key);
+  const hasAuth = Boolean(bearer) || hasCert;
 
   const call = (method, apiPath, payload) => new Promise((resolve) => {
-    if (!base || !token) {
+    if (!base || !hasAuth) {
       resolve(failure(ERROR_KIND.BAD_REQUEST));
       return;
     }
@@ -168,7 +208,8 @@ export function createOpenshiftTransport({
       resolve(result);
     };
 
-    const headers = { Authorization: `Bearer ${token}`, Accept: 'application/json' };
+    const headers = { Accept: 'application/json' };
+    if (bearer) headers.Authorization = `Bearer ${bearer}`;
     const text = payload === undefined ? '' : JSON.stringify(payload);
     if (text) {
       headers['Content-Type'] = 'application/json';
@@ -177,7 +218,7 @@ export function createOpenshiftTransport({
 
     let req;
     try {
-      req = request({
+      const opts = {
         protocol: url.protocol,
         hostname: url.hostname,
         port: url.port || 443,
@@ -186,7 +227,13 @@ export function createOpenshiftTransport({
         headers,
         rejectUnauthorized: !skipTls,
         timeout: timeoutMs
-      }, (res) => {
+      };
+      if (hasCert) {
+        opts.cert = cert;
+        opts.key = key;
+      }
+      if (ca) opts.ca = ca;
+      req = request(opts, (res) => {
         let received = '';
         res.on('data', (chunk) => {
           received += chunk;
@@ -225,7 +272,7 @@ export function createOpenshiftTransport({
     req.end();
   });
 
-  return {
+  const transport = {
     get: (apiPath) => call('GET', apiPath),
     selfSubjectAccessReview: (body) => (
       isApprovedSsarBody(body)
@@ -233,4 +280,11 @@ export function createOpenshiftTransport({
         : Promise.resolve(failure(ERROR_KIND.BAD_REQUEST))
     )
   };
+
+  if (allowMutating) {
+    transport.post = (apiPath, payload) => call('POST', apiPath, payload);
+    transport.put = (apiPath, payload) => call('PUT', apiPath, payload);
+  }
+
+  return transport;
 }

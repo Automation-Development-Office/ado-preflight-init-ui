@@ -1,13 +1,84 @@
 /**
- * Restrictive filesystem helpers for the authentication store.
+ * Restrictive filesystem helpers for the authentication / credential-protection store.
+ *
+ * Directory policy (compatible with rootless Podman + OpenShift restricted-v2):
+ * - Prefer mode 0700 when the process owns the directory.
+ * - Accept mode 0770 / 0750 when chmod 0700 is not permitted (bind mounts owned by
+ *   another mapped UID; container runs as UID 1001 in GID 0). Group-writable is
+ *   required for that mapping; world-writable is rejected.
+ * - Reject symlinks and non-directories.
+ * - Files are always written mode 0600.
  */
+import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import fsp from 'node:fs/promises';
 import path from 'node:path';
 
+const ACCEPTED_DIR_MODES = new Set([0o700, 0o770, 0o750]);
+
+function insecureWorldWritable(mode) {
+  return (mode & 0o002) !== 0;
+}
+
+function permissionError(message, code = 'auth-store-permission') {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+
+/**
+ * Confirm the process can create and remove a probe file (read/write/execute on dir).
+ */
+export async function assertDirectoryWritable(dirPath) {
+  // Unique name per call — concurrent ensureSecureDirectory must not collide on wx.
+  const probe = path.join(
+    dirPath,
+    `.ado-auth-write-probe.${process.pid}.${Date.now()}.${randomBytes(6).toString('hex')}`
+  );
+  try {
+    await fsp.writeFile(probe, 'ok\n', { mode: 0o600, flag: 'wx' });
+    await fsp.unlink(probe);
+  } catch (err) {
+    try { await fsp.unlink(probe); } catch { /* ignore */ }
+    throw permissionError(
+      `Authentication directory is not writable by this process (${err?.code || 'EACCES'}).`,
+      'auth-store-permission'
+    );
+  }
+}
+
+/**
+ * Ensure auth root exists and meets security constraints.
+ * Does not treat an empty directory as corruption.
+ */
 export async function ensureSecureDirectory(dirPath) {
-  await fsp.mkdir(dirPath, { recursive: true, mode: 0o700 });
-  const st = await fsp.lstat(dirPath);
+  try {
+    await fsp.mkdir(dirPath, { recursive: true, mode: 0o700 });
+  } catch (err) {
+    if (err && err.code !== 'EEXIST') {
+      if (err.code === 'EACCES' || err.code === 'EPERM' || err.code === 'EROFS') {
+        throw permissionError(
+          'Authentication directory could not be created (permission denied).',
+          'auth-store-permission'
+        );
+      }
+      throw err;
+    }
+  }
+
+  let st;
+  try {
+    st = await fsp.lstat(dirPath);
+  } catch (err) {
+    if (err && (err.code === 'EACCES' || err.code === 'EPERM')) {
+      throw permissionError(
+        'Authentication directory is inaccessible.',
+        'auth-store-permission'
+      );
+    }
+    throw err;
+  }
+
   if (st.isSymbolicLink()) {
     const err = new Error('Authentication directory must not be a symbolic link.');
     err.code = 'auth-store-symlink';
@@ -18,7 +89,35 @@ export async function ensureSecureDirectory(dirPath) {
     err.code = 'auth-store-invalid';
     throw err;
   }
-  await fsp.chmod(dirPath, 0o700);
+
+  const mode = st.mode & 0o777;
+  if (insecureWorldWritable(mode)) {
+    throw permissionError(
+      'Authentication directory must not be world-writable.',
+      'auth-store-insecure'
+    );
+  }
+
+  // Prefer 0700 when we own the path. Accept 0770/0750 as-is for rootless Podman
+  // and OpenShift restricted-v2 bind mounts (restart_pod.sh prepares 0770; UID 1001
+  // often cannot chmod a root-mapped volume).
+  if (ACCEPTED_DIR_MODES.has(mode)) {
+    // Already policy-compliant — do not chmod 0770→0700 (would break GID-0 writability).
+  } else {
+    try {
+      await fsp.chmod(dirPath, 0o700);
+    } catch (chmodErr) {
+      if (chmodErr && (chmodErr.code === 'EPERM' || chmodErr.code === 'EACCES')) {
+        throw permissionError(
+          'Authentication directory permissions could not be enforced and are not an accepted mode (0700/0750/0770).',
+          'auth-store-permission'
+        );
+      }
+      throw chmodErr;
+    }
+  }
+
+  await assertDirectoryWritable(dirPath);
   return dirPath;
 }
 
@@ -123,5 +222,31 @@ export function syncEnsureSecureDirectory(dirPath) {
     err.code = 'auth-store-symlink';
     throw err;
   }
-  fs.chmodSync(dirPath, 0o700);
+  if (!st.isDirectory()) {
+    const err = new Error('Authentication path is not a directory.');
+    err.code = 'auth-store-invalid';
+    throw err;
+  }
+  const mode = st.mode & 0o777;
+  if (insecureWorldWritable(mode)) {
+    throw permissionError(
+      'Authentication directory must not be world-writable.',
+      'auth-store-insecure'
+    );
+  }
+  if (ACCEPTED_DIR_MODES.has(mode)) {
+    return dirPath;
+  }
+  try {
+    fs.chmodSync(dirPath, 0o700);
+  } catch (chmodErr) {
+    if (chmodErr && (chmodErr.code === 'EPERM' || chmodErr.code === 'EACCES')) {
+      throw permissionError(
+        'Authentication directory permissions could not be enforced.',
+        'auth-store-permission'
+      );
+    }
+    throw chmodErr;
+  }
+  return dirPath;
 }

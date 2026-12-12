@@ -1,6 +1,6 @@
 /**
  * JSON Download/Upload credential round-trip (Git PAT and peers).
- * Plaintext With Secrets download is disabled (Checkpoint A).
+ * With Secrets (confirmed plaintext) and Without Secrets are both supported.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -9,6 +9,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   applyImportedCredentialPipeline,
+  assertWithSecretsExportRetains,
   assertWithoutSecretsExportIsRedacted,
   buildJsonExportPayload,
   classifyCredentialLeaf,
@@ -69,30 +70,33 @@ const emptyDefaults = {
   openshift: { token: '', api_host: '' }
 };
 
-/** Simulate a historical plaintext secret-bearing file (import still allowed; export is not). */
-function legacyFullSecretFile(live) {
-  return cloneLivePayloadForVaultEncrypt(live);
+/** Full-secret export used for import round-trips. */
+function fullSecretFile(live) {
+  return buildJsonExportPayload(live, { includeSecrets: true });
 }
 
-test('menu order offers sanitized export only (plaintext With Secrets removed)', () => {
-  assert.equal(JSON_DOWNLOAD_MENU_ORDER.length, 1);
-  assert.equal(JSON_DOWNLOAD_MENU_ORDER[0].includeSecrets, false);
-  assert.match(JSON_DOWNLOAD_MENU_ORDER[0].label, /Without Secrets/);
-  assert.match(JSON_EXPORT_WITH_SECRETS_CONFIRM, /disabled|Without Secrets|Vault/i);
+test('menu order offers With Secrets then Without Secrets', () => {
+  assert.equal(JSON_DOWNLOAD_MENU_ORDER.length, 2);
+  assert.equal(JSON_DOWNLOAD_MENU_ORDER[0].includeSecrets, true);
+  assert.match(JSON_DOWNLOAD_MENU_ORDER[0].label, /With Secrets/);
+  assert.equal(JSON_DOWNLOAD_MENU_ORDER[1].includeSecrets, false);
+  assert.match(JSON_EXPORT_WITH_SECRETS_CONFIRM, /plaintext credentials|Store the file securely/i);
 });
 
-test('1. Plaintext With Secrets export is rejected', () => {
+test('1. Plaintext With Secrets export retains operator credentials', () => {
   const live = liveConfig();
-  assert.throws(
-    () => buildJsonExportPayload(live, { includeSecrets: true }),
-    (err) => err?.code === 'plaintext-secret-export-disabled'
-  );
+  const exported = buildJsonExportPayload(live, { includeSecrets: true });
+  assert.equal(exported.git.token, PAT);
+  assert.equal(exported.openshift.token, OCP);
+  assert.equal(exported._scrubbed, undefined);
+  const check = assertWithSecretsExportRetains(live, exported);
+  assert.equal(check.ok, true);
   assert.equal(live.git.token, PAT);
 });
 
 test('2. Import JSON containing a real PAT restores in-memory credentials', () => {
   const live = liveConfig();
-  const exported = legacyFullSecretFile(live);
+  const exported = fullSecretFile(live);
   const { data, summary, gitToken } = applyImportedCredentialPipeline({
     defaults: emptyDefaults,
     normalized: exported,
@@ -187,7 +191,7 @@ test('7. After browser-draft strip, redacted import cannot invent a PAT', () => 
 test('7b. Legacy full-secret file restores PAT after browser-draft strip', () => {
   const live = liveConfig();
   const stripped = stripSecretsForBrowserPersistence(live);
-  const file = legacyFullSecretFile(live);
+  const file = fullSecretFile(live);
   const { data, gitToken } = applyImportedCredentialPipeline({
     defaults: emptyDefaults,
     normalized: file,
@@ -200,7 +204,7 @@ test('7b. Legacy full-secret file restores PAT after browser-draft strip', () =>
 
 test('8. Install AAP ownership flags survive credential pipeline', () => {
   const live = liveConfig();
-  const file = legacyFullSecretFile(live);
+  const file = fullSecretFile(live);
   const { data } = applyImportedCredentialPipeline({
     defaults: emptyDefaults,
     normalized: file,
@@ -214,7 +218,7 @@ test('8. Install AAP ownership flags survive credential pipeline', () => {
 
 test('9. Other credentials round-trip from legacy full-secret file; omitted PAT key preserves live', () => {
   const live = liveConfig();
-  const file = legacyFullSecretFile(live);
+  const file = fullSecretFile(live);
   delete file.git.token;
   const { data, gitToken } = applyImportedCredentialPipeline({
     defaults: emptyDefaults,
@@ -239,11 +243,13 @@ test('10. No secrets in ordinary export or browser storage strip', () => {
   assert.doesNotMatch(JSON.stringify(draft), new RegExp(PAT));
 });
 
-test('App wires sanitized JSON export, vault clone, and credential import pipeline', () => {
+test('App wires With/Without Secrets JSON export, vault clone, and credential import pipeline', () => {
   const root = join(dirname(fileURLToPath(import.meta.url)), '..');
   const app = readFileSync(join(root, 'src/App.jsx'), 'utf8');
-  assert.doesNotMatch(app, /Download JSON — With Secrets/);
+  assert.match(app, /Download JSON — With Secrets/);
   assert.match(app, /Download JSON — Without Secrets/);
+  assert.match(app, /JSON_EXPORT_WITH_SECRETS_CONFIRM/);
+  assert.match(app, /const downloadJson = async/);
   assert.match(app, /applyImportedCredentialPipeline/);
   assert.match(app, /cloneLivePayloadForVaultEncrypt/);
   assert.match(app, /resolveLiveFormSource\(\{\s*quickAction: quickActionRef\.current/);

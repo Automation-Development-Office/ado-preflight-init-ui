@@ -106,10 +106,11 @@ test('Git defaults: auto_push on, skip TLS on; PAT only when auto_push', () => {
   );
 });
 
-test('JSON Download: sanitized export only; library With Secrets still restores PAT for import tests', () => {
-  assert.equal(JSON_DOWNLOAD_MENU_ORDER[0].includeSecrets, false);
-  assert.equal(JSON_DOWNLOAD_MENU_ORDER.length, 1);
-  assert.doesNotMatch(app, /Download JSON — With Secrets/);
+test('JSON Download: With Secrets and Without Secrets; With Secrets restores PAT on import', () => {
+  assert.equal(JSON_DOWNLOAD_MENU_ORDER[0].includeSecrets, true);
+  assert.equal(JSON_DOWNLOAD_MENU_ORDER[1].includeSecrets, false);
+  assert.equal(JSON_DOWNLOAD_MENU_ORDER.length, 2);
+  assert.match(app, /Download JSON — With Secrets/);
   assert.match(app, /Download JSON — Without Secrets/);
 
   const live = {

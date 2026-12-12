@@ -25,6 +25,29 @@ Select **Storage class** to create cluster storage that other components can use
 
 Other component forms (for example Grafana or GitLab persistent volumes) only look up a StorageClass that already exists. Install the driver first.
 
+## CSI chart version
+
+Field help for **CSI chart version** (`openshift.nfs_driver_version`) lives in the
+[Configure OpenShift](../preflight-user-guide/configure-openshift.md) guide — component
+pages may carry only their own `component.*` help marker.
+
+### What is it?
+The Helm chart version for `csi-driver-nfs` (no leading `v`). Preflight JSON path: `openshift.nfs_driver_version`. Default: **`4.11.0`**.
+
+### What should I set?
+**Leave the default unless you know which chart to use or have a matching chart archive to provide.** The ADO collection ships a specific chart file (today `csi-driver-nfs-4.11.0.tgz`). A wrong value fails bootstrap looking for a chart that is not bundled (for example `3.1.0` when only `4.11.0` is present).
+
+This field is **not** the NFS protocol version (v3 / v4) on the same form. Only change the chart version when an engineer has confirmed a site-specific chart.
+
+### How do I confirm the bundled version?
+List charts in the collection role or the Preflight tarball — the filename is the version:
+
+```bash
+ls roles/ocp_nfs_storage/files/charts/
+# or
+tar -tzf collections/infra-automation_development_office-*.tar.gz | grep csi-driver-nfs
+```
+
 ## Prerequisites
 
 - OpenShift API URL and token (Step 3 OpenShift tab). The role documentation expects cluster-admin credentials.

@@ -20,12 +20,17 @@ export function createCredentialProtectionRouter(cpService) {
     try {
       const result = await cpService.status();
       res.setHeader('Cache-Control', 'no-store');
-      if (result.code === 'credential-protection-corrupt') {
+      if (
+        result.code === 'credential-protection-corrupt'
+        || result.code === 'credential-protection-storage-unavailable'
+      ) {
         res.status(503).json({
           ok: false,
           code: result.code,
           error: publicCredentialProtectionError(result.code),
-          state: 'corrupt',
+          state: result.state || (result.code === 'credential-protection-storage-unavailable'
+            ? 'storage-unavailable'
+            : 'corrupt'),
           bound: false,
           setupAvailable: false,
           passwordChangeAvailable: false
@@ -42,7 +47,8 @@ export function createCredentialProtectionRouter(cpService) {
         passwordChangeAvailable: result.passwordChangeAvailable
       });
     } catch {
-      sendError(res, 503, 'credential-protection-corrupt');
+      // Unexpected throw — do not assume corruption (may be storage/permission).
+      sendError(res, 503, 'credential-protection-storage-unavailable');
     }
   });
 

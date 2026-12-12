@@ -104,6 +104,17 @@ test('O5.2.2 primary action prefers Download until download is initiated', () =>
   assert.equal(after.label, 'Start monitoring');
 });
 
+test('Generate ISO primary is disabled when credential protection is unbound', () => {
+  const primary = resolveInstallOpenShiftPrimaryAction({
+    assessment: { ok: true },
+    media: 'iso',
+    credentialProtectionBound: false
+  });
+  assert.equal(primary.disabled, true);
+  assert.equal(primary.phase, INSTALL_PRIMARY.idle);
+  assert.match(primary.title, /Installation Security|Install OpenShift/i);
+});
+
 test('O5.3A: PXE primary actions and completion guide adapt to media', () => {
   const job = {
     state: 'complete',

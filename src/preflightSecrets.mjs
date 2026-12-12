@@ -537,27 +537,31 @@ export function cloneLivePayloadForVaultEncrypt(payload) {
 }
 
 /**
- * Browser / file JSON export. Always redacts secrets.
- * Plaintext ``includeSecrets: true`` export is permanently disabled (Checkpoint A).
- * Use {@link cloneLivePayloadForVaultEncrypt} for the Vault encrypt wire only.
+ * Browser / file JSON export of the operator's Preflight configuration.
+ *
+ * - ``includeSecrets: false`` (default): redacts credentials for safe sharing.
+ * - ``includeSecrets: true``: keeps secrets the operator entered/imported in the form.
+ *   Callers must confirm before writing that output to disk.
+ *
+ * This is not an OpenShift installation auth-artifact download (kubeconfig / kubeadmin).
+ * Use {@link cloneLivePayloadForVaultEncrypt} for the Vault encrypt wire path.
  */
 export function exportPreflightPayload(payload, { includeSecrets = false } = {}) {
-  if (includeSecrets === true) {
-    const err = new Error(
-      'Plaintext credential JSON export is disabled. Use Download JSON — Without Secrets, or encrypt with Ansible Vault.'
-    );
-    err.code = 'plaintext-secret-export-disabled';
-    throw err;
-  }
   const scrubInstallAuth = (obj) => {
     // Clean Reinstall confirmation must never authorize deletion via JSON import.
     if (obj?.component_config?.aap) {
       obj.component_config.aap = scrubAapInstallModeForExport(obj.component_config.aap, {
-        includeSecrets: false
+        includeSecrets: includeSecrets === true
       });
     }
     return obj;
   };
+  if (includeSecrets) {
+    const out = scrubInstallAuth(JSON.parse(JSON.stringify(payload || {})));
+    delete out._scrubbed;
+    delete out._scrubbed_note;
+    return out;
+  }
   return scrubInstallAuth(scrubPreflightPayload(payload));
 }
 
