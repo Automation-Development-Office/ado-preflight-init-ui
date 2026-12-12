@@ -1,0 +1,27 @@
+
+════════════════════════════════════════
+
+! ADO EXECUTION COMPLETED WITH FAILURES
+
+════════════════════════════════════════
+
+Operation:    Configure OpenShift
+Environment:  dev
+Mode:         Local / No AAP
+Duration:     22 seconds
+
+[PASS] Configure Console Banner
+       OK: 12 | Changed: 1 | Failed: 0
+
+[FAIL] Configure Admin HTPasswd User
+       OK: 10 | Changed: 1 | Failed: 1
+
+Playbooks selected: 2
+Playbooks passed:   1
+Playbooks failed:   1
+Tasks changed:      2
+Git push:           Skipped
+
+Some playbooks passed and some failed. See details above.
+
+[exit code 2]

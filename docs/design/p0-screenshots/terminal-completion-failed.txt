@@ -1,0 +1,24 @@
+
+════════════════════════════════════════
+
+✗ ADO EXECUTION FAILED
+
+════════════════════════════════════════
+
+Operation:    Configure OpenShift
+Environment:  dev
+Mode:         Local / No AAP
+Duration:     12 seconds
+
+[FAIL] Install NFS CSI Storage
+       OK: 1 | Changed: 0 | Failed: 1
+
+Playbooks selected: 1
+Playbooks passed:   0
+Playbooks failed:   1
+Tasks changed:      0
+Git push:           Skipped
+
+Execution failed. See playbook results and logs above.
+
+[exit code 2]

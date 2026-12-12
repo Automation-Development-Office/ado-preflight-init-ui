@@ -6519,14 +6519,40 @@ app.post('/api/components/run', async (req, res) => {
     }
     event('Running selected generated components in the pod');
     const code = await runStream('python3', [resolveLocalComponentsRunner(context.repoDir), '--repo', context.repoDir, '--request', request.file], context.repoDir, 'Running selected components', context.env);
+    const runtime = formatBootstrapRuntime(Date.now() - bootstrapStartedAt);
     latestDebug.result = withRunCorrelation({
       status: code === 0 ? 'complete' : 'failed',
       exitCode: code,
       phase: 'components',
-      bootstrapRuntime: formatBootstrapRuntime(Date.now() - bootstrapStartedAt),
+      bootstrapRuntime: runtime,
       runId: context.runId || latestDebug.runSnapshot?.runId || null,
       fingerprintDigest: context.fingerprintDigest || latestDebug.runSnapshot?.fingerprintDigest || null
     });
+    // Persist human-readable completion into latestLog so downloaded logs and Run History match.
+    try {
+      const { appendExecutionCompletionSummary, logHasExecutionCompletionSummary } = await import(
+        './src/executionCompletionSummary.mjs'
+      );
+      if (!logHasExecutionCompletionSummary(latestLog)) {
+        latestLog = appendExecutionCompletionSummary(latestLog, {
+          logText: latestLog,
+          operation: 'Run selected playbooks',
+          environment: String(request?.environment || latestDebug.runSnapshot?.environment || '—'),
+          mode: 'Local / No AAP',
+          duration: runtime || '',
+          exitCode: code,
+          status: code === 0 ? 'complete' : 'failed',
+          gitPush: 'skipped',
+          notes: [
+            'Git push is not part of Run selected playbooks.',
+            'Exit code 0 means selected playbooks finished; it does not independently certify every component health check.'
+          ]
+        });
+        scheduleRunPersist();
+      }
+    } catch {
+      /* completion summary is best-effort */
+    }
     event(`Bootstrap finished exitCode=${code}`);
   } catch (err) {
     latestDebug.result = withRunCorrelation({
@@ -7076,6 +7102,119 @@ app.get('/api/collection-versions', (req, res) => {
     res.json({ collections });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+app.get('/api/nfs-csi/charts', async (req, res) => {
+  try {
+    const {
+      findLatestAdoCollectionTar,
+      listBundledNfsCsiChartsFromCollectionTar,
+      NFS_CSI_DEFAULT_CHART_VERSION
+    } = await import('./src/nfsCsiChartAvailability.mjs');
+    const candidates = [
+      path.join(__dirname, 'collections'),
+      collectionDir,
+      path.join('/opt', 'ado-collections')
+    ];
+    let listed = { ok: false, charts: [], error: 'No collection tarball found.' };
+    let tarPath = null;
+    for (const dir of candidates) {
+      tarPath = findLatestAdoCollectionTar(dir);
+      if (!tarPath) continue;
+      listed = listBundledNfsCsiChartsFromCollectionTar(tarPath);
+      if (listed.ok) break;
+    }
+    const versions = (listed.charts || []).map((c) => c.version);
+    res.json({
+      ok: listed.ok,
+      versions: versions.length ? versions : [NFS_CSI_DEFAULT_CHART_VERSION],
+      charts: listed.charts || [],
+      defaultVersion: NFS_CSI_DEFAULT_CHART_VERSION,
+      tarPath: tarPath ? path.basename(tarPath) : null,
+      error: listed.ok ? null : listed.error
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message, versions: [] });
+  }
+});
+
+app.post('/api/nfs-csi/charts/validate', async (req, res) => {
+  try {
+    const {
+      assessNfsCsiChartAvailability,
+      findLatestAdoCollectionTar,
+      listBundledNfsCsiChartsFromCollectionTar,
+      normalizeNfsCsiChartVersion
+    } = await import('./src/nfsCsiChartAvailability.mjs');
+    const requested = normalizeNfsCsiChartVersion(req.body?.version || req.query?.version);
+    const candidates = [path.join(__dirname, 'collections'), collectionDir];
+    let versions = [];
+    for (const dir of candidates) {
+      const tarPath = findLatestAdoCollectionTar(dir);
+      if (!tarPath) continue;
+      const listed = listBundledNfsCsiChartsFromCollectionTar(tarPath);
+      if (listed.ok) {
+        versions = listed.charts.map((c) => c.version);
+        break;
+      }
+    }
+    const assessment = assessNfsCsiChartAvailability({
+      requestedVersion: requested,
+      bundledVersions: versions,
+      customChartOk: false,
+      customChartConsumable: false,
+      disconnected: req.body?.disconnected !== false
+    });
+    res.status(assessment.available ? 200 : 409).json(assessment);
+  } catch (err) {
+    res.status(500).json({ ok: false, available: false, error: err.message });
+  }
+});
+
+app.post('/api/nfs-csi/charts/upload', express.raw({ type: () => true, limit: '40mb' }), async (req, res) => {
+  try {
+    const {
+      validateCustomNfsCsiChart,
+      normalizeNfsCsiChartVersion
+    } = await import('./src/nfsCsiChartAvailability.mjs');
+    const expectedVersion = normalizeNfsCsiChartVersion(
+      req.query?.expectedVersion || req.headers['x-expected-version'] || ''
+    );
+    const filename = String(req.headers['x-filename'] || 'csi-driver-nfs.tgz')
+      .split(/[/\\]/)
+      .pop()
+      .replace(/[^\w.\-]+/g, '_');
+    if (!Buffer.isBuffer(req.body) || req.body.length < 32) {
+      res.status(400).json({ ok: false, error: 'Chart archive body is missing or too small.' });
+      return;
+    }
+    const stageDir = path.join('/tmp', 'ado-preflight-nfs-charts');
+    fs.mkdirSync(stageDir, { recursive: true, mode: 0o700 });
+    const stagedPath = path.join(stageDir, `${Date.now()}-${filename}`);
+    fs.writeFileSync(stagedPath, req.body, { mode: 0o640 });
+    const validated = validateCustomNfsCsiChart(stagedPath, {
+      expectedVersion: expectedVersion || undefined
+    });
+    if (!validated.ok) {
+      try { fs.unlinkSync(stagedPath); } catch { /* */ }
+      res.status(400).json(validated);
+      return;
+    }
+    res.json({
+      ok: true,
+      name: validated.meta.name,
+      version: validated.meta.version,
+      stagedPath,
+      consumable: false,
+      note:
+        'Chart.yaml validation only. This upload does not clear the disconnected readiness '
+        + 'blocker. Collection overlay must map openshift.nfs_chart_path to '
+        + 'ocp_nfs_storage_chart_path before custom charts are execution-ready '
+        + '(see docs/design/nfs-csi-custom-chart-overlay-proposal.md).'
+    });
+  } catch (err) {
+    res.status(500).json({ ok: false, error: err.message });
   }
 });
 

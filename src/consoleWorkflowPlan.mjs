@@ -66,7 +66,11 @@ export function resolveWorkflowExecutionPhase(opts = {}) {
  * @returns {{ completed: number, total: number, failed: number, running: boolean, percent: number }}
  */
 export function summarizeApplicableStageProgress(rows = []) {
-  const list = (Array.isArray(rows) ? rows : []).filter((row) => row && row.state !== 'skipped');
+  // Per-playbook children (kind=playbook) are nested under Executing selected playbooks
+  // and must not inflate the overall stage bar.
+  const list = (Array.isArray(rows) ? rows : []).filter(
+    (row) => row && row.state !== 'skipped' && row.kind !== 'playbook'
+  );
   const total = list.length;
   const completed = list.filter((row) => row.state === 'done').length;
   const failed = list.filter((row) => row.state === 'failed').length;
@@ -87,7 +91,9 @@ export function resolveWorkflowProgressBadge({
 } = {}) {
   const presented = String(presentedBootstrapStatus || bootstrapStatus || 'idle');
   const pb = String(playbookExecutionStatus || 'idle');
-  const list = (Array.isArray(rows) ? rows : []).filter((row) => row && row.state !== 'skipped');
+  const list = (Array.isArray(rows) ? rows : []).filter(
+    (row) => row && row.state !== 'skipped' && row.kind !== 'playbook'
+  );
 
   if (presented === 'interrupted') return 'interrupted';
   if (list.some((row) => row.state === 'failed') || presented === 'failed' || pb === 'failed') {
@@ -95,6 +101,12 @@ export function resolveWorkflowProgressBadge({
   }
   if (list.some((row) => row.state === 'running') || presented === 'running' || pb === 'running') {
     return 'running';
+  }
+
+  // Terminal playbook/bootstrap success: do not require Git Not verified rows to be "done".
+  if (pb === 'complete' || presented === 'complete') {
+    const blocking = list.filter((row) => row.state !== 'done' && row.statusLabel !== 'Not verified');
+    if (blocking.length === 0 && list.length > 0) return 'complete';
   }
 
   if (list.length > 0 && list.every((row) => row.state === 'done')) {
@@ -108,9 +120,33 @@ export function resolveWorkflowProgressBadge({
 }
 
 export const WORKFLOW_PROGRESS_BADGE_LABEL = Object.freeze({
-  running: 'In progress',
+  running: 'Running',
   failed: 'Failed',
-  complete: 'Complete',
+  complete: 'Completed successfully',
   ready: 'Ready',
   interrupted: 'Cancelled'
 });
+
+/**
+ * Prefer outcome-accurate terminal badges after execution finishes.
+ * @returns {string}
+ */
+export function resolveWorkflowTerminalBadgeLabel({
+  badge = 'ready',
+  consoleResultLabel = '',
+  playbookFailed = 0
+} = {}) {
+  if (badge === 'running') return WORKFLOW_PROGRESS_BADGE_LABEL.running;
+  if (badge === 'interrupted') return WORKFLOW_PROGRESS_BADGE_LABEL.interrupted;
+  if (badge === 'failed') {
+    if (consoleResultLabel === 'Partial Failure' || playbookFailed > 0) {
+      return 'Completed with failures';
+    }
+    return 'Failed';
+  }
+  if (badge === 'complete') {
+    if (consoleResultLabel === 'Partial Failure') return 'Completed with failures';
+    return WORKFLOW_PROGRESS_BADGE_LABEL.complete;
+  }
+  return WORKFLOW_PROGRESS_BADGE_LABEL.ready;
+}

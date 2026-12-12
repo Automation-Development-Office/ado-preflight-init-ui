@@ -63,6 +63,7 @@ test('Install AAP rows: Bootstrap and AAP install groups, no unused stages', () 
   const rows = bootstrapWorkflowRows(installData, installCtx);
   const ids = rows.map((r) => r.id);
   assert.deepEqual(ids, [
+    'bs-workspace',
     'bs-preflight',
     'bs-env',
     ...AAP_INSTALL_WORKFLOW_ROWS.map((r) => r.id)

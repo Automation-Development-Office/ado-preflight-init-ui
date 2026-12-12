@@ -13,6 +13,7 @@
 import { lineIsTransientRetry, stripAnsi } from './consoleLogFormat.mjs';
 import { analyzeTerminalFailure, isErrorReporterTask, tailText } from './asyncFailureDiagnostics.mjs';
 import { redactDiagnosticText } from './diagnosticRedact.mjs';
+import { parsePlaybookRecapResults, formatPlaybookRecapRows } from './playbookRecapResults.mjs';
 
 const CENSORED_RE = /censored|no_log|output has been hidden|omitted due to no_log/i;
 const NO_LOG_FAILURE_REASON = 'Task failed. Detailed error protected by Ansible no_log.';
@@ -616,6 +617,117 @@ export function buildFailureAssistantAsk(summary) {
 export function formatFailureExcerpt(summary, { maxLen = 4000 } = {}) {
   if (!summary) return '';
   return formatFailureSummaryText(summary).slice(0, maxLen);
+}
+
+/**
+ * Human labels for selected playbook steps (plan or path basename).
+ * @param {Array<{ id?: string, playbook?: string, name?: string, label?: string }>} selectedSteps
+ */
+export function displayNameForPlaybookStep(step = {}) {
+  const raw = String(step.name || step.label || step.playbook || step.id || 'Playbook').trim();
+  return raw
+    .replace(/^playbooks\//, '')
+    .replace(/-bootstrap\.yml$/i, '')
+    .replace(/\.yml$/i, '')
+    .replace(/^ado-/, '')
+    .replace(/[-_]/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+}
+
+/**
+ * Expand "Executing selected playbooks" into per-playbook child rows from log evidence.
+ * Parent row keeps aggregate status; children show Pending/Running/Passed/Failed.
+ *
+ * @param {object[]} rows
+ * @param {{
+ *   selectedSteps?: Array<object>,
+ *   logText?: string,
+ *   playbookExecutionStatus?: string
+ * }} [opts]
+ */
+export function expandPlaybookWorkflowRows(rows = [], opts = {}) {
+  const list = Array.isArray(rows) ? rows : [];
+  const selected = Array.isArray(opts.selectedSteps) ? opts.selectedSteps : [];
+  if (!selected.length) return list;
+  const pbIdx = list.findIndex((row) => row && row.id === 'bs-playbooks');
+  if (pbIdx < 0) return list;
+
+  const recap = formatPlaybookRecapRows(parsePlaybookRecapResults(opts.logText || ''));
+  const playbookExec = String(opts.playbookExecutionStatus || 'idle');
+  const text = String(opts.logText || '');
+  const lines = text.split('\n').map((line) => stripAnsi(line));
+
+  let currentTask = '';
+  for (const line of lines) {
+    const task = line.match(/^\s*TASK \[(.+?)\]/);
+    if (task) currentTask = shortTaskName(task[1]);
+  }
+
+  const matchRecap = (label) => {
+    const needle = String(label || '').toLowerCase();
+    return recap.find((row) => {
+      const name = String(row.name || '').toLowerCase();
+      return name && (needle.includes(name) || name.includes(needle) || needle.split(/\s+/).every((w) => !w || name.includes(w)));
+    });
+  };
+
+  let runningAssigned = false;
+  const children = selected.map((step, index) => {
+    const label = displayNameForPlaybookStep(step);
+    const evidence = matchRecap(label) || matchRecap(step.playbook || step.id || '');
+    let state = 'pending';
+    let statusLabel = 'Pending';
+    let detail = '';
+    if (evidence?.status === 'passed') {
+      state = 'done';
+      statusLabel = 'Passed';
+    } else if (evidence?.status === 'failed') {
+      state = 'failed';
+      statusLabel = 'Failed';
+    } else if (playbookExec === 'running' && !runningAssigned) {
+      const priorDone = selected.slice(0, index).every((prior) => {
+        const priorLabel = displayNameForPlaybookStep(prior);
+        const priorEv = matchRecap(priorLabel);
+        return priorEv?.status === 'passed' || priorEv?.status === 'failed';
+      });
+      if (priorDone || index === 0) {
+        state = 'running';
+        statusLabel = 'Running';
+        detail = currentTask ? `Waiting / current task: ${currentTask}` : '';
+        runningAssigned = true;
+      }
+    } else if (playbookExec === 'complete' && evidence?.status === 'unknown') {
+      state = 'done';
+      statusLabel = 'Passed';
+    }
+    return {
+      id: `pb-${String(step.id || index)}`,
+      label,
+      detail,
+      kind: 'playbook',
+      parentId: 'bs-playbooks',
+      expected: 1,
+      state,
+      percent: state === 'done' ? 100 : state === 'running' ? 50 : state === 'failed' ? 100 : 0,
+      statusLabel,
+      recap: evidence || null
+    };
+  });
+
+  const doneCount = children.filter((c) => c.state === 'done').length;
+  const parent = {
+    ...list[pbIdx],
+    statusLabel: playbookExec === 'running'
+      ? `${doneCount} of ${children.length}`
+      : list[pbIdx].statusLabel
+  };
+
+  return [
+    ...list.slice(0, pbIdx),
+    parent,
+    ...children,
+    ...list.slice(pbIdx + 1)
+  ];
 }
 
 /**

@@ -85,6 +85,33 @@ export default function ExecutionSummary({ model, onReview = null, onEditOperati
         ) : null}
       </dl>
 
+      {model.resultsPanel ? (
+        <div
+          className={`ado-exec-results-panel tone-${model.resultsPanel.tone || 'info'}`}
+          data-testid="execution-results-panel"
+        >
+          <div className="ado-exec-results-headline">{model.resultsPanel.headline}</div>
+          {model.resultsPanel.subtitle ? (
+            <div className="ado-exec-results-subtitle">{model.resultsPanel.subtitle}</div>
+          ) : null}
+          <div className="ado-exec-results-stats" data-testid="execution-results-stats">
+            {(model.resultsPanel.stats || []).map((stat) => (
+              <div key={stat.id} className={`ado-exec-results-stat tone-${stat.tone || 'muted'}`}>
+                <div className="ado-exec-results-stat-value">{stat.value}</div>
+                <div className="ado-exec-results-stat-label">{stat.label}</div>
+              </div>
+            ))}
+          </div>
+          {Array.isArray(model.resultsPanel.notes) && model.resultsPanel.notes.length > 0 ? (
+            <ul className="ado-exec-results-notes" data-testid="execution-results-notes">
+              {model.resultsPanel.notes.map((note) => (
+                <li key={note}>{note}</li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
+
       {Array.isArray(model.playbookResults) && model.playbookResults.length > 0 ? (
         <div className="ado-exec-summary-playbooks" data-testid="execution-summary-playbook-results">
           <div className="ado-exec-summary-playbooks-title">Playbook results</div>

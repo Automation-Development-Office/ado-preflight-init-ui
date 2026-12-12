@@ -124,11 +124,16 @@ describe('Grafana Bootstrap plan trust', () => {
       hubOnly: false
     });
     assert.ok(rows.some(r => r.id === 'bs-apply'));
-    assert.ok(!rows.some(r => r.id === 'bs-git'), 'Git push off → no push row');
+    const git = rows.find(r => r.id === 'bs-git');
+    assert.ok(git, 'Git push off still lists the stage so it can show Skipped');
+    assert.equal(git.gitOutcome, 'skipped');
     assert.ok(rows.some(r => r.label === 'Grafana Workflow'));
     assert.ok(!rows.some(r => /Deploy ACM|Deploy ACS|Deploy GitLab/i.test(r.label)));
 
     const marked = markWorkflowRows(rows, '', 'idle', { simulation: false });
-    assert.ok(marked.every(r => r.state === 'pending'));
+    const gitMarked = marked.find(r => r.id === 'bs-git');
+    assert.equal(gitMarked.state, 'skipped');
+    assert.equal(gitMarked.statusLabel, 'Skipped');
+    assert.ok(marked.filter(r => r.id !== 'bs-git').every(r => r.state === 'pending'));
   });
 });

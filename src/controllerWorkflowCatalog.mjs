@@ -258,14 +258,20 @@ export function buildBootstrapSteps(ctx = {}) {
   /** @type {{ id: string, label: string, detail: string, kind: 'bootstrap' }[]} */
   const steps = [
     {
+      id: 'bs-workspace',
+      label: 'Preparing workspace on pod',
+      detail: 'Create or reuse the disposable Bootstrap workspace on the Preflight pod',
+      kind: 'bootstrap',
+    },
+    {
       id: 'bs-preflight',
-      label: 'Write preflight JSON',
+      label: 'Writing Preflight JSON',
       detail: `ado-preflight-${env}.json next to the bootstrap clone (CLI extra var preflight_json)`,
       kind: 'bootstrap',
     },
     {
       id: 'bs-env',
-      label: 'Generate env vars and vault',
+      label: 'Generating environment variables and Vault',
       detail: `bootstrap_generate_env_vars → group_vars/all/${env}/`,
       kind: 'bootstrap',
     },
@@ -274,7 +280,7 @@ export function buildBootstrapSteps(ctx = {}) {
   if (!varsOnly && !hubOnly) {
     steps.push({
       id: 'bs-scaffold',
-      label: 'Scaffold component playbooks',
+      label: 'Scaffolding component playbooks',
       detail: 'bootstrap_generate_playbook_repo writes playbooks/ for selected components',
       kind: 'bootstrap',
     });
@@ -323,7 +329,7 @@ export function buildBootstrapSteps(ctx = {}) {
   if (ctx.gitAutoPush === true && gitUrl) {
     steps.push({
       id: 'bs-git',
-      label: 'Git push bootstrap repo',
+      label: 'Pushing Bootstrap repository to Git',
       detail: `${gitUrl}  ·  branch ${gitBranch}`,
       kind: 'bootstrap',
     });
@@ -335,6 +341,16 @@ export function buildBootstrapSteps(ctx = {}) {
         kind: 'bootstrap',
       });
     }
+  } else if (ctx.showGitSkipped === true) {
+    steps.push({
+      id: 'bs-git',
+      label: 'Pushing Bootstrap repository to Git',
+      detail: gitUrl
+        ? `Git auto-push is off for this run (${gitUrl})`
+        : 'Git auto-push is off or no repository URL is configured',
+      kind: 'bootstrap',
+      gitOutcome: 'skipped'
+    });
   }
 
   if (usingAap && !hubOnly) {
@@ -351,7 +367,7 @@ export function buildBootstrapSteps(ctx = {}) {
   if (usingAap === false && ctx.includePlaybookExecution === true) {
     steps.push({
       id: 'bs-playbooks',
-      label: 'Execute selected playbooks',
+      label: 'Executing selected playbooks',
       detail: 'Local ansible-playbook runs for selected generated playbooks (No AAP)',
       kind: 'playbooks',
     });
@@ -480,6 +496,7 @@ export function layoutWorkflowLayers(graph) {
 }
 
 const BOOTSTRAP_TASK_TOTALS = {
+  'bs-workspace': 2,
   'bs-cluster-prep': 40,
   'bs-preflight': 4,
   'bs-env': 36,
@@ -497,6 +514,7 @@ export const WORKFLOW_GROUP_AAP_INSTALL = 'AAP install';
 
 /** Bootstrap rows an Install AAP run actually uses. */
 const INSTALL_AAP_BOOTSTRAP_STEP_IDS = new Set([
+  'bs-workspace',
   'bs-preflight',
   'bs-env',
   'bs-cluster-prep',
@@ -615,6 +633,9 @@ function classifyActivity(header, rows) {
     return 'bs-sync';
   }
   if (/(?:^|[^a-z])git push|push generated (?:repo|playbooks)/i.test(text)) return 'bs-git';
+  if (/preparing workspace|create(?:d)? workspace|bootstrap workspace|clone bootstrap|mkdir.*workspace/i.test(text)) {
+    return 'bs-workspace';
+  }
   if (/writing preflight json/i.test(text)) return 'bs-preflight';
   if (/bootstrap_generate_env_vars/i.test(text)) return 'bs-env';
   if (/bootstrap_generate_playbook_repo/i.test(text)) return 'bs-scaffold';
@@ -664,7 +685,7 @@ export function resolveApplicableBootstrapSteps(ctx = {}) {
     return [
       {
         id: 'bs-playbooks',
-        label: 'Execute selected playbooks',
+        label: 'Executing selected playbooks',
         detail: 'Local ansible-playbook runs for selected generated playbooks (No AAP)',
         kind: 'playbooks'
       }
@@ -675,7 +696,9 @@ export function resolveApplicableBootstrapSteps(ctx = {}) {
     ...ctx,
     clusterPrepDuringBootstrap: usingAap && ctx.clusterPrepDuringBootstrap === true,
     includePlaybookExecution: !usingAap && !simulation && phase === 'session',
-    gitAutoPush: simulation ? false : ctx.gitAutoPush === true
+    gitAutoPush: simulation ? false : ctx.gitAutoPush === true,
+    // Surface Git as Skipped when auto-push is off so a finished run never leaves it Pending.
+    showGitSkipped: !simulation && ctx.gitAutoPush !== true
   };
 
   let steps = buildBootstrapSteps(planCtx).filter((step) => step.id !== 'bs-launch');
@@ -707,6 +730,7 @@ export function bootstrapWorkflowRows(preflight = {}, ctx = {}) {
       label: step.label,
       detail: step.detail,
       kind: step.kind || 'bootstrap',
+      ...(step.gitOutcome ? { gitOutcome: step.gitOutcome } : {}),
       ...(installAap ? { group: WORKFLOW_GROUP_BOOTSTRAP } : {}),
       expected: BOOTSTRAP_TASK_TOTALS[step.id] || 8,
     })),
@@ -802,6 +826,15 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
         statusLabel: SIMULATION_SKIPPED_LABEL
       };
     }
+    // Explicit Git-off rows must never stay Pending after a finished workflow.
+    if (row.id === 'bs-git' && row.gitOutcome === 'skipped') {
+      return {
+        ...row,
+        state: 'skipped',
+        percent: 0,
+        statusLabel: 'Skipped'
+      };
+    }
     if (row.id === 'bs-playbooks') {
       let state = 'pending';
       if (playbookExec === 'running' || (running && currentId === 'bs-playbooks')) state = 'running';
@@ -811,17 +844,18 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
       else if (started.has('bs-playbooks') && failed) state = 'failed';
       else if (started.has('bs-playbooks') && complete) state = 'done';
       const doneLabel = simulation ? SIMULATION_GENERATED_LABEL : 'Complete';
+      const statusLabel = state === 'done'
+        ? doneLabel
+        : state === 'running'
+          ? (opts.playbookProgressLabel || 'Running')
+          : state === 'failed'
+            ? 'Failed'
+            : 'Pending';
       return {
         ...row,
         state,
         percent: stepPercent(state, Math.max(seen[row.id] || 0, state === 'done' ? row.expected : 0), row.expected),
-        statusLabel: state === 'done'
-          ? doneLabel
-          : state === 'running'
-            ? 'Running'
-            : state === 'failed'
-              ? 'Failed'
-              : 'Pending'
+        statusLabel
       };
     }
     const did = started.has(row.id);
@@ -837,18 +871,38 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
       // Prior generation finished; keep Complete while playbooks run (session view).
       state = 'done';
     }
+    // Workspace is complete once later generation stages have evidence.
+    if (
+      row.id === 'bs-workspace'
+      && state === 'pending'
+      && (started.has('bs-preflight') || started.has('bs-env') || started.has('bs-scaffold')
+        || ((complete || playbookActive) && recap))
+    ) {
+      state = 'done';
+    }
     const doneLabel = simulation ? SIMULATION_GENERATED_LABEL : 'Complete';
+    let statusLabel = state === 'done'
+      ? doneLabel
+      : state === 'running'
+        ? 'Running'
+        : state === 'failed'
+          ? 'Failed'
+          : 'Pending';
+    // Finished workflows: Git without push evidence is Not verified, never Pending.
+    if (
+      row.id === 'bs-git'
+      && state === 'pending'
+      && (complete || failed || playbookActive)
+      && !simulation
+    ) {
+      state = 'skipped';
+      statusLabel = 'Not verified';
+    }
     return {
       ...row,
       state,
       percent: stepPercent(state, seen[row.id], row.expected),
-      statusLabel: state === 'done'
-        ? doneLabel
-        : state === 'running'
-          ? 'Running'
-          : state === 'failed'
-            ? 'Failed'
-            : 'Pending'
+      statusLabel
     };
   });
 

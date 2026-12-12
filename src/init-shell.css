@@ -1821,6 +1821,72 @@ form.ado-init-column-form.pf-v6-c-form {
   color: #ff6b6b;
 }
 
+.ado-exec-results-panel {
+  margin-top: 12px;
+  padding: 12px 14px;
+  border-radius: 6px;
+  border: 1px solid #bde5b8;
+  background: rgba(62, 134, 53, 0.08);
+}
+
+.ado-exec-results-panel.tone-danger {
+  border-color: #f9d0c4;
+  background: rgba(201, 25, 11, 0.08);
+}
+
+.ado-exec-results-panel.tone-warning {
+  border-color: #f9e0a2;
+  background: rgba(240, 171, 0, 0.1);
+}
+
+.ado-exec-results-headline {
+  font-size: 16px;
+  font-weight: 700;
+  color: #3e8635;
+}
+
+.ado-exec-results-panel.tone-danger .ado-exec-results-headline {
+  color: #c9190b;
+}
+
+.ado-exec-results-panel.tone-warning .ado-exec-results-headline {
+  color: #795600;
+}
+
+.ado-exec-results-subtitle {
+  margin-top: 2px;
+  font-size: 12px;
+  color: #6a6e73;
+}
+
+.ado-exec-results-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 16px;
+  margin-top: 10px;
+}
+
+.ado-exec-results-stat-value {
+  font-size: 22px;
+  font-weight: 700;
+  line-height: 1.1;
+}
+
+.ado-exec-results-stat.tone-success .ado-exec-results-stat-value { color: #3e8635; }
+.ado-exec-results-stat.tone-danger .ado-exec-results-stat-value { color: #c9190b; }
+
+.ado-exec-results-stat-label {
+  font-size: 12px;
+  color: #6a6e73;
+}
+
+.ado-exec-results-notes {
+  margin: 10px 0 0;
+  padding-left: 18px;
+  font-size: 12px;
+  color: #6a6e73;
+}
+
 .ado-exec-summary-playbooks {
   margin-top: 12px;
 }

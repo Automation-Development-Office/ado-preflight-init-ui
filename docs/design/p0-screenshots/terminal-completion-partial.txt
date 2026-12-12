@@ -1,0 +1,32 @@
+
+════════════════════════════════════════
+
+! ADO EXECUTION COMPLETED WITH FAILURES
+
+════════════════════════════════════════
+
+Operation:    Configure OpenShift
+Environment:  dev
+Mode:         Local / No AAP
+Duration:     35 seconds
+
+[PASS] Configure Console Banner
+       OK: 21 | Changed: 2 | Failed: 0
+
+[PASS] Configure Admin HTPasswd User
+       OK: 37 | Changed: 3 | Failed: 0
+
+[FAIL] Install NFS CSI Storage
+       OK: 4 | Changed: 0 | Failed: 1
+
+Playbooks selected: 3
+Playbooks passed:   2
+Playbooks failed:   1
+Tasks changed:      5
+Git push:           Not verified
+
+Some playbooks passed and some failed. See details above.
+
+Exit code 0 is not claimed; NFS CSI failed after two playbooks passed.
+
+[exit code 2]

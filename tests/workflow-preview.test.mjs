@@ -126,7 +126,10 @@ localhost                  : ok=20   changed=4    unreachable=0    failed=0
   assert.ok(!active.some((r) => r.id === 'bs-apply'));
   const skipped = simulationSkippedLabels(marked);
   assert.ok(skipped.includes('Apply Contoller objects'));
-  assert.ok(skipped.includes('Git push bootstrap repo'));
+  assert.ok(
+    skipped.includes('Pushing Bootstrap repository to Git')
+    || skipped.includes('Git push bootstrap repo')
+  );
 });
 
 test('live progress still marks Contoller apply complete when it actually ran', () => {

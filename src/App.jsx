@@ -15,6 +15,7 @@ import {
 import {
   resolveWorkflowExecutionPhase,
   resolveWorkflowProgressBadge,
+  resolveWorkflowTerminalBadgeLabel,
   summarizeApplicableStageProgress,
   WORKFLOW_PROGRESS_BADGE_LABEL
 } from './consoleWorkflowPlan.mjs';
@@ -26,6 +27,7 @@ import {
   appendConsoleRunBanner,
   buildConsoleFailureSummary,
   buildFailureAssistantAsk,
+  expandPlaybookWorkflowRows,
   formatFailureDiagnosticsText,
   formatFailureSummaryText,
   freezeWorkflowSnapshot,
@@ -35,6 +37,22 @@ import {
   workflowSnapshotGenerationRunId,
   workflowSnapshotIdentity
 } from './consoleRunProgress.mjs';
+import {
+  appendExecutionCompletionSummary,
+  buildExecutionCompletionSummary,
+  buildExecutionResultsPanelModel,
+  logHasExecutionCompletionSummary
+} from './executionCompletionSummary.mjs';
+import {
+  applyBannerStateStepOptions,
+  bannerActionHelp,
+  normalizeBannerState
+} from './consoleBannerState.mjs';
+import {
+  assessNfsCsiChartAvailability,
+  NFS_CSI_DEFAULT_CHART_VERSION,
+  normalizeNfsCsiChartVersion
+} from './nfsCsiChartAvailability.mjs';
 import {
   activeRunExitCode,
   bootstrapRunStartBlocked,
@@ -3403,6 +3421,12 @@ function App() {
     rwxEvidence: []
   });
   const [nfsVersionSelectOpen, setNfsVersionSelectOpen] = useState(false);
+  const [nfsCsiChartCatalog, setNfsCsiChartCatalog] = useState({
+    versions: [NFS_CSI_DEFAULT_CHART_VERSION],
+    loading: false,
+    error: '',
+    custom: null
+  });
   const [grafanaPrometheusLookup, setGrafanaPrometheusLookup] = useState({});
   const [catalogOperatorLookup, setCatalogOperatorLookup] = useState({
     loading: false,
@@ -3665,6 +3689,34 @@ function App() {
     };
     window.addEventListener('ado-goto-install-review', goReview);
     return () => window.removeEventListener('ado-goto-install-review', goReview);
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    setNfsCsiChartCatalog((prev) => ({ ...prev, loading: true, error: '' }));
+    fetch('/api/nfs-csi/charts')
+      .then((r) => r.json().catch(() => ({})))
+      .then((body) => {
+        if (cancelled) return;
+        const versions = Array.isArray(body.versions) && body.versions.length
+          ? body.versions.map(normalizeNfsCsiChartVersion).filter(Boolean)
+          : [NFS_CSI_DEFAULT_CHART_VERSION];
+        setNfsCsiChartCatalog((prev) => ({
+          ...prev,
+          versions,
+          loading: false,
+          error: body.ok === false ? (body.error || 'Unable to list bundled charts') : ''
+        }));
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setNfsCsiChartCatalog((prev) => ({
+          ...prev,
+          loading: false,
+          error: err?.message || 'Unable to list bundled charts'
+        }));
+      });
+    return () => { cancelled = true; };
   }, []);
 
   useEffect(() => {
@@ -7758,6 +7810,28 @@ function App() {
               })
             );
           }
+          const chartVersion = normalizeNfsCsiChartVersion(
+            payload.openshift.nfs_driver_version || NFS_CSI_DEFAULT_CHART_VERSION
+          );
+          payload.openshift.nfs_driver_version = chartVersion;
+          // Custom uploads are never execution-ready until collection consumes nfs_chart_path.
+          const chartAvailability = assessNfsCsiChartAvailability({
+            requestedVersion: chartVersion,
+            bundledVersions: nfsCsiChartCatalog.versions || [],
+            customChartOk: Boolean(
+              nfsCsiChartCatalog.custom?.ok
+              && normalizeNfsCsiChartVersion(nfsCsiChartCatalog.custom?.version) === chartVersion
+            ),
+            customChartConsumable: false,
+            customMeta: nfsCsiChartCatalog.custom,
+            disconnected: true
+          });
+          if (!chartAvailability.available) {
+            throw new Error(
+              chartAvailability.blocker?.detail
+              || `Required Helm chart csi-driver-nfs-${chartVersion}.tgz is unavailable.`
+            );
+          }
         } else {
           delete payload.openshift.install_nfs_during_bootstrap;
           delete payload.openshift.nfs_server;
@@ -9989,6 +10063,11 @@ function App() {
       }
     }
     const rawStepOptions = overrides.step_options ?? componentStepOptions;
+    const bannerAwareStepOptions = applyBannerStateStepOptions(rawStepOptions, {
+      bannerState: data.openshift?.banner_state,
+      planSteps: (overrides.planSteps || componentPlan?.steps || []),
+      selectedStepIds: Array.isArray(steps) ? steps : []
+    });
     let formFingerprintDigest = '';
     try {
       formFingerprintDigest = configurationFingerprintDigest(buildPreflightPayload());
@@ -10005,7 +10084,7 @@ function App() {
       values: overrides.values ?? componentValues,
       form_vars: overrides.form_vars ?? formVars,
       extra_args: String(overrides.extra_args ?? effectiveAnsibleExtraArgs()),
-      step_options: expandStepOptionsForRunner(rawStepOptions),
+      step_options: expandStepOptionsForRunner(bannerAwareStepOptions),
       formFingerprintDigest,
       expectedFingerprintDigest,
       expectedRunId: bootstrapRunMeta?.runId
@@ -10895,6 +10974,42 @@ function App() {
           if (!outcome.componentDeployed && status === 'complete') {
             setComponentRunError(outcome.message);
           }
+        }
+        if (['complete', 'failed', 'interrupted', 'cancelled'].includes(status)) {
+          setPreview((prev) => {
+            const base = String(prev || '');
+            if (logHasExecutionCompletionSummary(base)) return base;
+            const gitRow = snapRows.find((row) => row.id === 'bs-git');
+            const gitPush = gitRow?.state === 'done' ? 'complete'
+              : gitRow?.statusLabel === 'Skipped' || gitRow?.gitOutcome === 'skipped' ? 'skipped'
+                : gitRow?.statusLabel === 'Not verified' ? 'not-verified'
+                  : (data.git?.auto_push === true ? 'not-verified' : 'skipped');
+            const notes = [];
+            if (data.openshift?.nfs_create_test_pvc !== true
+              && ((data.component_options?.openshift || []).includes('storage_class')
+                || (data.component_options?.openshift || []).includes('nfs_csi'))) {
+              notes.push('NFS sample PVC validation was not requested.');
+            }
+            if (gitPush === 'not-verified' || gitPush === 'skipped') {
+              notes.push(gitPush === 'skipped'
+                ? 'Git push was skipped for this execution.'
+                : 'Git push was not verified.');
+            }
+            return appendExecutionCompletionSummary(base, {
+              operation: preferredOperation === 'configure-openshift'
+                ? 'Configure OpenShift'
+                : (preferredOperation || 'ADO Bootstrap'),
+              environment: data.environment || data.env || '—',
+              mode: data.aap?.enabled === false ? 'Local / No AAP' : 'Using AAP',
+              duration: bootstrapRuntime || '',
+              exitCode: status === 'complete' ? 0 : (status === 'failed' ? 1 : null),
+              status,
+              gitPush,
+              notes,
+              cancelled: status === 'cancelled',
+              interrupted: status === 'interrupted'
+            });
+          });
         }
       }
       // Install AAP: grey Run Bootstrap only until the next job finishes.
@@ -17959,19 +18074,22 @@ replace: console=tty0`}</pre>
       <GridItem span={6}>
         <FormGroup label={labelWithHelp(
           'Banner action',
-          'add — create a new ADO banner for this text (default; leaves other ADO banners). '
-          + 'update — delete all ADO-managed banners, then create one replacement. '
-          + 'delete — remove all ADO-managed banners (label/prefix ado-banner).'
+          bannerActionHelp(data.openshift.banner_state || 'add')
         )}>
           <select
-            value={data.openshift.banner_state || 'add'}
-            onChange={e => set('openshift.banner_state', e.target.value)}
+            value={normalizeBannerState(data.openshift.banner_state || 'add')}
+            onChange={e => set('openshift.banner_state', normalizeBannerState(e.target.value))}
             style={{ width: '100%', height: '36px' }}
+            data-testid="console-banner-action"
           >
-            <option value="add">Add (keep existing ADO banners)</option>
-            <option value="update">Update (replace all ADO banners)</option>
-            <option value="delete">Delete (remove all ADO banners)</option>
+            <option value="add">Add new</option>
+            <option value="update">Replace/Update</option>
+            <option value="delete">Remove</option>
           </select>
+          <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '6px' }}>
+            {bannerActionHelp(data.openshift.banner_state || 'add')}
+            {' '}Unrelated ConsoleNotifications are never modified.
+          </div>
         </FormGroup>
       </GridItem>
 
@@ -18191,23 +18309,137 @@ replace: console=tty0`}</pre>
           );
         })()}
       </GridItem>
-      <GridItem span={3}>
-        <FormGroup
-          label={labelWithHelp('CSI chart version', openshiftHelp.nfsDriverVersion, 'openshift.nfs_driver_version')}
-        >
-          <TextInput
-            id="field-openshift-nfs-driver-version"
-            data-testid="nfs-csi-chart-version"
-            data-field-path="openshift.nfs_driver_version"
-            value={data.openshift.nfs_driver_version || '4.11.0'}
-            onChange={(_, v) => set('openshift.nfs_driver_version', v)}
-            placeholder="4.11.0"
-          />
-          <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '6px' }}>
-            Leave <code>4.11.0</code> unless you know the chart version to use or have a matching chart to provide.
-            Do not confuse this with NFS protocol (v3 / v4).
-          </div>
-        </FormGroup>
+      <GridItem span={6}>
+        {(() => {
+          const requested = normalizeNfsCsiChartVersion(
+            data.openshift.nfs_driver_version || NFS_CSI_DEFAULT_CHART_VERSION
+          );
+          const bundled = nfsCsiChartCatalog.versions || [];
+          const customValidated = Boolean(
+            nfsCsiChartCatalog.custom?.ok
+            && normalizeNfsCsiChartVersion(nfsCsiChartCatalog.custom?.version) === requested
+          );
+          const availability = assessNfsCsiChartAvailability({
+            requestedVersion: requested,
+            bundledVersions: bundled,
+            customChartOk: customValidated,
+            // Collection cannot consume openshift.nfs_chart_path yet — never clear the blocker.
+            customChartConsumable: false,
+            customMeta: nfsCsiChartCatalog.custom,
+            disconnected: true
+          });
+          const options = [...bundled];
+          if (requested && !options.includes(requested)) options.push(requested);
+          return (
+            <FormGroup
+              label={labelWithHelp('CSI Helm chart version', openshiftHelp.nfsDriverVersion, 'openshift.nfs_driver_version')}
+            >
+              <select
+                id="field-openshift-nfs-driver-version"
+                data-testid="nfs-csi-chart-version"
+                data-field-path="openshift.nfs_driver_version"
+                value={requested}
+                onChange={(e) => set('openshift.nfs_driver_version', normalizeNfsCsiChartVersion(e.target.value))}
+                style={{ width: '100%', height: '36px' }}
+              >
+                {options.map((ver) => (
+                  <option key={ver} value={ver}>
+                    {ver}{bundled.includes(ver) ? ' (bundled)' : ' (not bundled)'}
+                  </option>
+                ))}
+              </select>
+              <div
+                data-testid="nfs-csi-chart-availability"
+                style={{
+                  marginTop: '6px',
+                  fontSize: '12px',
+                  color: availability.available ? '#3e8635' : '#c9190b'
+                }}
+              >
+                {availability.available
+                  ? (availability.source === 'custom'
+                    ? `Custom Helm chart validated for ${requested}.`
+                    : `Bundled Helm chart available (csi-driver-nfs-${requested}.tgz).`)
+                  : (availability.blocker?.title || 'Required Helm chart is unavailable')}
+              </div>
+              {!availability.available && (
+                <div style={{ color: '#c9190b', fontSize: '12px', marginTop: '4px' }} data-testid="nfs-csi-chart-blocker">
+                  {availability.blocker?.detail
+                    || 'Select an available bundled version or upload a matching Helm chart. Disconnected execution cannot continue.'}
+                </div>
+              )}
+              <div style={{ marginTop: '8px' }}>
+                <input
+                  type="file"
+                  accept=".tgz,.tar.gz,application/gzip"
+                  data-testid="nfs-csi-chart-upload"
+                  onChange={async (event) => {
+                    const file = event.target.files?.[0];
+                    event.target.value = '';
+                    if (!file) return;
+                    try {
+                      const bytes = await file.arrayBuffer();
+                      const res = await fetch(
+                        `/api/nfs-csi/charts/upload?expectedVersion=${encodeURIComponent(requested)}`,
+                        {
+                          method: 'POST',
+                          headers: {
+                            'Content-Type': 'application/gzip',
+                            'X-Filename': file.name || 'csi-driver-nfs.tgz'
+                          },
+                          body: bytes
+                        }
+                      );
+                      const json = await res.json().catch(() => ({}));
+                      if (!res.ok || json.ok === false) {
+                        setNfsCsiChartCatalog((prev) => ({
+                          ...prev,
+                          custom: { ok: false, error: json.error || 'Chart upload failed' }
+                        }));
+                        set('openshift.nfs_chart_path', '');
+                        return;
+                      }
+                      setNfsCsiChartCatalog((prev) => ({
+                        ...prev,
+                        custom: {
+                          ok: true,
+                          version: json.version,
+                          name: json.name,
+                          stagedPath: json.stagedPath || ''
+                        }
+                      }));
+                      if (json.version) set('openshift.nfs_driver_version', json.version);
+                      if (json.stagedPath) set('openshift.nfs_chart_path', json.stagedPath);
+                    } catch (err) {
+                      setNfsCsiChartCatalog((prev) => ({
+                        ...prev,
+                        custom: { ok: false, error: err?.message || 'Chart upload failed' }
+                      }));
+                    }
+                  }}
+                />
+                <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
+                  Optional Chart.yaml check only. A custom upload does <strong>not</strong> clear the
+                  disconnected blocker until the collection maps <code>openshift.nfs_chart_path</code>
+                  to <code>ocp_nfs_storage_chart_path</code>. Prefer a bundled version.
+                  NFS protocol version stays independent of this Helm chart version.
+                </div>
+                {customValidated && !availability.available && (
+                  <div
+                    style={{ color: '#795600', fontSize: '12px', marginTop: '4px' }}
+                    data-testid="nfs-csi-chart-upload-not-consumable"
+                  >
+                    Custom chart validated for {requested}, but execution remains blocked until
+                    collection consumption is approved and shipped.
+                  </div>
+                )}
+                {nfsCsiChartCatalog.custom?.ok === false && (
+                  <div style={{ color: '#c9190b', fontSize: '12px' }}>{nfsCsiChartCatalog.custom.error}</div>
+                )}
+              </div>
+            </FormGroup>
+          );
+        })()}
       </GridItem>
       <GridItem span={6}>
         <FormGroup>
@@ -27006,13 +27238,23 @@ ${vaultYaml}
       lastBootstrapResult
     })
   });
-  const workflowRows = resolveDisplayedWorkflowRows({
+  const workflowRowsBase = resolveDisplayedWorkflowRows({
     liveRows: liveWorkflowRows,
     snapshot: submittedConsoleView.consoleWorkflowSnapshot,
     isRunning: consoleBootstrapStatus === BOOTSTRAP_STATUS.running
       || bootstrapStatus === BOOTSTRAP_STATUS.running
       || consolePlaybookStatus === 'running',
     currentIdentity: workflowSnapshotCurrentIdentity
+  });
+  const selectedPlaybookStepsForProgress = (Array.isArray(componentSteps) ? componentSteps : [])
+    .map((id) => {
+      const step = (consoleComponentPlan?.steps || []).find((s) => s.id === id);
+      return step || { id, playbook: id };
+    });
+  const workflowRows = expandPlaybookWorkflowRows(workflowRowsBase, {
+    selectedSteps: selectedPlaybookStepsForProgress,
+    logText: consoleWorkflowLog,
+    playbookExecutionStatus: consolePlaybookStatus
   });
   const workflowSkippedLabels = simulationSkippedLabels(workflowRows);
   const workflowStageSummary = summarizeApplicableStageProgress(workflowRows);
@@ -27055,13 +27297,15 @@ ${vaultYaml}
     playbookExecutionStatus: consolePlaybookStatus,
     presentedBootstrapStatus
   });
-  const workflowBadgeLabel = workflowBadge === 'failed' && consoleResultLabel === 'Partial Failure'
-    ? 'Partial Failure'
-    : (
-      workflowBadge === 'complete' && workflowSkippedLabels.length
-        ? 'Complete (local only)'
-        : (WORKFLOW_PROGRESS_BADGE_LABEL[workflowBadge] || 'Ready')
-    );
+  const workflowBadgeLabel = resolveWorkflowTerminalBadgeLabel({
+    badge: workflowBadge,
+    consoleResultLabel,
+    playbookFailed: consolePlaybookCounts.failed
+  }) || (
+    workflowBadge === 'complete' && workflowSkippedLabels.length
+      ? 'Completed successfully (local only)'
+      : (WORKFLOW_PROGRESS_BADGE_LABEL[workflowBadge] || 'Ready')
+  );
 
 
   const handleInstallConsoleSnapshot = useCallback((snap) => {
@@ -27218,6 +27462,44 @@ ${vaultYaml}
     });
     if (!staleOrHidden && playbookRecapRows.length > 0) {
       summaryModel.playbookResults = playbookRecapRows;
+    }
+    if (
+      !staleOrHidden
+      && (consolePlaybookStatus === 'complete' || consolePlaybookStatus === 'failed'
+        || presentedBootstrapStatus === 'complete' || presentedBootstrapStatus === 'failed')
+      && (playbookRecapRows.length > 0 || consolePlaybooksOnce)
+    ) {
+      const gitRow = workflowRows.find((row) => row.id === 'bs-git');
+      const gitPush = gitRow?.state === 'done' ? 'complete'
+        : gitRow?.statusLabel === 'Skipped' || gitRow?.gitOutcome === 'skipped' ? 'skipped'
+          : gitRow?.statusLabel === 'Not verified' ? 'not-verified'
+            : (data.git?.auto_push === true ? 'not-verified' : 'skipped');
+      const notes = [];
+      if (data.openshift?.nfs_create_test_pvc !== true
+        && ((data.component_options?.openshift || []).includes('storage_class')
+          || (data.component_options?.openshift || []).includes('nfs_csi'))) {
+        notes.push('NFS sample PVC validation was not requested.');
+      }
+      if (gitPush === 'skipped') notes.push('Git push was skipped for this execution.');
+      if (gitPush === 'not-verified') notes.push('Git push was not verified.');
+      const completion = buildExecutionCompletionSummary({
+        logText: consoleWorkflowLog,
+        operation: consoleSummary.selectionLabel || preferredOperation || 'ADO Bootstrap',
+        environment: data.environment || data.env || '—',
+        mode: data.aap?.enabled === false ? 'Local / No AAP' : 'Using AAP',
+        duration: bootstrapRuntime || '',
+        exitCode: activeRunExitCode({
+          bootstrapStatus: consoleBootstrapStatus,
+          lastBootstrapResult,
+          activeRunId: bootstrapRunMeta?.runId || null
+        }),
+        status: consolePlaybookStatus === 'failed' || presentedBootstrapStatus === 'failed'
+          ? 'failed'
+          : 'complete',
+        gitPush,
+        notes
+      });
+      summaryModel.resultsPanel = buildExecutionResultsPanelModel(completion);
     }
     return summaryModel;
   })();
@@ -32097,14 +32379,26 @@ ${vaultYaml}
                               {row.group}
                             </li>
                           )}
-                          <li className={`is-${row.state}`} title={row.detail || row.label}>
+                          <li
+                            className={`is-${row.state}${row.kind === 'playbook' ? ' is-playbook-child' : ''}`}
+                            title={row.detail || row.label}
+                            data-row-id={row.id}
+                            style={row.kind === 'playbook' ? { paddingLeft: 22 } : undefined}
+                          >
                             <span className="ado-workflow-mark" aria-hidden="true">
                               {row.state === 'done' ? '✓' : row.state === 'failed' ? '!' : row.state === 'skipped' ? '–' : row.state === 'running' ? '◌' : '○'}
                             </span>
-                            <span className="ado-workflow-name">{row.label}</span>
+                            <span className="ado-workflow-name">
+                              {row.label}
+                              {row.detail && row.state === 'running' ? (
+                                <span className="ado-workflow-detail" style={{ display: 'block', fontSize: 12, opacity: 0.85 }}>
+                                  {row.detail}
+                                </span>
+                              ) : null}
+                            </span>
                             <span className="ado-workflow-status-label">
                               {row.state === 'skipped'
-                                ? SIMULATION_SKIPPED_LABEL
+                                ? (row.statusLabel || SIMULATION_SKIPPED_LABEL)
                                 : (row.statusLabel || (row.state === 'done' ? 'Complete' : row.state === 'failed' ? 'Failed' : row.state === 'running' ? 'Running' : 'Pending'))}
                             </span>
                           </li>
