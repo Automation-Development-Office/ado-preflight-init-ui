@@ -126,24 +126,50 @@ async function toStep6FromConfigureOpenShift(page) {
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });
 }
+/** Focused runs label exit 0 as Succeeded; legacy wizard uses Complete. Both are terminal success. */
+const TERMINAL_SUCCESS = /^(Complete|Succeeded)$/;
+
 async function completeRun(page) {
   await expect(runButton(page)).toBeEnabled();
   await runButton(page).click();
   await expect.poll(async () => (await harness.state()).accepted.length).toBeGreaterThan(0);
   await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
-  await expect(summary(page)).toHaveAttribute('data-state', 'Complete', { timeout: 15_000 });
+  await expect(summary(page)).toHaveAttribute('data-state', TERMINAL_SUCCESS, { timeout: 15_000 });
 }
 const bodyText = (page) => page.locator('body').innerText();
 
+/**
+ * Focused Step 6 shows a finished prior run as PreviousRunHistory (C4), not the legacy
+ * PriorRunNotice expand/compare panel. Legacy wizard still uses prior-run-notice.
+ */
+async function expectFocusedPriorHistory(page, { runId = 'harness-run-1', outcome = /Succeeded/i } = {}) {
+  const history = page.getByTestId('previous-run-history');
+  await expect(history).toBeVisible({ timeout: 15_000 });
+  await expect(history).toContainText(/Previous run/i);
+  await expect(history).toContainText(outcome);
+  await expect(history).toContainText(runId);
+  await expect(history).toContainText(/History only/i);
+  await expect(page.getByTestId('prior-run-notice')).toHaveCount(0);
+  return history;
+}
+
 /** The whole page must agree there is no previous run in the draft's state. */
 async function expectDraftOnly(page, { previousRunId = 'harness-run-1', bannerInDraft = false } = {}) {
-  await expect(summary(page)).not.toHaveAttribute('data-state', 'Complete');
+  await expect(summary(page)).not.toHaveAttribute('data-state', TERMINAL_SUCCESS);
   await expect(summary(page)).not.toContainText(previousRunId);
   await expect(page.getByTestId('bootstrap-config-stale')).toHaveCount(0);
   const text = await bodyText(page);
   expect(text).not.toMatch(/Configuration changed since this run started/i);
   if (!bannerInDraft) expect(text).not.toMatch(/Configure Console Banner/i);
   expect(text).not.toMatch(/Completed run/i);
+}
+
+async function fillIngressPems(page) {
+  const pems = page.getByPlaceholder('Paste PEM here, or choose a file above');
+  await expect(pems).toHaveCount(3, { timeout: 10_000 });
+  await pems.nth(0).fill(ingress.crt);
+  await pems.nth(1).fill(ingress.key);
+  await pems.nth(2).fill(ingress.crt);
 }
 
 /* ----------------------------------------------------------------- the tests */
@@ -184,7 +210,7 @@ for (const aap of [true, false]) {
     await expect(runButton(page)).toBeEnabled();
     await expect(runButton(page)).toContainText(/Run/i);
     await expect(runButton(page)).not.toContainText(/Run Selected Playbooks/i);
-    await expect(page.getByTestId('prior-run-notice')).toBeVisible();
+    await expectFocusedPriorHistory(page);
 
     // It runs the ingress configuration, and only that.
     await runButton(page).click();
@@ -192,7 +218,10 @@ for (const aap of [true, false]) {
     const second = (await harness.state()).accepted[1];
     expect(second.runId).toBe('harness-run-2');
     await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
-    await expect(summary(page)).toHaveAttribute('data-state', 'Complete', { timeout: 15_000 });
+    await expect(summary(page)).toHaveAttribute('data-state', TERMINAL_SUCCESS, { timeout: 15_000 });
+    // The second run is current; the first remains as focused prior-run history.
+    await expect(summary(page)).toContainText(/harness-run-2|Succeeded/i);
+    await expect(page.getByTestId('previous-run-history')).toContainText('harness-run-1');
     await expect(page.getByTestId('prior-run-notice')).toHaveCount(0);
   });
 }
@@ -208,39 +237,17 @@ test('the previous run stays available as history, in plain words, and the draft
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });
 
-  // Default: the draft, with a compact note about the earlier run.
-  const notice = page.getByTestId('prior-run-notice');
-  await expect(notice).toBeVisible();
-  await expect(notice).toContainText(/Previous run/i);
-  await expect(notice).toContainText('e2efocus');
-  await expect(notice).toContainText('e2e-dev');
-  await expect(notice).toContainText(/Completed/);
-  await expect(notice).toContainText(/Not run/);
-  const noticeText = await notice.innerText();
-  expect(noticeText).not.toMatch(/[{}\[\]]|"openshift"|component_options|fingerprint/i);
-
-  // The technical comparison is optional, in plain words, never raw JSON.
-  await notice.getByText('View changes').click();
-  const changes = page.getByTestId('prior-run-changes');
-  await expect(changes).toContainText(/Git branch/i);
-  await expect(changes).toContainText(/summit-connect/);
-  await expect(changes).toContainText(/removed Configure Console Banner|Console Banner/i);
-  expect(await changes.innerText()).not.toMatch(/[{}]|\["|component_options/);
-
-  // Open the earlier run on purpose: it is labelled as history and nothing can run from it.
-  await page.getByTestId('prior-run-view').click();
-  const banner = page.getByTestId('prior-run-history-banner');
-  await expect(banner).toBeVisible();
-  await expect(banner).toContainText(/viewing a previous run/i);
-  await expect(banner).toContainText(/haven.t been executed/i);
-  await expect(runButton(page)).toBeDisabled();
-  await expect(summary(page)).toContainText('harness-run-1');
-
-  // Back to the draft.
-  await page.getByTestId('prior-run-back').click();
-  await expect(page.getByTestId('prior-run-history-banner')).toHaveCount(0);
-  await expect(runButton(page)).toBeEnabled();
+  // Default: the draft, with focused prior-run history (plain words, never JSON).
+  const history = await expectFocusedPriorHistory(page);
+  await expect(summary(page)).toContainText('e2e-dev');
   await expect(summary(page)).not.toContainText('harness-run-1');
+  await expect(runButton(page)).toBeEnabled();
+  const historyText = await history.innerText();
+  expect(historyText).not.toMatch(/[{}\[\]]|"openshift"|component_options|fingerprint/i);
+  await expect(history).toContainText(/not the status of the request below/i);
+  // Draft stays the default: Run is enabled and summary does not present the prior run as current.
+  await expect(runButton(page)).toBeEnabled();
+  await expect(summary(page)).toHaveAttribute('data-state', /Reviewed and ready|Ready|Review needed/);
 });
 
 test('importing while a run is still executing keeps that run running and separate', async ({ page }) => {
@@ -268,7 +275,7 @@ test('importing while a run is still executing keeps that run running and separa
 
   // When it finishes it becomes history for the imported draft, and the draft can run.
   await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
-  await expect(page.getByTestId('prior-run-notice')).toBeVisible({ timeout: 15_000 });
+  await expectFocusedPriorHistory(page);
   await expectDraftOnly(page);
   await expect(runButton(page)).toBeEnabled();
 });
@@ -347,14 +354,16 @@ test('without an import: switching operations after a run also returns the conso
   await page.locator('#ocp-configure-console_banner').uncheck();
   await page.getByRole('tab', { name: /Networking/i }).click();
   await page.locator('#ocp-configure-update_default_ingress').check();
+  await fillIngressPems(page);
   await nextButton(page).click();
   await expect(continueButton(page)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('body')).not.toContainText(/Select at least one component or platform option/i);
+  await expect(continueButton(page)).toBeEnabled({ timeout: 20_000 });
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });
 
   await expectDraftOnly(page);
-  await expect(page.getByTestId('prior-run-notice')).toBeVisible();
+  await expectFocusedPriorHistory(page);
   await expect(runButton(page)).toBeEnabled();
   await expect(runButton(page)).not.toContainText(/Run Selected Playbooks|Launch Workflow/i);
 });
@@ -405,15 +414,12 @@ for (const aap of [true, false]) {
     await importFile(page, file);
     await toStep6FromConfigureOpenShift(page);
     await expectDraftOnly(page, { bannerInDraft: true });
-    await expect(page.getByTestId('prior-run-notice')).toBeVisible();
+    await expectFocusedPriorHistory(page);
     await expect(runButton(page)).toBeEnabled();
     expect((await harness.state()).accepted).toHaveLength(1);
 
-    // The earlier run is still reachable, and runs nothing.
-    await page.getByTestId('prior-run-view').click();
-    await expect(summary(page)).toContainText('harness-run-1');
-    await expect(runButton(page)).toBeDisabled();
-    await page.getByTestId('prior-run-back').click();
-    await expect(runButton(page)).toBeEnabled();
+    // Identical fingerprint still detaches: the draft can run; history names the earlier run id.
+    await expect(summary(page)).not.toContainText('harness-run-1');
+    await expect(page.getByTestId('previous-run-history')).toContainText('harness-run-1');
   });
 }

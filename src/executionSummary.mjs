@@ -170,7 +170,12 @@ export function buildExecutionSummary({
   let stateLabel;
   let tone;
   if (focused) {
-    if (phase !== 'none') {
+    // An in-flight Bootstrap must stay visible even after the focused review resets (import /
+    // new draft). Running is never history — see priorRunHistory.mjs.
+    if (RUNNING_STATUSES.includes(status)) {
+      stateLabel = LEGACY_STATE.running.label;
+      tone = LEGACY_STATE.running.tone;
+    } else if (phase !== 'none') {
       stateLabel = focusedInfo.phaseLabel;
       tone = focusedInfo.tone;
     } else {
@@ -192,10 +197,11 @@ export function buildExecutionSummary({
     : legacyTargets({ plannedSummary: legacy.plannedSummary, data, targetApiHost: legacy.targetApiHost });
 
   // Execution details belong to the current run only. A focused request that was not submitted has no
-  // run, even if an earlier run is still in memory; that run is shown as history instead.
+  // run, even if an earlier finished run is still in memory; that run is shown as history instead.
+  // An in-flight Bootstrap (status running) stays current even when the focused phase reset to none.
   const hasCurrentRun = Boolean(text(run.runId)) && (focused
     // While submitting, no run exists yet: any id in memory belongs to an earlier run.
-    ? phase !== 'none' && phase !== 'submitting'
+    ? ((phase !== 'none' && phase !== 'submitting') || RUNNING_STATUSES.includes(status))
     : (RUNNING_STATUSES.includes(status) || FINISHED_STATUSES.includes(status)));
   const running = RUNNING_STATUSES.includes(status);
   const timeText = hasCurrentRun ? text(running ? run.elapsed : run.runtime) : '';

@@ -662,11 +662,22 @@ test('handoff guard: a payload changed after verification (to run more, or anyth
   const token = issue(tokens, payload, VM_NO_GALAXY);
   const body = { ...payload, run_scope: VM_NO_GALAXY, review_token: token };
 
-  // A different payload re-enables the Galaxy operation that the reviewed scope excluded.
-  const reEnabled = await bootstrap.handle(body, { transform: (data) => ({ ...data, aap: { ...data.aap, galaxy_setup_enabled: true } }) });
+  // A different payload adds an OpenShift option the reviewed wizard plan did not include.
+  // (Re-enabling Galaxy under excludeActions: [Galaxy] is not drift — the reviewed scope still
+  // excludes it. Handoff uses the same execution scope as preparation.)
+  const reEnabled = await bootstrap.handle(body, {
+    transform: (data) => ({
+      ...data,
+      components: [...(data.components || []), 'openshift'],
+      component_options: { ...(data.component_options || {}), openshift: ['nfs_csi'] }
+    })
+  });
   assert.equal(reEnabled.status, 409);
   assert.equal(reEnabled.body.code, 'execution-plan-drift');
-  assert.ok(reEnabled.body.drift.some((d) => d.includes(GALAXY)), JSON.stringify(reEnabled.body.drift));
+  assert.ok(
+    reEnabled.body.drift.some((d) => /added:/.test(d) || /openshift|nfs/i.test(d)),
+    JSON.stringify(reEnabled.body.drift)
+  );
   assert.equal(tokens.consumedCount(), 0);
   assert.equal(bootstrap.engine.started.length, 0);
   assert.equal(bootstrap.runtime.running, false);

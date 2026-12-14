@@ -315,13 +315,22 @@ function signatureDrift(expected, actual) {
  * about to be persisted and run still has the engine and operations the review token was issued
  * for. Pure. Never returns the payload.
  *
+ * Re-resolves under the same execution scope the plan was prepared with (wizard or focused), so
+ * include/exclude boundaries stay in force. A wizard-only empty scope is only the fallback when
+ * no execution scope was attached (legacy callers).
+ *
  * @returns {{ok: true} | {ok: false, drift: string[]}}
  */
 export function verifyHandoff(plan, data) {
   if (!plan || !plan.finalPlan || !isPlainObject(data)) return { ok: false, drift: ['no-final-plan'] };
   try {
-    const asWizard = { mode: 'wizard', entry: null, includeActions: [], excludeActions: [] };
-    const actual = resolveRunPlan({ data: clonePlain(data), scope: asWizard, selection: 'strict' });
+    const handoffScope = plan.executionScope || {
+      mode: 'wizard',
+      entry: null,
+      includeActions: [],
+      excludeActions: []
+    };
+    const actual = resolveRunPlan({ data: clonePlain(data), scope: handoffScope, selection: 'strict' });
     const drift = signatureDrift(operationSignature(plan.finalPlan), operationSignature(actual));
     return drift.length === 0 ? { ok: true } : { ok: false, drift };
   } catch (error) {
@@ -343,11 +352,13 @@ function attachHidden(target, key, value) {
  *      selects a group, exclusions and dependencies applied to a copy, cluster-prep flags and
  *      hub-only flags written explicitly
  *   4. normalize that effective copy with the server's own normalization (`normalizePayload`)
- *   5. resolve the normalized copy again, and the result of normalizing it a second time (what
- *      a CLI replay does), and require the same engine and the same operations every time
+ *   5. resolve the normalized copy again (and a second normalize pass) under the **same**
+ *      execution scope as step 3 — wizard stays wizard; focused keeps include/exclude — and
+ *      require the same engine and the same operations every time
  *   6. the normalized copy is the final effective payload (never returned, never persisted)
  *
- * `plan.finalPlan` and `plan.preparedPayload` are non-enumerable. They hold credentials.
+ * `plan.finalPlan`, `plan.preparedPayload`, and `plan.executionScope` are non-enumerable.
+ * `finalPlan` / `preparedPayload` hold credentials.
  *
  * @returns {{ok: true, plan: object, scope: object, extraConflicts: object[]} | {ok: false, status: 400, body: object}}
  */
@@ -376,9 +387,10 @@ export function resolveScopedPlan({ payload, runScope, normalizeSelection, norma
       const expected = operationSignature(plan);
       const first = normalizePayload(clonePlain(plan.effectiveData));
       const second = normalizePayload(clonePlain(first));
-      const asWizard = { mode: 'wizard', entry: null, includeActions: [], excludeActions: [] };
-      const finalPlan = resolveRunPlan({ data: first, scope: asWizard, selection: 'strict' });
-      const replayPlan = resolveRunPlan({ data: second, scope: asWizard, selection: 'strict' });
+      // Same scope as the reviewed plan — never re-open a focused include/exclude set as a
+      // bare wizard. Wizard mode keeps mode: wizard with its own include/exclude.
+      const finalPlan = resolveRunPlan({ data: first, scope, selection: 'strict' });
+      const replayPlan = resolveRunPlan({ data: second, scope, selection: 'strict' });
       preparation.drift = signatureDrift(expected, operationSignature(finalPlan));
       const replayDrift = signatureDrift(expected, operationSignature(replayPlan));
       // The operation set must survive a second normalization. Cosmetic differences between the
@@ -388,6 +400,7 @@ export function resolveScopedPlan({ payload, runScope, normalizeSelection, norma
       preparation.consistent = preparation.drift.length === 0 && preparation.replayStable;
       attachHidden(plan, 'finalPlan', finalPlan);
       attachHidden(plan, 'preparedPayload', first);
+      attachHidden(plan, 'executionScope', scope);
     } catch (error) {
       // Do not echo the message: it could quote configuration.
       preparation.consistent = false;

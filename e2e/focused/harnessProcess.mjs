@@ -35,10 +35,15 @@ import { freePort, startPreflight } from '../../tests/helpers/preflightServer.mj
 import { loadServerFunctions } from '../../tests/helpers/serverFunctions.mjs';
 import { createReviewTokenService } from '../../src/reviewToken.mjs';
 import { previewRunScope, verifyRunScopeReview } from '../../src/runScopeContract.mjs';
-import { acceptAtBoundary, prepareExecution, serializePersistedPayload } from '../../src/executionAcceptance.mjs';
+import {
+  acceptAtBoundary,
+  prepareExecution,
+  serializePersistedPayload,
+  stripExecutionControlKeys
+} from '../../src/executionAcceptance.mjs';
 import { preparePayloadForExecution } from '../../src/preflightSecrets.mjs';
 import { resolveRunPlan } from '../../src/runPlan.mjs';
-import { bootstrapExecutionFingerprintDigest } from '../../src/bootstrapConfigIdentity.mjs';
+import { configurationFingerprintDigest } from '../../src/bootstrapRunState.mjs';
 import {
   findLatestAdoCollectionTar,
   listBundledNfsCsiChartsFromCollectionTar,
@@ -235,9 +240,12 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       return sendJson(res, accepted.status, accepted.body);
     }
     engine.runId = `harness-run-${engine.accepted.length + 1}`;
-    // Digest the prepared execution payload (same shape the UI fingerprints), not the
-    // raw POST wrapper (review_token / run_scope keys).
-    engine.fingerprintDigest = bootstrapExecutionFingerprintDigest(plain(data));
+    // Match production buildAcceptedRunSnapshot: fingerprint the submitted wizard body
+    // (control keys stripped), not the prepared/normalized execution payload. Digestion of
+    // prepared data falsely marked completed runs stale when only derived defaults differed.
+    engine.fingerprintDigest = configurationFingerprintDigest(
+      stripExecutionControlKeys(plain(body))
+    );
     engine.exitCode = null;
     const persisted = serializePersistedPayload(data);
     const replayed = normalizePayload(normalizePayload(JSON.parse(persisted)));
@@ -409,7 +417,9 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
         engine.outcome = 'running';
         engine.runId = `harness-playbooks-${engine.accepted.length + 1}`;
         try {
-          engine.fingerprintDigest = bootstrapExecutionFingerprintDigest(plain(body));
+          engine.fingerprintDigest = configurationFingerprintDigest(
+            stripExecutionControlKeys(plain(body))
+          );
         } catch {
           engine.fingerprintDigest = engine.fingerprintDigest || `harness-pb-${Date.now()}`;
         }

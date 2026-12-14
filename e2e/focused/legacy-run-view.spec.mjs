@@ -50,23 +50,36 @@ test('a run that was not followed by an edit stays the current run (no false "ea
   await expect(page.getByTestId('prior-run-notice')).toHaveCount(0);
 });
 
+/** Expand the collapsed prior-run notice so View changes / View previous run are interactable. */
+async function expandPriorRunNotice(page, testId = 'prior-run-notice') {
+  const notice = page.getByTestId(testId);
+  await expect(notice).toBeVisible({ timeout: 15_000 });
+  if ((await notice.getAttribute('data-expanded')) !== 'true') {
+    await notice.getByTestId('prior-run-notice-toggle').click();
+  }
+  await expect(notice).toHaveAttribute('data-expanded', 'true');
+  return notice;
+}
+
 test('an ordinary edit (AAP: skip TLS) hides the old run from the draft, names the part, and keeps the run reachable', async ({ page }) => {
   await finishedLegacyRun(page);
   await page.getByText('Platform Configuration', { exact: true }).first().click();
   await page.locator('#aap-skip-tls-general').check();
   await page.getByText('Bootstrap Execution', { exact: true }).first().click();
 
-  await expect(page.getByTestId('prior-run-notice')).toBeVisible();
+  const notice = await expandPriorRunNotice(page);
   await expect(summary(page)).not.toHaveAttribute('data-state', 'Complete');
   await page.getByTestId('prior-run-changes').locator('summary').click();
   await expect(page.getByTestId('prior-run-changes')).toContainText('AAP settings');
   // No value is shown in the notice.
-  await expect(page.getByTestId('prior-run-notice')).not.toContainText(/true|false/i);
+  await expect(notice).not.toContainText(/true|false/i);
 
   // The historical run is reachable and identified, and the way back works.
   await page.getByTestId('prior-run-view').click();
+  await expandPriorRunNotice(page, 'prior-run-history-banner');
   await expect(page.getByTestId('prior-run-back')).toBeVisible();
   await page.getByTestId('prior-run-back').click();
+  await expandPriorRunNotice(page);
   await expect(page.getByTestId('prior-run-view')).toBeVisible();
 });
 
@@ -75,7 +88,9 @@ test('View previous run survives a console control (Ansible verbosity) and only 
   await page.getByText('Platform Configuration', { exact: true }).first().click();
   await page.locator('#aap-skip-tls-general').check();
   await page.getByText('Bootstrap Execution', { exact: true }).first().click();
+  await expandPriorRunNotice(page);
   await page.getByTestId('prior-run-view').click();
+  await expandPriorRunNotice(page, 'prior-run-history-banner');
   await expect(page.getByTestId('prior-run-back')).toBeVisible();
 
   // Time passing alone does not close it.

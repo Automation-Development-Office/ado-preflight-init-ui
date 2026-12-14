@@ -137,7 +137,7 @@ test('apps domain: suggested from the API URL, and every character, paste, repla
   await apps.focus();
   await apps.pressSequentially('apps.dev.', { delay: 15 });
   await expect(apps).toHaveValue('apps.dev.');
-  await apps.pressSequentially('dev.example.com', { delay: 15 });
+  await apps.pressSequentially('example.com', { delay: 15 });
   await expect(apps).toHaveValue('apps.dev.example.com');
 
   // Paste over everything, then clear it.
@@ -168,11 +168,16 @@ test('apps domain: a manual value survives tabs and API URL changes; Reset to su
   await page.getByRole('tab', { name: /General/i }).click();
   await expect(appsField(page)).toHaveValue('apps.mine.example.test');
 
-  // The API URL changes after the override: the override stays.
-  await apiField(page).fill('https://api.other.example.test:6443');
-  await expect(appsField(page)).toHaveValue('apps.mine.example.test');
-
+  // Reset while still on the same API restores the suggestion.
   await page.getByTestId('apps-domain-reset').click();
+  await expect(appsField(page)).toHaveValue(SUGGESTED);
+  await expect(page.getByTestId('apps-domain-reset')).toHaveCount(0);
+
+  // Re-assert a manual override, then change clusters: a mismatched override is invalidated.
+  await appsField(page).fill('apps.mine.example.test');
+  await appsField(page).blur();
+  await expect(page.getByTestId('apps-domain-state')).toContainText(/Manual override/i);
+  await apiField(page).fill('https://api.other.example.test:6443');
   await expect(appsField(page)).toHaveValue('apps.other.example.test');
   await expect(page.getByTestId('apps-domain-reset')).toHaveCount(0);
 
@@ -225,8 +230,8 @@ test('detect from cluster: read only; fills a suggestion, offers (never forces) 
     await openConfigureOpenShift(page);
     const apps = appsField(page);
 
-    // The field holds a suggestion, so the cluster's own answer replaces it.
-    await expect(apps).toHaveValue('apps.cluster.example.com');
+    // IP API hosts have no api.<cluster> suggestion; infrastructure domain fills apps.example.com.
+    await expect(apps).toHaveValue('apps.example.com');
     await page.getByTestId('apps-domain-detect').click();
     await expect(page.getByTestId('apps-domain-detect-result')).toContainText(/Detected/i);
     await expect(apps).toHaveValue('apps.detected.example.test');

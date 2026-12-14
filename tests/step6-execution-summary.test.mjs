@@ -160,6 +160,19 @@ test('running: phase from the running workflow row, run id, elapsed time, last e
   assert.equal(model.review, null);
 });
 
+test('focused import mid-run: Bootstrap status running beats a reset phase (never "Reviewed and ready")', () => {
+  const body = preview({ mode: 'quick-only', entry: 'configure-aap' });
+  const model = focusedModel({
+    review: readyReview(body),
+    phase: RUN_PHASE.none,
+    canRun: true,
+    status: 'running',
+    run: { runId: 'RUN-IMPORT', elapsed: '12s' }
+  });
+  assert.equal(model.stateLabel, 'Running');
+  assert.equal(model.run?.runId, 'RUN-IMPORT');
+});
+
 test('completed: success, runtime, Controller readiness only when the run applied the Controller bundle', () => {
   const full = preview({ mode: 'quick-plus-selected', entry: 'configure-aap' });
   const chips = [

@@ -10,12 +10,15 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { activateCredentialProtection } from '../../tests/helpers/credentialProtectionTest.mjs';
 
 const FIXTURES = path.join(path.dirname(new URL(import.meta.url).pathname), '..', '..', 'tests', 'fixtures', 'openshift-install');
 const readJson = (name) => JSON.parse(fs.readFileSync(path.join(FIXTURES, name), 'utf8'));
 
 let harness;
 let tmp;
+let authDir;
+let cpBound = false;
 
 function previewFile(name, installer, { deployment_mode = 'connected' } = {}) {
   const file = path.join(tmp, name);
@@ -117,6 +120,9 @@ test.beforeAll(async () => {
   process.env.OPENSHIFT_INSTALL_BIN = fake;
   // Deterministic ICMP results for connectivity UI — no live network sweep.
   process.env.PREFLIGHT_CONNECTIVITY_STUB = '1';
+  authDir = path.join(tmp, 'auth');
+  fs.mkdirSync(authDir, { recursive: true, mode: 0o700 });
+  process.env.PREFLIGHT_AUTH_DIR = authDir;
   harness = await startFocusedHarness({ mode: 'passthrough', ttlSeconds: 600 });
 });
 
@@ -124,6 +130,12 @@ test.afterAll(async () => {
   await harness?.stop();
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 });
+
+async function ensureCredentialProtection() {
+  if (cpBound) return;
+  await activateCredentialProtection(harness.url, { authDir });
+  cpBound = true;
+}
 
 function watch(page) {
   const seen = { bootstrap: [], run: [] };
@@ -244,6 +256,7 @@ test('Managed installer readiness after tool preparation (prerequisites pass)', 
 
 test('Step 3–6: PXE media on Install OpenShift, read-only Step 5 review, Generate PXE; /run stays closed', async ({ page }) => {
   const seen = watch(page);
+  await ensureCredentialProtection();
   const installer = exactConnected({
     boot_artifacts_base_url: 'http://boot.example.test/ocp/'
   });
@@ -378,6 +391,7 @@ test('Step 6: Check Node Connectivity uses inventory and optional custom range; 
 
 test('Existing ISO completion console still works after O5.3 (regression)', async ({ page }) => {
   const seen = watch(page);
+  await ensureCredentialProtection();
   const installer = exactConnected();
   await importInstaller(page, previewFile('iso-regress.json', installer));
   await openInstallOpenShift(page);
