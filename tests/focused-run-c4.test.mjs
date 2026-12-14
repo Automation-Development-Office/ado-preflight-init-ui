@@ -264,6 +264,17 @@ test('serverRunScopeFor: quick scopes, wizard exclusions, legacy, and stale choi
   assert.equal(serverRunScopeFor(null, { data }).kind, 'legacy');
 });
 
+test('serverRunScopeFor: Install AAP is always focused quick-only — never legacy', () => {
+  const data = form();
+  assert.deepEqual(json(serverRunScopeFor(null, { data, action: 'install-aap' })), {
+    kind: 'focused', scope: { mode: 'quick-only', entry: 'install-aap' }
+  });
+  const staleOcp = createRunScope({ action: 'configure-openshift', mode: 'quick-only', data });
+  assert.deepEqual(json(serverRunScopeFor(staleOcp, { data, action: 'install-aap' })), {
+    kind: 'focused', scope: { mode: 'quick-only', entry: 'install-aap' }
+  });
+});
+
 test('withExcludedActions keeps the Quick Action the user came from and restores the previous scope when cleared', () => {
   const data = form();
   const everything = createRunScope({ action: 'configure-aap', mode: 'wizard', data });
@@ -829,7 +840,7 @@ test('App.jsx: the Run handler gates, reviews, sends once, never retries, and ch
   const callers = code(app).split('\n').filter((line) => /runBootstrapInsideContainer\(/.test(line) && !/const runBootstrapInsideContainer/.test(line)).map((l) => l.trim());
   assert.deepEqual(callers, [
     'await runBootstrapInsideContainer(componentRequest({ planId: plan.planId, steps }));',
-    'runBootstrapInsideContainer();',
+    'runBootstrapInsideContainer().catch((err) => {',
     'onClick={() => runBootstrapInsideContainer()}'
   ]);
 });

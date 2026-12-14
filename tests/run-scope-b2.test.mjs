@@ -480,8 +480,11 @@ test('App.jsx gates both run handlers and the Step 5/6 buttons (C4: server revie
   assert.ok(bootstrap.slice(0, 3000).includes('runGate({'), 'runBootstrapInsideContainer gated first');
   const playbooks = app.slice(app.indexOf('const runSelectedPlaybooks = async'));
   assert.ok(playbooks.slice(0, 400).includes('scopedGate.blocked'), 'runSelectedPlaybooks gated first');
-  assert.match(app, /isDisabled=\{primary\.disabled \|\| Boolean\(focusedPrimaryBlock\) \|\| legacyRunHistory\}/);
-  assert.match(app, /focusedKind !== 'legacy' && !focusedGate\.canRun\) \|\| !operationReviewCanContinue/);
+  // Duplicate-click lock + Install AAP discovery busy also disable Run (P0-B).
+  assert.match(app, /isDisabled=\{[\s\S]*?primary\.disabled[\s\S]*?focusedPrimaryBlock[\s\S]*?chartPrimaryBlock[\s\S]*?legacyRunHistory[\s\S]*?bootstrapSubmitBusy[\s\S]*?aapInstallDiscovery\.busy/);
+  assert.match(app, /focusedKind !== 'legacy' && !focusedGate\.canRun\)/);
+  assert.match(app, /operationReviewCanContinue/);
+  assert.match(app, /nfsChartBlocking\.length/);
   assert.match(app, /if \(focusedKind !== 'legacy' && !focusedGate\.canRun\) return;/);
 });
 

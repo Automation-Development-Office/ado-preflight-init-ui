@@ -27,11 +27,16 @@ export const RESOLVER_ENTRY_BY_ACTION = Object.freeze({
 });
 
 /**
- * Quick Actions that ask the scope question. Install AAP is excluded on purpose: a full AAP
- * install never generates component playbooks in the same run, so there is nothing to choose.
- * The Step 5 preview still tells the user that.
+ * Quick Actions that ask the scope question. Install AAP is never in this list: it always runs
+ * alone (see ALWAYS_FOCUSED_ACTIONS) and must not fall back to legacy "everything saved".
  */
 export const SCOPE_CHOICE_ACTIONS = Object.freeze(['configure-aap', 'configure-openshift']);
+
+/**
+ * Quick Actions that always continue with focused quick-only. No chooser, no legacy fallback.
+ * Saved Step 4 selections stay in wizardData; they are excluded from this run's effective copy.
+ */
+export const ALWAYS_FOCUSED_ACTIONS = Object.freeze(['install-aap']);
 
 export const RUN_SCOPE_MODES = Object.freeze(['wizard', 'quick-only', 'quick-plus-selected']);
 
@@ -115,13 +120,25 @@ export function runScopeChoiceNeeded({ data, action, runScope } = {}) {
  * the focused operation ('quick-only') is used, and Step 5 offers the other choices next to the
  * plan. A saved component is never removed, and the run never silently becomes a full Bootstrap.
  *
- * `requestedMode` is an explicit choice (for example from the Step 5 selector) and always wins.
- * An earlier answer for the same selection is kept. When no component competes with the Quick
- * Action there is no scope at all (today's behavior, unchanged).
+ * Install AAP always returns focused quick-only (ALWAYS_FOCUSED_ACTIONS). There is no legacy
+ * fallback and no scope-selection dialog — the install runs alone by definition.
+ *
+ * `requestedMode` is an explicit choice (for example from the Step 5 selector) and always wins
+ * for SCOPE_CHOICE_ACTIONS. An earlier answer for the same selection is kept. When no component
+ * competes with a chooser Quick Action there is no scope at all (today's behavior, unchanged).
  *
  * @returns {{ scope: object|null, reason: string, unrelated: object[] }}
  */
 export function resolveScopeOnSave({ data, action, runScope, requestedMode } = {}) {
+  if (ALWAYS_FOCUSED_ACTIONS.includes(action)) {
+    // Install AAP (+ any future alone-ops): always focused quick-only. Ignore requestedMode
+    // quick-plus-selected — that combination is not executable for a full install.
+    return {
+      scope: createRunScope({ action, mode: 'quick-only', data }),
+      reason: 'always-focused',
+      unrelated: unrelatedSelectedComponents(data, action)
+    };
+  }
   if (!SCOPE_CHOICE_ACTIONS.includes(action)) return { scope: null, reason: 'not-applicable', unrelated: [] };
   if (requestedMode) {
     return {

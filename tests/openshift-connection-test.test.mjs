@@ -193,5 +193,12 @@ test('shared OpenShift form exposes Test OpenShift Connection under the token', 
   assert.match(app, /data-testid="ocp-test-connection"/);
   assert.match(app, /data-testid="ocp-connection-verified"/);
   // Install OpenShift workflow must not own this shared connection test gate.
-  assert.match(app, /Optional\. Required fields can be Ready without a live cluster check/);
+  assert.match(app, /Optional\. Verify cluster connectivity and authentication before you run/);
+  assert.match(app, /Required fields can be Ready without a live cluster check/);
+  // Install AAP reuses the same shared controls (not a second engine).
+  assert.match(app, /renderOpenShiftConnectionTestControls/);
+  assert.equal(
+    (app.match(/renderOpenShiftConnectionTestControls\(\)/g) || []).length >= 2,
+    true
+  );
 });

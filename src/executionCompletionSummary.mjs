@@ -158,7 +158,11 @@ export function formatExecutionCompletionSummaryText(summary) {
   if (summary.totals.changedTasks != null) {
     lines.push(`Tasks changed:      ${summary.totals.changedTasks}`);
   }
-  lines.push(`Git push:           ${summary.gitPushLabel}`);
+  // Git skipped / not-verified belongs in Workflow Progress, not as completion clutter.
+  // Keep Complete/Failed here when push actually ran or failed.
+  if (summary.gitPush === 'complete' || summary.gitPush === 'failed') {
+    lines.push(`Git push:           ${summary.gitPushLabel}`);
+  }
   lines.push('');
 
   if (summary.heading === 'SUCCESS') {
@@ -205,7 +209,11 @@ export function logHasExecutionCompletionSummary(logText = '') {
 export function appendExecutionCompletionSummary(logText = '', summaryOpts = {}) {
   const prior = String(logText || '');
   if (logHasExecutionCompletionSummary(prior)) return prior;
-  const summary = buildExecutionCompletionSummary(summaryOpts);
+  // Prefer explicit logText; otherwise parse the buffer being appended to.
+  const summary = buildExecutionCompletionSummary({
+    ...summaryOpts,
+    logText: summaryOpts.logText != null ? summaryOpts.logText : prior
+  });
   let body = prior.replace(/\s+$/, '');
   // Prefer a single exit-code line inside the summary.
   if (summary.exitCode != null) {
@@ -213,6 +221,22 @@ export function appendExecutionCompletionSummary(logText = '', summaryOpts = {})
   }
   const block = formatExecutionCompletionSummaryText(summary);
   return `${body}\n${block}`;
+}
+
+/** Notes that only restate optional/unchecked choices — never show in Execution Summary. */
+const EXECUTION_SUMMARY_DISCLAIMER_NOTES = [
+  /NFS sample PVC validation was not requested/i,
+  /Git push was not verified/i,
+  /Git push was skipped for this execution/i,
+  /Git push is not part of Run selected playbooks/i
+];
+
+export function filterExecutionSummaryOperatorNotes(notes = []) {
+  return (Array.isArray(notes) ? notes : []).filter((note) => {
+    const text = String(note || '').trim();
+    if (!text) return false;
+    return !EXECUTION_SUMMARY_DISCLAIMER_NOTES.some((re) => re.test(text));
+  });
 }
 
 /**
@@ -245,7 +269,7 @@ export function buildExecutionResultsPanelModel(summary) {
     ],
     playbooks: summary.playbooks,
     gitPushLabel: summary.gitPushLabel,
-    notes: summary.notes,
+    notes: filterExecutionSummaryOperatorNotes(summary.notes),
     exitCode: summary.exitCode
   };
 }

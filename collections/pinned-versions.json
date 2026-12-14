@@ -1,0 +1,16 @@
+{
+  "description": "Pinned collection versions baked into Preflight Init images. Tarballs remain gitignored; this pin is the reproducible contract for local, CI, GHCR, and disconnected packaging.",
+  "note": "Do not force-add *.tar.gz to Git. Obtain matching archives with scripts/fetch-pinned-collections.sh, then COPY collections/ at image build.",
+  "collections": [
+    {
+      "name": "infra.aap_utilities",
+      "prefix": "infra-aap_utilities",
+      "version": "4.0.0",
+      "filename": "infra-aap_utilities-4.0.0.tar.gz",
+      "sha256": "e834f10abd3bc10c10387d658c638cbf528ef872bce281579ed9750334c9d412",
+      "required": true,
+      "galaxy": "infra.aap_utilities:==4.0.0",
+      "reason": "AAP 2.7 gateway-only install-platform (skip standalone Controller/Hub/EDA Route waits)"
+    }
+  ]
+}

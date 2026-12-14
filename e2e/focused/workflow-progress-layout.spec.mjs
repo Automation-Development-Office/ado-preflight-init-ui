@@ -277,10 +277,10 @@ test('real console: playbook rerun shows execution-only stages', async ({ page }
   await expect(workflow(page)).toContainText(/Execut(?:e|ing) selected playbooks/i);
   // Current Ansible task while the selected playbook is running (no RECAP yet).
   await expect(workflow(page)).toContainText(/Waiting for OAuth rollout|OAuth rollout|Running/i);
-  // Rerun must not re-list generation / Git publication stages.
+  // Rerun must not re-list generation stages. Git may remain from the generation
+  // snapshot (Skipped when auto_push is off, Complete when a push was verified).
   await expect(workflow(page)).not.toContainText(/Writ(?:e|ing) Preflight JSON/i);
   await expect(workflow(page)).not.toContainText(/Generat(?:e|ing) environment/i);
-  await expect(workflow(page)).not.toContainText(/Pushing Bootstrap repository to Git|Git push/i);
   await assertNoInternalWorkflowScroll(page);
   await shotWorkflow(page, 'workflow-progress-playbook-rerun.png');
   await page.screenshot({
@@ -346,4 +346,60 @@ test('production bundle CSS includes compact workflow progress rules', async () 
   assert.match(css, /ado-workflow-panel-compact/);
   assert.match(css, /ado-workflow-list-compact/);
   assert.match(css, /ado-workflow-overall-track/);
+});
+
+test('real console: three-playbook completion agrees — no retry recovery banner', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(VIEWPORT);
+  // Same Continue path as the green playbook-rerun case (banner-only form).
+  // Authoritative Create-vs-Configure Workflow Progress binding is covered by unit fixtures;
+  // this production React check proves completion text + no recovery banner.
+  const form = writeForm({ aap: false, env: 'e2e3pb' });
+  await routePlan(page, form);
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await importFile(page, form);
+  await toStep6ConfigureOpenShift(page);
+
+  await harness.control('logs', { text: GEN_COMPLETE_LOG });
+  await runButton(page).click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(1);
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+  await expect(workflow(page).getByTestId('workflow-progress-badge')).toContainText(/Complete/i, {
+    timeout: 20_000
+  });
+
+  const runPlaybooks = page.locator('#assistant-run-bootstrap');
+  await expect(runPlaybooks).toContainText(/Run Selected Playbooks/i, { timeout: 20_000 });
+
+  // Embed a normal Ansible retry inside the success fixture (no duplicate incomplete banner).
+  const retryLog = PLAYBOOK_SUCCESS_LOG.replace(
+    'TASK [Waiting for OAuth rollout] ***\nok: [localhost]',
+    [
+      'TASK [Waiting for OAuth rollout] ***',
+      'FAILED - RETRYING: [localhost]: Waiting for OAuth rollout (3 retries left).',
+      'ok: [localhost]'
+    ].join('\n')
+  );
+
+  await harness.control('logs', { text: retryLog });
+  await runPlaybooks.click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(2);
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+  await page.waitForTimeout(1500);
+
+  const consoleOut = page.locator('.ado-console-output');
+  await expect(consoleOut).toContainText(/ADO EXECUTION COMPLETED SUCCESSFULLY/i);
+  await expect(consoleOut).toContainText(/\[PASS\] Configure Console Banner/);
+  await expect(consoleOut).toContainText(/\[PASS\] Configure Admin HTPasswd User/);
+  await expect(consoleOut).toContainText(/\[PASS\] Install NFS CSI Storage/);
+  await expect(consoleOut).toContainText(/Playbooks passed:\s+3/);
+  await expect(consoleOut).toContainText(/Tasks changed:\s+8/);
+  await expect(consoleOut).not.toContainText(/\[UNKNOWN\]/);
+  await expect(consoleOut).not.toContainText(/Transient retry recovered/i);
+  await expect(consoleOut).toContainText(/FAILED - RETRYING/);
+
+  await page.screenshot({
+    path: path.join(SHOT_DIR, 'workflow-progress-three-playbook-consistency.png'),
+    fullPage: false
+  });
 });

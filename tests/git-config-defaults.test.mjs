@@ -7,7 +7,7 @@
  * 2. deepMerge(defaults, imported) can copy those defaults into omitted keys.
  * 3. applyImportedGitFlags re-reads the *incoming* JSON:
  *    - explicit true / false always win (false is never coerced to true)
- *    - omitted auto_push → false (legacy Review & Publish)
+ *    - omitted auto_push → documented default true (GIT_FORM_DEFAULTS)
  *    - omitted skip_tls_verify → true (legacy lab skip)
  * 4. Bootstrap normalizePreflightPayload only fills undefined; explicit false stays.
  * 5. Payload / run logic uses === true for enabling push, so false stays off.
@@ -90,18 +90,21 @@ test('explicit true on import survives both checkboxes', () => {
   assert.equal(imported.skip_tls_verify, true);
 });
 
-test('omitted keys use legacy import semantics, not blank-form flip for auto_push', () => {
+test('omitted auto_push uses documented default; explicit false stays false', () => {
   const omitted = normalizeImportedGit({ token: 'glpat-LEGACY' });
-  assert.equal(omitted.auto_push, false, 'omitted auto_push stays Review & Publish');
+  assert.equal(omitted.auto_push, true, 'omitted auto_push follows GIT_FORM_DEFAULTS');
   assert.equal(omitted.skip_tls_verify, true, 'omitted skip_tls_verify stays legacy skip');
 
   const emptyGit = normalizeImportedGit({});
-  assert.equal(emptyGit.auto_push, false);
+  assert.equal(emptyGit.auto_push, true);
   assert.equal(emptyGit.skip_tls_verify, true);
 
   const missingSection = normalizeImportedGit(undefined);
-  assert.equal(missingSection.auto_push, false);
+  assert.equal(missingSection.auto_push, true);
   assert.equal(missingSection.skip_tls_verify, true);
+
+  const explicitOff = normalizeImportedGit({ auto_push: false });
+  assert.equal(explicitOff.auto_push, false);
 });
 
 test('bootstrap normalize fills omitted to blank-form defaults without coercing false', () => {

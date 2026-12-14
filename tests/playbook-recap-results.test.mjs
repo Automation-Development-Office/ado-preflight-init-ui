@@ -2,8 +2,12 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   formatPlaybookRecapRows,
-  parsePlaybookRecapResults
+  parsePlaybookRecapResults,
+  summarizePlaybookRecapResults
 } from '../src/playbookRecapResults.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 const SAMPLE = `
 === ADO | Configure Console Banner ===
@@ -66,4 +70,49 @@ localhost : ok=2 changed=0 unreachable=0 failed=1 skipped=0
   assert.equal(results[0].status, 'failed');
   assert.equal(results[0].failed, 1);
   assert.equal(results[0].exitCode, 2);
+});
+
+test('three-playbook success fixture summarizes 3 passed / 0 failed / 8 changed', () => {
+  const root = path.dirname(fileURLToPath(import.meta.url));
+  const log = fs.readFileSync(path.join(root, 'fixtures/completion-success.log'), 'utf8');
+  const results = parsePlaybookRecapResults(log);
+  assert.equal(results.length, 3);
+  assert.equal(results[0].ok, 20);
+  assert.equal(results[0].changed, 3);
+  assert.equal(results[1].ok, 37);
+  assert.equal(results[1].changed, 3);
+  assert.equal(results[2].ok, 19);
+  assert.equal(results[2].changed, 2);
+  const summary = summarizePlaybookRecapResults(results, 3);
+  assert.equal(summary.selected, 3);
+  assert.equal(summary.passed, 3);
+  assert.equal(summary.failed, 0);
+  assert.equal(summary.changed, 8);
+});
+
+test('incomplete retry preamble banner is dropped when the real playbook banner follows', () => {
+  const log = [
+    '=== Starting selected playbooks inside container ===',
+    '=== ADO | Configure Console Banner ===',
+    'PLAY [ADO | Configure OpenShift console banner] ***',
+    'TASK [Waiting for OAuth rollout] ***',
+    'FAILED - RETRYING: [localhost]: Waiting for OAuth rollout (3 retries left).',
+    'ok: [localhost]',
+    '=== ADO | Configure Console Banner ===',
+    'PLAY [ADO | Configure OpenShift console banner] ***',
+    'PLAY RECAP ***',
+    'localhost : ok=20 changed=3 unreachable=0 failed=0',
+    '=== ADO | Configure Admin HTPasswd User ===',
+    'PLAY RECAP ***',
+    'localhost : ok=37 changed=3 unreachable=0 failed=0',
+    '=== ADO | Install NFS CSI Storage ===',
+    'PLAY RECAP ***',
+    'localhost : ok=19 changed=2 unreachable=0 failed=0',
+    '[exit code 0]'
+  ].join('\n');
+  const results = parsePlaybookRecapResults(log);
+  assert.equal(results.length, 3);
+  assert.equal(results.every((r) => r.status === 'passed'), true);
+  assert.equal(summarizePlaybookRecapResults(results).changed, 8);
+  assert.equal(summarizePlaybookRecapResults(results).passed, 3);
 });

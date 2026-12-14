@@ -33,8 +33,8 @@ function resolveGitSkipTls(value, { omittedSkips = false } = {}) {
  * Effective Git auto-push flag.
  * true and false are explicit and always win.
  * A missing value pushes only when omittedPushes is set. Import uses
- * omittedPushes=false so legacy files that omitted the key stay on
- * Review & Publish (false). A new blank form uses GIT_FORM_DEFAULTS.auto_push.
+ * omittedPushes=true so a missing key follows GIT_FORM_DEFAULTS.auto_push
+ * (documented default: enabled). A new blank form uses the same default.
  */
 function resolveGitAutoPush(value, { omittedPushes = false } = {}) {
   if (value === true) return true;
@@ -59,15 +59,16 @@ function applyImportedGitSkipTls(git, incomingGit) {
 
 /**
  * Same omit-vs-explicit rule for auto_push. Explicit false/true are kept.
- * Omitted key → false (legacy Review & Publish) so deepMerge cannot flip an
- * old export to the new blank-form default of true.
+ * Omitted key → documented default (GIT_FORM_DEFAULTS.auto_push = true).
  */
 function applyImportedGitAutoPush(git, incomingGit) {
   const next = git && typeof git === 'object' ? { ...git } : {};
   const incoming = incomingGit && typeof incomingGit === 'object'
     ? incomingGit.auto_push
     : undefined;
-  next.auto_push = resolveGitAutoPush(incoming, { omittedPushes: false });
+  next.auto_push = resolveGitAutoPush(incoming, {
+    omittedPushes: GIT_FORM_DEFAULTS.auto_push === true
+  });
   return next;
 }
 

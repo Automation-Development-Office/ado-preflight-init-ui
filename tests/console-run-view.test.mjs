@@ -60,6 +60,18 @@ test('a running run is never hidden, only labelled', () => {
   assert.equal(own.earlierConfiguration, false);
 });
 
+test('draft edits alone do not mark an active run as earlier configuration', () => {
+  const view = resolveRunView({
+    bootstrapStatus: 'running',
+    lastBootstrapResult: { status: 'running', runId: 'run-live' },
+    draftEdited: true,
+    configStale: false
+  });
+  assert.equal(view.mode, RUN_VIEW.running);
+  assert.equal(view.earlierConfiguration, false);
+  assert.equal(view.reason, 'running');
+});
+
 test('with no known run id at import, the next adopted finished run is detached', () => {
   const boundary = detachRunsAtBoundary({});
   assert.equal(boundary.detachUnknown, true);

@@ -17,6 +17,8 @@ export const BOOTSTRAP_STATUS = Object.freeze({
   running: 'running',
   complete: 'complete',
   failed: 'failed',
+  /** Admission / prerequisite rejection — never a playbook failure or fabricated exit code. */
+  blocked: 'blocked',
   interrupted: 'interrupted'
 });
 
@@ -143,6 +145,9 @@ export function preflightDebugMissingMessage({ preflightPath = '', runId = '' } 
  * Reconcile SPA bootstrapStatus with GET /api/bootstrap/result.
  * Empty logs alone never imply failure.
  *
+ * Heartbeat uses the fresher of Bootstrap events and Ansible log activity so
+ * FAILED - RETRYING loops do not look stalled when /api/events is quiet.
+ *
  * @returns {{ status, message, stallWarning }}
  */
 export function reconcileBootstrapUiStatus({
@@ -150,6 +155,7 @@ export function reconcileBootstrapUiStatus({
   apiStatus = BOOTSTRAP_STATUS.idle,
   apiRunning = false,
   lastEventAt = null,
+  lastLogAt = null,
   now = Date.now(),
   stallWarnMs = DEFAULT_STALL_WARN_MS,
   lastEventLine = ''
@@ -171,11 +177,25 @@ export function reconcileBootstrapUiStatus({
 
   if (serverRunning || uiRunning) {
     let stallWarning = '';
+    const activityAts = [];
     if (lastEventAt != null && Number.isFinite(Number(lastEventAt))) {
-      const quietMs = now - Number(lastEventAt);
+      activityAts.push(Number(lastEventAt));
+    }
+    if (lastLogAt != null && Number.isFinite(Number(lastLogAt))) {
+      activityAts.push(Number(lastLogAt));
+    }
+    if (activityAts.length) {
+      const lastActivityAt = Math.max(...activityAts);
+      const quietMs = now - lastActivityAt;
       if (quietMs >= stallWarnMs) {
         const quietSec = Math.round(quietMs / 1000);
-        stallWarning = `No new Bootstrap events for ${quietSec}s while the server still reports an active run.`
+        const logIsFreshest = lastLogAt != null
+          && Number(lastLogAt) >= Number(lastEventAt || 0);
+        stallWarning = (
+          logIsFreshest || lastEventAt == null
+            ? `No new Ansible log activity for ${quietSec}s while the server still reports an active run.`
+            : `No new Bootstrap events or Ansible log activity for ${quietSec}s while the server still reports an active run.`
+        )
           + (lastEventLine ? ` Last event: ${String(lastEventLine).slice(0, 200)}` : '')
           + ' This may be slow Ansible work — not an automatic failure.';
       }

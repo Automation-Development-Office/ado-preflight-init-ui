@@ -12,6 +12,7 @@ import {
   aapInstallStorageMissing,
   aapInstallDatabaseMissing
 } from './aapInstallComponents.mjs';
+import { nfsChartReadinessMissing } from './nfsCsiChartAvailability.mjs';
 
 const trim = v => String(v ?? '').trim();
 /** Non-empty and not a scrubbed export placeholder. */
@@ -280,7 +281,7 @@ function missingLdapAuth(data) {
   return missing;
 }
 
-function missingStorageClass(data) {
+function missingStorageClass(data, helpers = {}) {
   const o = data?.openshift || {};
   const missing = [];
   if (o.storage_class_nfs !== false && o.install_nfs_during_bootstrap !== false) {
@@ -291,6 +292,8 @@ function missingStorageClass(data) {
     pushMissing(missing, 'iSCSI DSM host', filled(o.iscsi_dsm_host));
     pushMissing(missing, 'iSCSI DSM password', filled(o.iscsi_dsm_password));
   }
+  // Same chart gate as Configure OpenShift / Step 5 / Bootstrap admission.
+  nfsChartReadinessMissing(data, helpers).forEach((label) => missing.push(label));
   return missing;
 }
 
@@ -419,7 +422,7 @@ export const UNDER_CONSTRUCTION_COMPONENTS = new Set([
  * }}
  * Selection alone never yields Ready. Ready only when a checker exists and passes.
  */
-export function componentReadiness(id, data, { selected = false } = {}) {
+export function componentReadiness(id, data, { selected = false, helpers = {} } = {}) {
   if (!selected) {
     return {
       status: 'idle', missing: [], missingFields: [], label: '', message: '', validated: false
@@ -448,7 +451,7 @@ export function componentReadiness(id, data, { selected = false } = {}) {
   }
   const checker = CHECKERS[id];
   if (!checker && PROBLEM_CHECKERS[id]) {
-    const problems = PROBLEM_CHECKERS[id](data) || [];
+    const problems = PROBLEM_CHECKERS[id](data, helpers) || [];
     if (problems.length) {
       return {
         status: 'needs',
@@ -470,7 +473,7 @@ export function componentReadiness(id, data, { selected = false } = {}) {
       validated: false
     };
   }
-  const missing = checker(data) || [];
+  const missing = checker(data, helpers) || [];
   if (missing.length) {
     const n = missing.length;
     return {
@@ -499,7 +502,7 @@ export function hasComponentValidator(id, data) {
 }
 
 /** Flat list of component validation messages for wizardRequirements.components. */
-export function componentRequirementMessages(data) {
+export function componentRequirementMessages(data, helpers = {}) {
   const apps = data?.component_apps || {};
   const options = data?.component_options || {};
   const selected = new Set();
@@ -517,7 +520,7 @@ export function componentRequirementMessages(data) {
 
   const messages = [];
   selected.forEach(id => {
-    const readiness = componentReadiness(id, data, { selected: true });
+    const readiness = componentReadiness(id, data, { selected: true, helpers });
     if (readiness.status === 'needs') {
       readiness.missing.forEach(field => {
         messages.push(`${id}:${field}`);

@@ -364,7 +364,11 @@ test('App wires component-aware tabs, General sections, conditional licensing, A
   assert.match(appSrc, /aapInstallTabEnabled/);
   assert.match(appSrc, /ensureActiveAapInstallTab/);
   assert.match(appSrc, /applyAapInstallFlagChange/);
-  assert.match(appSrc, /Setup & Vault Credentials/);
+  assert.match(appSrc, /AAP Administrator & Vault Credentials/);
+  assert.match(appSrc, /renderAapAdministratorAndVaultCredentials/);
+  assert.match(appSrc, /Admin Password is required/);
+  assert.match(appSrc, /install-aap-admin-password-error/);
+  assert.match(appSrc, /renderOpenShiftConnectionTestControls/);
   assert.match(appSrc, /Database Configuration/);
   assert.match(appSrc, /PostgreSQL StorageClass \(Optional\)/);
   assert.match(appSrc, /Leave blank to use the General StorageClass/);

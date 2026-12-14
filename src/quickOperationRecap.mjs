@@ -14,6 +14,10 @@ import {
   resolveAapInstallFlags
 } from './aapInstallComponents.mjs';
 import {
+  aapInstallDefaultStorageMissing,
+  assessAapInstallStorageReadiness
+} from './aapInstallStorageReadiness.mjs';
+import {
   installMethodRecapLines,
   validateInstallMethod
 } from './openshiftInstallMethods.mjs';
@@ -25,6 +29,7 @@ import {
   hasConfiguredSecret,
   listRequiredSecretGaps
 } from './preflightSecrets.mjs';
+import { nfsCsiChartRequiredByPlan } from './nfsCsiChartAvailability.mjs';
 
 const OPERATION_LABELS = {
   'install-aap': 'Install AAP',
@@ -112,20 +117,33 @@ export function applyQuickOperationIntent(wizard, action) {
       || agent.ssh_public_key
       || '';
   } else if (action === 'configure-aap') {
-    // Day-2 Contoller connection — not an Install AAP run.
-    // Do not force hub-only here; scope stays whatever the form/import already has.
-    if (copy.aap.enabled === false && !copy.pre_installs.install_aap) {
+    // Day-2 Controller connection — not an Install AAP run. Clear install intent so a prior
+    // Install AAP visit cannot leave engine=install-aap on a Configure AAP (or legacy) path.
+    // Step 4 OpenShift selections are untouched.
+    copy.pre_installs.install_aap = false;
+    if (copy.component_config.aap && typeof copy.component_config.aap === 'object') {
+      copy.component_config.aap.install_during_bootstrap = false;
+      copy.component_config.aap.license_only = false;
+    }
+    if (copy.pre_installs.aap && typeof copy.pre_installs.aap === 'object') {
+      copy.pre_installs.aap.license_only = false;
+    }
+    if (copy.aap.enabled === false) {
       copy.aap.enabled = true;
     }
-    if (!copy.pre_installs.install_aap) {
-      copy.pre_installs.install_aap = false;
-      if (copy.component_config.aap && typeof copy.component_config.aap === 'object') {
-        copy.component_config.aap.install_during_bootstrap = false;
-      }
+  } else if (action === 'configure-openshift') {
+    // Configure OpenShift must not inherit a leftover full AAP install intent. OpenShift
+    // component_options / apps stay exactly as Step 4 saved them.
+    copy.pre_installs.install_aap = false;
+    if (copy.component_config.aap && typeof copy.component_config.aap === 'object') {
+      copy.component_config.aap.install_during_bootstrap = false;
+      copy.component_config.aap.license_only = false;
+    }
+    if (copy.pre_installs.aap && typeof copy.pre_installs.aap === 'object') {
+      copy.pre_installs.aap.license_only = false;
     }
   }
-  // Configure OpenShift deliberately changes nothing here. Step 4 owns the platform/component
-  // selection: a Quick Action never adds, removes or replaces it. When OpenShift is not selected,
+  // Configure OpenShift does not add/remove Step 4 selections. When OpenShift is not selected,
   // Review says so (see openshiftConfigureReview) and Step 4 is where to select it.
 
   return copy;
@@ -233,41 +251,83 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
       lines.push(`OpenShift API host: ${apiHost || '(empty)'}`);
       lines.push(`OpenShift API token: ${secretIsSet(source.openshift?.token) ? 'set' : '(empty)'}`);
       lines.push(`Namespace: ${cfg.namespace || '(empty)'}`);
-      const storageClasses = Array.isArray(helpers.storageClasses) ? helpers.storageClasses : [];
+      const storageClasses = Array.isArray(helpers.storageClasses)
+        ? helpers.storageClasses
+        : null;
       const rwxEvidence = Array.isArray(helpers.rwxEvidence) ? helpers.rwxEvidence : [];
-      aapInstallReviewExtraLines(cfg, { storageClasses, rwxEvidence }).forEach((line) => lines.push(line));
+      const storageDiscoveryRan = helpers.storageDiscoveryRan === true
+        || Array.isArray(helpers.storageClasses);
+      aapInstallReviewExtraLines(cfg, {
+        storageClasses: storageClasses || [],
+        rwxEvidence,
+        storageDiscoveryRan
+      }).forEach((line) => lines.push(line));
       openshiftApiTargetHints(apiHost).forEach((line) => lines.push(line));
       if (!apiHost) missing.push('OpenShift API host');
       if (!secretIsSet(source.openshift?.token)) missing.push('OpenShift API token');
       if (!cfg.namespace) missing.push('AAP namespace');
-      aapInstallStorageMissing(cfg, { storageClasses, rwxEvidence }).forEach((item) => missing.push(item));
-      aapInstallDatabaseMissing(cfg, { storageClasses }).forEach((item) => missing.push(item));
+      aapInstallStorageMissing(cfg, {
+        storageClasses: storageClasses || [],
+        rwxEvidence
+      }).forEach((item) => missing.push(item));
+      aapInstallDatabaseMissing(cfg, {
+        storageClasses: storageClasses || []
+      }).forEach((item) => missing.push(item));
+      aapInstallDefaultStorageMissing(cfg, {
+        storageClasses,
+        discoveryRan: storageDiscoveryRan
+      }).forEach((item) => {
+        if (!missing.includes(item)) missing.push(item);
+      });
     }
     lines.push(`License mode: ${pre.license_mode || cfg.license_mode || 'none'}`);
+    // Missing admin_username key defaults to admin (form + collection); cleared '' blocks.
+    const adminUsername = String(source.aap?.admin_username ?? 'admin').trim();
+    lines.push(`Admin username: ${adminUsername || '(empty)'}`);
     lines.push(`Admin password: ${secretIsSet(source.aap?.admin_password) ? 'set' : '(empty)'}`);
     lines.push(`Vault password: ${secretIsSet(source.aap?.vault_password) ? 'set' : '(empty)'}`);
+    if (!adminUsername) missing.push('AAP admin username');
     if (!secretIsSet(source.aap?.admin_password)) missing.push('AAP admin password');
     if (!secretIsSet(source.aap?.vault_password)) missing.push('Vault password');
-    const storageClassesForChecks = Array.isArray(helpers.storageClasses) ? helpers.storageClasses : [];
+    const storageClassesForChecks = Array.isArray(helpers.storageClasses)
+      ? helpers.storageClasses
+      : null;
     const rwxEvidenceForChecks = Array.isArray(helpers.rwxEvidence) ? helpers.rwxEvidence : [];
+    const storageDiscoveryRan = helpers.storageDiscoveryRan === true
+      || Array.isArray(helpers.storageClasses);
     const storageMissing = target === 'rhel'
       ? []
       : aapInstallStorageMissing(cfg, {
-        storageClasses: storageClassesForChecks,
+        storageClasses: storageClassesForChecks || [],
         rwxEvidence: rwxEvidenceForChecks
       });
     const hubWarnings = target === 'rhel'
       ? []
       : aapInstallHubStorageWarnings(cfg, {
-        storageClasses: storageClassesForChecks,
+        storageClasses: storageClassesForChecks || [],
         rwxEvidence: rwxEvidenceForChecks
       });
     const databaseMissing = target === 'rhel'
       ? []
-      : aapInstallDatabaseMissing(cfg, { storageClasses: storageClassesForChecks });
+      : aapInstallDatabaseMissing(cfg, { storageClasses: storageClassesForChecks || [] });
     const databaseWarnings = target === 'rhel'
       ? []
-      : aapInstallDatabaseWarnings(cfg, { storageClasses: storageClassesForChecks });
+      : aapInstallDatabaseWarnings(cfg, { storageClasses: storageClassesForChecks || [] });
+    const clusterDefaultStorage = target === 'rhel'
+      ? { blockers: [], warnings: [], tone: 'neutral', title: '' }
+      : assessAapInstallStorageReadiness({
+        cfg,
+        storageClasses: storageClassesForChecks,
+        discoveryRan: storageDiscoveryRan,
+        discoveryError: helpers.storageDiscoveryError || ''
+      });
+    const defaultStorageMissing = target === 'rhel'
+      ? []
+      : aapInstallDefaultStorageMissing(cfg, {
+        storageClasses: storageClassesForChecks,
+        discoveryRan: storageDiscoveryRan,
+        discoveryError: helpers.storageDiscoveryError || ''
+      });
     const modeMissing = target === 'rhel'
       ? []
       : aapInstallModeMissing(cfg, {
@@ -277,10 +337,14 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
     modeMissing.forEach((item) => {
       if (!missing.includes(item)) missing.push(item);
     });
+    defaultStorageMissing.forEach((item) => {
+      if (!missing.includes(item)) missing.push(item);
+    });
     const fieldMissing = missing.filter(
       (m) => !storageMissing.includes(m)
         && !databaseMissing.includes(m)
         && !modeMissing.includes(m)
+        && !defaultStorageMissing.includes(m)
     );
     checks.push({
       id: 'install-aap-target',
@@ -312,6 +376,19 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
           : (hubWarnings.length ? hubWarnings[0] : ''),
         warnings: hubWarnings,
         editTarget: 'install-aap-hub'
+      });
+      checks.push({
+        id: 'install-aap-cluster-default-storage',
+        label: 'AAP Storage Readiness (cluster default StorageClass)',
+        ok: defaultStorageMissing.length === 0,
+        severity: defaultStorageMissing.length
+          ? 'error'
+          : (clusterDefaultStorage.warnings?.length ? 'warning' : 'ok'),
+        fix: defaultStorageMissing.length
+          ? defaultStorageMissing[0]
+          : (clusterDefaultStorage.warnings?.[0] || ''),
+        warnings: clusterDefaultStorage.warnings || [],
+        editTarget: 'install-aap-general'
       });
       checks.push({
         id: 'install-aap-mode',
@@ -408,8 +485,18 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
     });
   } else if (action === 'configure-openshift') {
     lines.push('Operation: Configure OpenShift (existing cluster settings for ADO automation)');
-    const ocpReview = openshiftConfigureReview(source) || { lines: [], missing: [], hasPlatform: false };
+    const chartHelpers = {
+      bundledVersions: helpers.nfsBundledVersions,
+      disconnected: helpers.disconnected,
+      customChartOk: helpers.nfsCustomChartOk,
+      customChartConsumable: helpers.nfsCustomChartConsumable,
+      customMeta: helpers.nfsCustomMeta,
+      catalogLoading: helpers.nfsCatalogLoading === true
+    };
+    const ocpReview = openshiftConfigureReview(source, chartHelpers)
+      || { lines: [], missing: [], chartMissing: [], hasPlatform: false };
     lines.push(...(ocpReview.lines || []));
+    // Connection / platform gaps only — never fold NFS chart into connection settings.
     (ocpReview.missing || []).forEach((m) => missing.push(m));
     if (!ocpReview.hasPlatform) {
       lines.push('Warning: OpenShift is not selected in Step 4 (Components & Profiles). Configure OpenShift does not select it for you, so a run that follows the Step 4 selection will not apply these settings until you select it there.');
@@ -419,12 +506,40 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
     openshiftApiTargetHints(apiHost).forEach((line) => lines.push(line));
     if (!apiHost) missing.push('OpenShift API host');
     if (!source.openshift?.token) missing.push('OpenShift API token');
+    const connectionMissing = [...new Set(
+      [...(ocpReview.missing || [])].concat(
+        !apiHost ? ['OpenShift API host'] : [],
+        !source.openshift?.token ? ['OpenShift API token'] : []
+      )
+    )];
+    const chartMissing = Array.isArray(ocpReview.chartMissing)
+      ? ocpReview.chartMissing
+      : [];
+    chartMissing.forEach((m) => {
+      if (!missing.includes(m)) missing.push(m);
+    });
     checks.push({
       id: 'configure-ocp',
       label: 'OpenShift connection settings',
-      ok: Boolean(apiHost && source.openshift?.token) && (ocpReview.missing || []).length === 0,
-      fix: missing.length ? `Still needed: ${[...new Set(missing)].join(', ')}` : ''
+      ok: connectionMissing.length === 0,
+      fix: connectionMissing.length ? `Still needed: ${connectionMissing.join(', ')}` : ''
     });
+    if (chartMissing.length) {
+      checks.push({
+        id: 'configure-ocp-nfs-chart',
+        label: 'Configure NFS Storage — Helm chart',
+        ok: false,
+        severity: 'error',
+        fix: chartMissing[0]
+      });
+    } else if (nfsCsiChartRequiredByPlan(source) && helpers.nfsBundledVersions !== undefined) {
+      checks.push({
+        id: 'configure-ocp-nfs-chart',
+        label: 'Configure NFS Storage — Helm chart',
+        ok: true,
+        fix: ''
+      });
+    }
   }
 
   const gitUrl = source.aap?.git_url || source.git?.url || '';
@@ -506,7 +621,8 @@ export function filterReadinessForOperation(action, issues = []) {
     }
     if (action === 'configure-openshift') {
       return step === 'core' || step === 'setup' || step === 'platforms' || step === 'components'
-        || /openshift|api host|token|pull secret|cluster|domain/.test(msg);
+        || step === 'operation'
+        || /openshift|api host|token|pull secret|cluster|domain|helm chart|csi-driver-nfs|nfs storage/.test(msg);
     }
     return true;
   });

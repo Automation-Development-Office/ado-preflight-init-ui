@@ -25,8 +25,11 @@
  *   POST /__harness/restart    forget every review token (a server restart)
  *   POST /__harness/drop       close the next Bootstrap request without an answer
  *   POST /__harness/reset      forget everything (fake engine and review tokens)
+ *   POST /__harness/discovery  { conflicts: boolean, fail: boolean } — Install AAP discover inventory
  */
 import http from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 
 import { freePort, startPreflight } from '../../tests/helpers/preflightServer.mjs';
 import { loadServerFunctions } from '../../tests/helpers/serverFunctions.mjs';
@@ -36,10 +39,36 @@ import { acceptAtBoundary, prepareExecution, serializePersistedPayload } from '.
 import { preparePayloadForExecution } from '../../src/preflightSecrets.mjs';
 import { resolveRunPlan } from '../../src/runPlan.mjs';
 import { bootstrapExecutionFingerprintDigest } from '../../src/bootstrapConfigIdentity.mjs';
+import {
+  findLatestAdoCollectionTar,
+  listBundledNfsCsiChartsFromCollectionTar,
+  nfsCsiChartRequiredByPlan,
+  rejectNfsChartIfUnavailable
+} from '../../src/nfsCsiChartAvailability.mjs';
+import {
+  isOpenShiftInstallAapPayload,
+  assessInstallAapBootstrapAdmission,
+  installAapAdmissionBlockedBody
+} from '../../src/aapInstallAdmission.mjs';
 
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const fns = loadServerFunctions(['pruneInactiveComponentApps', 'normalizePreflightPayload']);
 const normalizeSelection = (copy) => fns.pruneInactiveComponentApps(copy);
 const normalizePayload = (copy) => fns.normalizePreflightPayload(copy);
+
+function bundledNfsChartVersions() {
+  const candidates = [
+    path.join(ROOT, 'collections'),
+    path.join('/opt', 'ado-collections')
+  ];
+  for (const dir of candidates) {
+    const tarPath = findLatestAdoCollectionTar(dir);
+    if (!tarPath) continue;
+    const listed = listBundledNfsCsiChartsFromCollectionTar(tarPath);
+    if (listed.ok) return listed.charts.map((c) => c.version);
+  }
+  return [];
+}
 
 function readBody(req) {
   return new Promise((resolve) => {
@@ -71,10 +100,55 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
     verifies: 0,
     lastToken: null,
     /** Optional override for GET /api/logs (acceptance screenshots). */
-    logText: null
+    logText: null,
+    /** Install AAP discover: empty ns by default; tests may force conflicts or failure. */
+    discovery: { conflicts: false, fail: false, calls: 0 }
   };
 
   const plain = (value) => JSON.parse(JSON.stringify(value));
+
+  function harnessDiscoverInventory(body = {}) {
+    engine.discovery.calls += 1;
+    if (engine.discovery.fail) {
+      return { ok: false, status: 502, error: 'Harness discovery failure (simulated).' };
+    }
+    const apiHost = String(body.api_host || body.host || 'https://api.example.test:6443').trim();
+    const namespace = String(body.namespace || 'aap').trim() || 'aap';
+    const conflicts = engine.discovery.conflicts === true;
+    const inventory = {
+      apiHost,
+      namespace,
+      platforms: conflicts ? [{ name: 'aap', conditions: {} }] : [],
+      controllers: [],
+      hubs: [],
+      edas: [],
+      pvcs: conflicts ? [{ name: 'postgres-0', aapRelated: true, postgresLikely: true }] : [],
+      secrets: [],
+      pods: [],
+      routes: [],
+      operatorCsvs: [],
+      postgresPvcs: conflicts ? [{ name: 'postgres-0' }] : [],
+      encryptionSecrets: [],
+      flags: {
+        namespaceHasConflicts: conflicts,
+        encryptionRisk: 'none',
+        hasPlatform: conflicts,
+        hasPostgresPvc: conflicts,
+        hasEncryptionSecrets: false
+      },
+      permissionDenied: false,
+      discoveryIncomplete: false,
+      errors: []
+    };
+    return {
+      ok: true,
+      status: 200,
+      inventory,
+      recommended: { mode: conflicts ? 'clean_reinstall' : 'fresh', reason: 'harness' },
+      cleanupPlan: { items: [], itemCount: 0, planDigest: 'harness' },
+      readiness: { ok: !conflicts }
+    };
+  }
 
   async function handleBootstrap(req, res, raw) {
     let body;
@@ -105,6 +179,47 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       return sendJson(res, prepared.status, prepared.body);
     }
     const data = preparePayloadForExecution(prepared.payload);
+    // Install AAP admission (same contract as server.js): fresh discover + mode gate.
+    if (isOpenShiftInstallAapPayload(data)) {
+      const discovered = harnessDiscoverInventory({
+        api_host: data?.openshift?.api_host,
+        namespace: data?.component_config?.aap?.namespace
+      });
+      const assessment = assessInstallAapBootstrapAdmission({
+        data,
+        inventory: discovered.ok ? discovered.inventory : null,
+        discoverError: discovered.ok ? '' : (discovered.error || 'Discovery failed'),
+        storageClasses: discovered.ok
+          ? [{ name: 'nfs-dev', default: true, provisioner: 'nfs.csi.k8s.io' }]
+          : null,
+        storageDiscoveryStatus: discovered.ok ? 'ok' : '',
+        storageDiscoveryError: ''
+      });
+      if (!assessment.ok) {
+        const blocked = installAapAdmissionBlockedBody(assessment);
+        engine.refused.push({ status: assessment.status, code: assessment.code, blocked: true });
+        return sendJson(res, assessment.status || 409, blocked);
+      }
+    }
+    // Same NFS CSI chart admission as server.js — reject before fake engine starts.
+    if (nfsCsiChartRequiredByPlan(data)) {
+      const mode = String(data?.deployment_mode || data?.connectivity || '').toLowerCase();
+      const disconnected = mode === 'disconnected' || mode === 'airgapped';
+      const chartGate = rejectNfsChartIfUnavailable(data, {
+        bundledVersions: bundledNfsChartVersions(),
+        disconnected,
+        customChartConsumable: false
+      });
+      if (!chartGate.ok) {
+        engine.refused.push({ status: chartGate.status, code: chartGate.code });
+        return sendJson(res, chartGate.status, {
+          status: 'failed',
+          exitCode: 2,
+          code: chartGate.code,
+          error: chartGate.error
+        });
+      }
+    }
     const sealed = prepared.seal(data);
     if (!sealed.ok) {
       engine.refused.push({ status: sealed.status, code: sealed.body?.code });
@@ -160,12 +275,27 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
     const route = `${req.method} ${url.pathname}`;
 
     if (route === 'GET /__harness/state') {
-      return sendJson(res, 200, { accepted: engine.accepted, refused: engine.refused, requests: engine.requests, outcome: engine.outcome, busy: engine.busy, previews: engine.previews, verifies: engine.verifies, lastToken: engine.lastToken });
+      return sendJson(res, 200, {
+        accepted: engine.accepted,
+        refused: engine.refused,
+        requests: engine.requests,
+        outcome: engine.outcome,
+        busy: engine.busy,
+        previews: engine.previews,
+        verifies: engine.verifies,
+        lastToken: engine.lastToken,
+        discovery: engine.discovery
+      });
     }
     if (route === 'POST /__harness/outcome') {
-      const { outcome, exitCode } = JSON.parse(raw.toString('utf8') || '{}');
+      const body = JSON.parse(raw.toString('utf8') || '{}');
+      const { outcome, exitCode, runId, fingerprintDigest } = body;
       engine.outcome = outcome;
       engine.exitCode = exitCode ?? (outcome === 'complete' ? 0 : (outcome === 'failed' ? 2 : null));
+      if (typeof runId === 'string' && runId) engine.runId = runId;
+      if (typeof fingerprintDigest === 'string' && fingerprintDigest) {
+        engine.fingerprintDigest = fingerprintDigest;
+      }
       return sendJson(res, 200, { ok: true });
     }
     if (route === 'POST /__harness/busy') {
@@ -190,10 +320,17 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
         previews: 0,
         verifies: 0,
         lastToken: null,
-        logText: null
+        logText: null,
+        discovery: { conflicts: false, fail: false, calls: 0 }
       });
       tokens = createReviewTokenService({ ttlSeconds });
       return sendJson(res, 200, { ok: true });
+    }
+    if (route === 'POST /__harness/discovery') {
+      const body = JSON.parse(raw.toString('utf8') || '{}');
+      if (typeof body.conflicts === 'boolean') engine.discovery.conflicts = body.conflicts;
+      if (typeof body.fail === 'boolean') engine.discovery.fail = body.fail;
+      return sendJson(res, 200, { ok: true, discovery: engine.discovery });
     }
     if (route === 'POST /__harness/logs') {
       const body = JSON.parse(raw.toString('utf8') || '{}');
@@ -206,6 +343,30 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
     }
 
     if (mode === 'stub') {
+      // Chart inventory must not depend on visiting Storage; return bundled versions immediately.
+      if (route === 'GET /api/nfs-csi/charts') {
+        return sendJson(res, 200, {
+          ok: true,
+          versions: ['4.11.0'],
+          charts: [{ version: '4.11.0', filename: 'csi-driver-nfs-4.11.0.tgz' }],
+          defaultVersion: '4.11.0',
+          error: null
+        });
+      }
+      if (route === 'POST /api/openshift/aap-install/discover') {
+        let body = {};
+        try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { /* empty */ }
+        const discovered = harnessDiscoverInventory(body);
+        if (!discovered.ok) {
+          return sendJson(res, discovered.status || 502, { error: discovered.error });
+        }
+        return sendJson(res, 200, {
+          inventory: discovered.inventory,
+          recommended: discovered.recommended,
+          cleanupPlan: discovered.cleanupPlan,
+          readiness: discovered.readiness
+        });
+      }
       if (route === 'POST /api/run-plan/preview') {
         let body = {};
         try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { /* handled below */ }

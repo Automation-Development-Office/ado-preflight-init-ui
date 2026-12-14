@@ -26,7 +26,10 @@ if (!pkg.scripts || !pkg.scripts.build) process.exit(2);
 if (!pkg.scripts.start) process.exit(3);
 ' || fail "package.json must define scripts.build and scripts.start"
 
-echo "Required files present. Checking documentation and Assistant bundle…"
+echo "Required files present. Checking pinned bundled collections…"
+node scripts/verify-bundled-collections.mjs || fail "bundled collections do not match collections/pinned-versions.json (run: ./scripts/fetch-pinned-collections.sh)"
+
+echo "Checking documentation and Assistant bundle…"
 # Read-only. ADO README drift is a warning here; restart_pod.sh enforces it at deploy time.
 node scripts/check-docs-fresh.mjs --drift=warn || fail "documentation is stale or has broken links (run: npm run docs:sync)"
 

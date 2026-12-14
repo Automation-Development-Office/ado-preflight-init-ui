@@ -246,7 +246,7 @@ test('legacy bare-array snapshots are never restored', () => {
   assert.equal(displayed.find((r) => r.id === 'bs-preflight').state, 'pending');
 });
 
-test('Git stage is never restored as Complete from snapshot alone', () => {
+test('generation Git Complete is preserved when playbook phase has no push evidence', () => {
   const identity = {
     fingerprintDigest: 'fp-git',
     environment: 'dev',
@@ -277,8 +277,80 @@ test('Git stage is never restored as Complete from snapshot alone', () => {
     snapshot,
     currentIdentity: identity
   });
-  assert.equal(displayed.find((r) => r.id === 'bs-git').state, 'pending');
+  assert.equal(displayed.find((r) => r.id === 'bs-git').state, 'done');
   assert.equal(displayed.find((r) => r.id === 'bs-preflight').state, 'done');
+});
+
+test('playbook-only live rows keep generation Git Complete from snapshot', () => {
+  const identity = {
+    fingerprintDigest: 'fp-git-pb',
+    environment: 'dev',
+    apiHost: 'https://api.ocp-dev.example:6443',
+    runId: 'gen-run-git-pb'
+  };
+  const generation = bootstrapWorkflowRows({}, {
+    usingAap: false,
+    executionPhase: 'generation',
+    gitAutoPush: true,
+    gitUrl: 'https://gitlab.example/bootstrap.git'
+  }).map((row) => ({
+    ...row,
+    state: row.id === 'bs-git' ? 'done' : 'done',
+    percent: 100,
+    statusLabel: 'Complete'
+  }));
+  const snapshot = freezeWorkflowSnapshot(generation, identity);
+  const playbookLive = bootstrapWorkflowRows({}, {
+    usingAap: false,
+    executionPhase: 'playbooks'
+  }).map((row) => ({
+    ...row,
+    state: 'running',
+    percent: 50,
+    statusLabel: 'Running'
+  }));
+  const displayed = resolveDisplayedWorkflowRows({
+    liveRows: playbookLive,
+    snapshot,
+    isRunning: true,
+    currentIdentity: identity
+  });
+  const git = displayed.find((r) => r.id === 'bs-git');
+  assert.ok(git, 'Git row remains visible during playbook execution');
+  assert.equal(git.state, 'done');
+  assert.equal(git.statusLabel, 'Complete');
+});
+
+test('explicit Skipped Git does not overwrite snapshot Failed', () => {
+  const identity = {
+    fingerprintDigest: 'fp-git-fail',
+    environment: 'dev',
+    apiHost: 'https://api.example:6443',
+    runId: 'gen-fail'
+  };
+  const failedGit = [{
+    id: 'bs-git',
+    label: 'Pushing Bootstrap repository to Git',
+    state: 'failed',
+    percent: 100,
+    statusLabel: 'Failed',
+    detail: 'push rejected'
+  }];
+  const snapshot = freezeWorkflowSnapshot(failedGit, identity);
+  const skippedLive = [{
+    id: 'bs-git',
+    label: 'Pushing Bootstrap repository to Git',
+    state: 'skipped',
+    percent: 0,
+    statusLabel: 'Skipped',
+    gitOutcome: 'skipped'
+  }];
+  const displayed = resolveDisplayedWorkflowRows({
+    liveRows: skippedLive,
+    snapshot,
+    currentIdentity: identity
+  });
+  assert.equal(displayed.find((r) => r.id === 'bs-git').state, 'failed');
 });
 
 test('starting a new run banner appends without wiping prior output', () => {

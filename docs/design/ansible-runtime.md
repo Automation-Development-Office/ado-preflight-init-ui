@@ -71,7 +71,7 @@ Moving the Preflight runtime does not change any EE, and an EE upgrade does not 
 | containers.podman 1.20.2 | >=2.8 |
 | freeipa.ansible_freeipa 1.17.0 | >=2.14.0 |
 | grafana.grafana 6.1.0 | >=2.12.0,<3.0.0 |
-| infra.aap_configuration 4.9.0, infra.aap_utilities 3.5.0 | >=2.16.0 |
+| infra.aap_configuration 4.9.0, infra.aap_utilities 4.0.0 | >=2.16.0 |
 | infra.automation_development_office 2.1.4 | >=2.17.0 |
 | infra.controller_configuration 3.1.2, infra.rhacs_configuration 2.0.1 | >=2.15.0 |
 | kubernetes.core 6.6.0 | >=2.16.0 |
@@ -145,7 +145,7 @@ The base image and `dnf` repositories (which must provide `python3.12`) are sepa
 |---|---|
 | `docker/gateway_authenticators_main.yml`, `docker/gateway_authenticator_maps_main.yml` overlays | The bundled `ansible.platform` 2.7.20260630 declares async support again (its changelog says async/poll 0 was restored) and the stock `gateway_authenticators` role ran through a mock gateway on 2.18 and 2.21 without the overlay. That is evidence the overlay may no longer be needed, but a mock is not AAP 2.7. They stay until a live Bootstrap against AAP shows the stock role working; removal is a separate change |
 | Collection paths, `ANSIBLE_*` environment, TLS and certificate handling in `server.js` | Unchanged. Tests assert it |
-| `COLLECTION` tarballs and `galaxy.yml` versions | Unchanged |
+| `COLLECTION` tarballs and `galaxy.yml` versions | Tarballs stay gitignored. `infra.aap_utilities` is pinned to **4.0.0** in `collections/pinned-versions.json` (sha256). Clean checkout: `./scripts/fetch-pinned-collections.sh` (Galaxy) or copy the named archive with matching sha256 (disconnected). `scripts/check-source-buildable.sh`, `restart_pod.sh`, and the Containerfile `ADO_COLLECTIONS_DIR` verify step fail if 4.0.0 is missing or 3.5.0 remains. Do not git-add `*.tar.gz`. This redesign tree has no in-repo GHCR workflow; any GHCR/CI image that builds this Containerfile inherits that verify. |
 
 ## 9. Verification at build time
 

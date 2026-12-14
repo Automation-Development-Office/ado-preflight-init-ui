@@ -1,7 +1,7 @@
 /**
  * Install AAP — Platform CR handoff for infra.aap_utilities.aap_ocp_install.
  *
- * Critical: aap_utilities 3.5.0 merges platform_manifest_overrides at the
+ * Critical: aap_utilities 4.0.0 (and 3.5.0) merges platform_manifest_overrides at the
  * AnsibleAutomationPlatform *document root* (sibling of apiVersion/spec).
  * Database fields must therefore be nested as overrides.spec.database so the
  * applied CR has spec.database (AAP Operator 2.7 CRD).
@@ -114,7 +114,7 @@ export function assessPlatformCrDatabaseHandoff(cr = {}, {
     blockers.push(
       'Platform CR has root-level database (invalid for AAP Operator 2.7 CRD). '
       + 'database must be under spec.database — usually caused by platform_manifest_overrides '
-      + 'merged at document root by infra.aap_utilities.aap_ocp_install 3.5.0.'
+      + 'merged at document root by infra.aap_utilities.aap_ocp_install 4.0.0.'
     );
   }
   const db = cr?.spec?.database;

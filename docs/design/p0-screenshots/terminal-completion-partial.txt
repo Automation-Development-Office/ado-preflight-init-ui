@@ -23,7 +23,6 @@ Playbooks selected: 3
 Playbooks passed:   2
 Playbooks failed:   1
 Tasks changed:      5
-Git push:           Not verified
 
 Some playbooks passed and some failed. See details above.
 

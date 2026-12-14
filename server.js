@@ -73,6 +73,11 @@ const {
   assessAapInstallReadiness,
   formatAapInstallReadinessFailure
 } = require('./src/aapInstallReadiness.mjs');
+const {
+  isOpenShiftInstallAapPayload,
+  assessInstallAapBootstrapAdmission,
+  installAapAdmissionBlockedBody
+} = require('./src/aapInstallAdmission.mjs');
 const { createOpenshiftTransport, safeApiHost } = require('./src/ocpApiTransport.mjs');
 const { runVirtDiscovery, runVirtualizationCheck } = require('./src/ocpVirtApi.mjs');
 const { detectIngressDomain } = require('./src/ocpIngressDomain.mjs');
@@ -6543,10 +6548,8 @@ app.post('/api/components/run', async (req, res) => {
           exitCode: code,
           status: code === 0 ? 'complete' : 'failed',
           gitPush: 'skipped',
-          notes: [
-            'Git push is not part of Run selected playbooks.',
-            'Exit code 0 means selected playbooks finished; it does not independently certify every component health check.'
-          ]
+          // No disclaimer notes on success — Git status is Workflow Progress / generation-time.
+          notes: []
         });
         scheduleRunPersist();
       }
@@ -7822,27 +7825,36 @@ app.post('/api/openshift/hub-discovery', async (req, res) => {
  * Read-only Install AAP discovery for an OpenShift namespace.
  * Never deletes. Fail closed on 401/403 (permissionDenied).
  */
-app.post('/api/openshift/aap-install/discover', async (req, res) => {
-  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
-  const token = String(req.body?.token || req.body?.api_key || '').trim();
-  const skipTls = req.body?.skip_tls_verify !== false;
-  const namespace = String(req.body?.namespace || '').trim();
-  if (!apiHost || !token) {
-    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+/**
+ * Fresh read-only Install AAP discovery against the explicit target.
+ * Used by POST /api/openshift/aap-install/discover and by Bootstrap admission
+ * (never trusts a browser-cached inventory).
+ */
+async function runAapInstallDiscover({
+  apiHost = '',
+  token = '',
+  skipTls = true,
+  namespace = '',
+  componentConfigAap = {}
+} = {}) {
+  const host = String(apiHost || '').trim();
+  const tok = String(token || '').trim();
+  const ns = String(namespace || '').trim();
+  if (!host || !tok) {
+    return { ok: false, status: 400, error: 'OpenShift API host and token are required.' };
   }
-  if (!isKubernetesName(namespace)) {
-    return res.status(400).json({ error: 'AAP namespace must be a Kubernetes name.' });
+  if (!isKubernetesName(ns)) {
+    return { ok: false, status: 400, error: 'AAP namespace must be a Kubernetes name.' };
   }
 
   const errors = [];
   const getSoft = async (apiPath) => {
     try {
-      return await openshiftApiGetJson(apiHost, token, apiPath, skipTls, { timeoutMs: 20000 });
+      return await openshiftApiGetJson(host, tok, apiPath, skipTls !== false, { timeoutMs: 20000 });
     } catch (err) {
       const message = err.message || String(err);
       const statusMatch = /HTTP (\d+)/.exec(message);
       const status = statusMatch ? Number(statusMatch[1]) : undefined;
-      // Missing CRD / empty ns → empty list (not permission denied).
       if (status === 404) {
         return { items: [] };
       }
@@ -7851,7 +7863,7 @@ app.post('/api/openshift/aap-install/discover', async (req, res) => {
     }
   };
 
-  const nsPrefix = `/api/v1/namespaces/${namespace}`;
+  const nsPrefix = `/api/v1/namespaces/${ns}`;
   const [
     platformList,
     controllerList,
@@ -7863,20 +7875,20 @@ app.post('/api/openshift/aap-install/discover', async (req, res) => {
     routeList,
     csvList
   ] = await Promise.all([
-    getSoft(`/apis/aap.ansible.com/v1alpha1/namespaces/${namespace}/ansibleautomationplatforms`),
-    getSoft(`/apis/automationcontroller.ansible.com/v1beta1/namespaces/${namespace}/automationcontrollers`),
-    getSoft(`/apis/automationhub.ansible.com/v1beta1/namespaces/${namespace}/automationhubs`),
-    getSoft(`/apis/eda.ansible.com/v1alpha1/namespaces/${namespace}/edas`),
+    getSoft(`/apis/aap.ansible.com/v1alpha1/namespaces/${ns}/ansibleautomationplatforms`),
+    getSoft(`/apis/automationcontroller.ansible.com/v1beta1/namespaces/${ns}/automationcontrollers`),
+    getSoft(`/apis/automationhub.ansible.com/v1beta1/namespaces/${ns}/automationhubs`),
+    getSoft(`/apis/eda.ansible.com/v1alpha1/namespaces/${ns}/edas`),
     getSoft(`${nsPrefix}/persistentvolumeclaims`),
     getSoft(`${nsPrefix}/secrets`),
     getSoft(`${nsPrefix}/pods`),
-    getSoft(`/apis/route.openshift.io/v1/namespaces/${namespace}/routes`),
-    getSoft(`/apis/operators.coreos.com/v1alpha1/namespaces/${namespace}/clusterserviceversions`)
+    getSoft(`/apis/route.openshift.io/v1/namespaces/${ns}/routes`),
+    getSoft(`/apis/operators.coreos.com/v1alpha1/namespaces/${ns}/clusterserviceversions`)
   ]);
 
   const inventory = buildAapInstallDiscoveryInventory({
-    apiHost,
-    namespace,
+    apiHost: host,
+    namespace: ns,
     platformList,
     controllerList,
     hubList,
@@ -7890,25 +7902,66 @@ app.post('/api/openshift/aap-install/discover', async (req, res) => {
   });
   const recommended = recommendAapInstallMode(inventory);
   const cleanupPlan = buildAapCleanReinstallPlan(inventory);
-  const readiness = assessAapInstallReadiness(inventory, req.body?.component_config_aap || {});
+  const readiness = assessAapInstallReadiness(inventory, componentConfigAap || {});
 
   if (inventory.permissionDenied) {
-    event(`Install AAP discovery permission denied for ${namespace} @ ${apiHost}`);
-    return res.status(403).json({
+    return {
+      ok: false,
+      status: 403,
       error: 'OpenShift token lacked permission for Install AAP discovery.',
       inventory,
       recommended,
       cleanupPlan,
       readiness
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    inventory,
+    recommended,
+    cleanupPlan,
+    readiness
+  };
+}
+
+app.post('/api/openshift/aap-install/discover', async (req, res) => {
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  const namespace = String(req.body?.namespace || '').trim();
+  const result = await runAapInstallDiscover({
+    apiHost,
+    token,
+    skipTls,
+    namespace,
+    componentConfigAap: req.body?.component_config_aap || {}
+  });
+  if (!result.ok) {
+    if (result.status === 403) {
+      event(`Install AAP discovery permission denied for ${namespace} @ ${apiHost}`);
+    }
+    return res.status(result.status || 400).json({
+      error: result.error,
+      inventory: result.inventory,
+      recommended: result.recommended,
+      cleanupPlan: result.cleanupPlan,
+      readiness: result.readiness
     });
   }
 
   event(
-    `Install AAP discovery ${namespace}: platform=${inventory.platforms.length} `
-    + `pvc=${inventory.postgresPvcs.length} encSecrets=${inventory.encryptionSecrets.length} `
-    + `modeHint=${recommended.mode || 'blocked'}`
+    `Install AAP discovery ${namespace}: platform=${result.inventory.platforms.length} `
+    + `pvc=${result.inventory.postgresPvcs.length} encSecrets=${result.inventory.encryptionSecrets.length} `
+    + `modeHint=${result.recommended.mode || 'blocked'}`
   );
-  return res.json({ inventory, recommended, cleanupPlan, readiness });
+  return res.json({
+    inventory: result.inventory,
+    recommended: result.recommended,
+    cleanupPlan: result.cleanupPlan,
+    readiness: result.readiness
+  });
 });
 
 /**
@@ -12732,6 +12785,48 @@ async function runScaffoldingRequest(req, res, options = {}) {
       });
     }
   }
+  // NFS CSI chart admission — same assessor as Step 4/5 readiness. Reject before Ansible.
+  {
+    const {
+      findLatestAdoCollectionTar,
+      listBundledNfsCsiChartsFromCollectionTar,
+      rejectNfsChartIfUnavailable,
+      nfsCsiChartRequiredByPlan
+    } = await import('./src/nfsCsiChartAvailability.mjs');
+    if (nfsCsiChartRequiredByPlan(data)) {
+      const candidates = [
+        path.join(__dirname, 'collections'),
+        collectionDir,
+        path.join('/opt', 'ado-collections')
+      ];
+      let versions = [];
+      for (const dir of candidates) {
+        const tarPath = findLatestAdoCollectionTar(dir);
+        if (!tarPath) continue;
+        const listed = listBundledNfsCsiChartsFromCollectionTar(tarPath);
+        if (listed.ok) {
+          versions = listed.charts.map((c) => c.version);
+          break;
+        }
+      }
+      const mode = String(data?.deployment_mode || data?.connectivity || '').toLowerCase();
+      const disconnected = mode === 'disconnected' || mode === 'airgapped';
+      const chartGate = rejectNfsChartIfUnavailable(data, {
+        bundledVersions: versions,
+        disconnected,
+        customChartConsumable: false
+      });
+      if (!chartGate.ok) {
+        event(`Bootstrap rejected: ${chartGate.code}`);
+        return res.status(chartGate.status).json({
+          status: 'failed',
+          exitCode: 2,
+          code: chartGate.code,
+          error: chartGate.error
+        });
+      }
+    }
+  }
   let simulationMeta = null;
   let simulationWorkspace = null;
   let generateOnlyMeta = null;
@@ -12786,6 +12881,78 @@ async function runScaffoldingRequest(req, res, options = {}) {
         });
       }
     }
+  }
+
+  // Install AAP (OpenShift): fresh read-only discovery + mode gate at admission.
+  // Never trusts a browser-cached inventory. Never starts Ansible when blocked.
+  // Never deletes resources or changes install_mode here.
+  if (
+    !generateOnlyRequested
+    && !simulationRequested
+    && !applyOnlyRequested
+    && isOpenShiftInstallAapPayload(data)
+  ) {
+    const apiHost = String(data?.openshift?.api_host || '').trim();
+    const token = String(data?.openshift?.token || '').trim();
+    const namespace = String(data?.component_config?.aap?.namespace || '').trim();
+    const skipTls = data?.openshift?.skip_tls_verify !== false;
+    let discoverError = '';
+    let inventory = null;
+    try {
+      const discovered = await runAapInstallDiscover({
+        apiHost,
+        token,
+        skipTls,
+        namespace,
+        componentConfigAap: data?.component_config?.aap || {}
+      });
+      if (!discovered.ok) {
+        discoverError = discovered.error || 'OpenShift discovery failed';
+        inventory = discovered.inventory || null;
+      } else {
+        inventory = discovered.inventory;
+      }
+    } catch (err) {
+      discoverError = err.message || String(err);
+    }
+    let storageClasses = null;
+    let storageDiscoveryStatus = '';
+    let storageDiscoveryError = '';
+    if (!discoverError && inventory) {
+      try {
+        const scBody = await openshiftApiGetJson(
+          apiHost,
+          token,
+          '/apis/storage.k8s.io/v1/storageclasses',
+          skipTls
+        );
+        storageClasses = parseOpenShiftStorageClasses(scBody);
+        storageDiscoveryStatus = 'ok';
+      } catch (scErr) {
+        storageDiscoveryError = scErr.message || String(scErr);
+        storageDiscoveryStatus = /403|401|forbidden|unauthorized/i.test(storageDiscoveryError)
+          ? 'denied'
+          : 'error';
+        event(`Install AAP StorageClass discovery: ${storageDiscoveryStatus} (${storageDiscoveryError})`);
+      }
+    }
+    const assessment = assessInstallAapBootstrapAdmission({
+      data,
+      inventory,
+      discoverError,
+      storageClasses,
+      storageDiscoveryStatus,
+      storageDiscoveryError
+    });
+    if (!assessment.ok) {
+      const body = installAapAdmissionBlockedBody(assessment);
+      event(`Bootstrap blocked (Install AAP admission): ${assessment.code}`);
+      return res.status(assessment.status || 409).json(body);
+    }
+    event(
+      `Install AAP admission ok mode=${assessment.mode || 'unknown'} `
+      + `ns=${namespace} conflicts=${assessment.inventoryFlags?.namespaceHasConflicts === true}`
+    );
   }
 
   if (generateOnlyRequested) {

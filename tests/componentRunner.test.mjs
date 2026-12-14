@@ -41,7 +41,8 @@ test('component API requires successful generation, validates preview, and runs 
     const response = () => ({ code: 200, status(code) { this.code = code; return this; }, json(body) { this.body = body; return this; } });
     let res = response();
     await routes.get('POST /api/components/run')({ body: {} }, res);
-    assert.equal(res.code, 400);
+    // No local Bootstrap context → authorizeGeneratedPlaybookRequest refuses (404).
+    assert.equal(res.code, 404);
     assert.equal(executions.length, 0);
     context.localComponentContext = { id: 'generated-plan', repoDir: repo, env: {} };
     const body = { planId: 'generated-plan', steps: ['install'], values: { install: { password: 'fixture-secret' } }, extra_args: '--check' };
@@ -51,7 +52,8 @@ test('component API requires successful generation, validates preview, and runs 
     assert.ok(!JSON.stringify(res.body).includes('fixture-secret'));
     res = response();
     await routes.get('POST /api/components/run')({ body: { ...body, steps: ['../unknown'] } }, res);
-    assert.equal(res.code, 400);
+    // Unknown playbook id is rejected by authorizeGeneratedPlaybookRequest (409).
+    assert.equal(res.code, 409);
     assert.equal(executions.length, 0);
     res = response();
     await routes.get('POST /api/components/run')({ body }, res);

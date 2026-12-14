@@ -77,7 +77,7 @@ export const AAP_INSTALL_COMPONENT_DEFAULTS = {
  * aap_ocp_install has no first-class postgres StorageClass key — use
  * aap_ocp_install_platform.platform_manifest_overrides.spec.database.
  *
- * Why ``spec`` nesting: infra.aap_utilities 3.5.0 combines
+ * Why ``spec`` nesting: infra.aap_utilities 3.5.0+ (including 4.0.0) combines
  * platform_manifest_overrides at the CR *document root*. A bare
  * ``{database: ...}`` becomes a sibling of ``spec`` and is dropped by the CRD.
  */
@@ -85,7 +85,7 @@ export const AAP_PLATFORM_DATABASE_OPERATOR_CONTRACT = {
   crPath: 'spec.database',
   aapUtilitiesOverridePath: 'platform_manifest_overrides.spec.database',
   aapUtilitiesCollection: 'infra.aap_utilities',
-  aapUtilitiesVersionObserved: '3.5.0',
+  aapUtilitiesVersionObserved: '4.0.0',
   aapUtilitiesMergeTask: 'roles/aap_ocp_install/tasks/build-platform-cr.yml',
   managedFields: {
     postgres_storage_class: 'Storage class for the managed PostgreSQL PVC',
@@ -636,7 +636,7 @@ export function aapInstallStorageSupportNotes() {
   return [
     'Default Storage Class (General) is the fallback for Hub file storage when Override is off — not for platform PostgreSQL.',
     'PostgreSQL StorageClass is optional. Resolution: explicit override → General StorageClass → leave unset (Operator/cluster default). Never invent a class when both are blank.',
-    'Managed PostgreSQL StorageClass maps to AnsibleAutomationPlatform spec.database.postgres_storage_class via aap_ocp_install_platform.platform_manifest_overrides.spec.database (required nesting for infra.aap_utilities 3.5.0 root merge). Prefer block/RWO StorageClasses when setting a class.',
+    'Managed PostgreSQL StorageClass maps to AnsibleAutomationPlatform spec.database.postgres_storage_class via aap_ocp_install_platform.platform_manifest_overrides.spec.database (required nesting for infra.aap_utilities 4.0.0 root merge). Prefer block/RWO StorageClasses when setting a class.',
     'Unified AAP 2.5+ installs normally use one managed PostgreSQL instance with separate logical databases for Gateway/Controller/Hub/EDA — not one Postgres pod per component.',
     'New Install AAP configs default Automation Hub to File Storage (PVC), Override off, size 20Gi, inheriting General StorageClass. S3/MinIO is never auto-selected.',
     'Hub file storage (storage_type=file) maps to aap_ocp_install_hub.file_storage_storage_class and requires ReadWriteMany (for example nfs-csi). RWO/iSCSI is a blocking error for file mode — ADO does not auto-switch to S3.',
@@ -830,7 +830,11 @@ export function aapInstallDatabaseWarnings(cfg = {}, { storageClasses = [] } = {
   return warnings;
 }
 
-export function aapInstallReviewExtraLines(cfg = {}, { storageClasses = [], rwxEvidence = [] } = {}) {
+export function aapInstallReviewExtraLines(cfg = {}, {
+  storageClasses = [],
+  rwxEvidence = [],
+  storageDiscoveryRan = false
+} = {}) {
   const flags = resolveAapInstallFlags(cfg);
   const minimal = resolveAapMinimalFootprintSettings(cfg);
   const rawStorage = String(cfg.storage || '').trim();
@@ -841,6 +845,20 @@ export function aapInstallReviewExtraLines(cfg = {}, { storageClasses = [], rwxE
     `Default Storage Class: ${rawStorage || '(empty)'}${rawStorage ? '' : ` (effective ${resolveAapDefaultStorageClass(cfg)} when Hub file inherits)`} — Hub file fallback only; not PostgreSQL`,
     `Database type: ${dbType === 'external' ? 'External PostgreSQL' : 'Managed PostgreSQL'}`
   ];
+  // Cluster default is separate from the General "Default Storage Class" field.
+  // (Keep this inline — aapInstallStorageReadiness imports this module.)
+  {
+    const list = Array.isArray(storageClasses) ? storageClasses : [];
+    const ran = storageDiscoveryRan === true;
+    if (ran) {
+      const defaults = list.filter((sc) => sc && sc.default === true && String(sc.name || '').trim());
+      const names = [...new Set(defaults.map((sc) => String(sc.name).trim()))];
+      lines.push(
+        `Cluster default StorageClass: ${names[0] || '(none marked)'}`
+        + (names.length > 1 ? ` (ambiguous: ${names.join(', ')})` : '')
+      );
+    }
+  }
   if (dbType === 'external') {
     lines.push(`External PostgreSQL secret: ${resolveAapDatabaseSecret(cfg) || '(empty)'}`);
   } else {

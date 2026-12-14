@@ -766,6 +766,37 @@ export function bootstrapWorkflowRows(preflight = {}, ctx = {}) {
  *   playbookExecutionStatus drives the No-AAP bs-playbooks row from backend
  *   outcome (not invented percentages).
  */
+/**
+ * Last Ansible TASK header and whether FAILED - RETRYING follows it.
+ * Used for Workflow Progress detail while retries continue.
+ *
+ * @returns {{ task: string, retrying: boolean }}
+ */
+export function extractCurrentAnsibleTask(logText = '') {
+  let task = '';
+  let retrying = false;
+  for (const raw of String(logText || '').split('\n')) {
+    const line = String(raw || '');
+    const match = line.match(/^\s*TASK \[(.+?)\]/);
+    if (match) {
+      task = String(match[1] || '').trim();
+      retrying = false;
+      continue;
+    }
+    if (task && /FAILED - RETRYING/i.test(line)) {
+      retrying = true;
+    }
+  }
+  return { task, retrying };
+}
+
+function shortWorkflowTaskName(taskHeader = '') {
+  const raw = String(taskHeader || '').trim();
+  if (!raw) return '';
+  const parts = raw.split(/\s+:\s+/);
+  return (parts.length > 1 ? parts[parts.length - 1] : raw).trim();
+}
+
 export function markWorkflowRows(rows, logText, status, opts = {}) {
   const simulation = opts.simulation === true;
   const playbookExec = String(opts.playbookExecutionStatus || 'idle');
@@ -776,9 +807,11 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
   const seen = Object.fromEntries(list.map((row) => [row.id, 0]));
   const started = new Set();
   let currentId = null;
+  const currentTaskInfo = extractCurrentAnsibleTask(text);
 
   for (const line of text.split('\n')) {
     const header = /^(?:TASK|PLAY|JOB) \[/.test(line);
+    // FAILED - RETRYING keeps the current stage Running — do not treat as completion.
     const activity = header
       ? line
       : (/Writing preflight JSON\b/i.test(line) || /Starting selected playbooks\b/i.test(line)
@@ -851,8 +884,16 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
           : state === 'failed'
             ? 'Failed'
             : 'Pending';
+      let detail = row.detail;
+      if (state === 'running' && currentTaskInfo.task) {
+        const short = shortWorkflowTaskName(currentTaskInfo.task);
+        detail = currentTaskInfo.retrying
+          ? `Retrying: ${short}`
+          : `Current task: ${short}`;
+      }
       return {
         ...row,
+        detail,
         state,
         percent: stepPercent(state, Math.max(seen[row.id] || 0, state === 'done' ? row.expected : 0), row.expected),
         statusLabel
@@ -898,8 +939,16 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
       state = 'skipped';
       statusLabel = 'Not verified';
     }
+    let detail = row.detail;
+    if (state === 'running' && currentTaskInfo.task && row.id === currentId) {
+      const short = shortWorkflowTaskName(currentTaskInfo.task);
+      detail = currentTaskInfo.retrying
+        ? `Retrying: ${short}`
+        : `Current task: ${short}`;
+    }
     return {
       ...row,
+      detail,
       state,
       percent: stepPercent(state, seen[row.id], row.expected),
       statusLabel

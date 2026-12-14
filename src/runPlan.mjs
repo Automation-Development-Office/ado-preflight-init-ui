@@ -1400,8 +1400,9 @@ export function resolveRunPlan({ data, scope, selection = 'live' } = {}) {
       });
     }
   }
-  // Full AAP install: the engine itself skips component generation, so the saved selection
-  // stays in the clone. "AAP tabs only" is applied below.
+  // Full AAP install: quick-only already stripped component groups above. Force every known
+  // OpenShift cluster-prep flag off in the run copy so a leftover flag or post-normalize
+  // expansion cannot re-enable NFS / HTPasswd / image registry / iSCSI for this install.
   // The three hub-only flags are written explicitly so server normalization has one answer:
   // aap.standalone_run, aap.hub_update_collection_only and (when present) hub.update_only.
   const standaloneRun = engine === 'standalone';
@@ -1412,6 +1413,14 @@ export function resolveRunPlan({ data, scope, selection = 'live' } = {}) {
   clusterFlags.forEach(({ prep, value }) => {
     ensureObject(finalData, 'openshift')[prep.flag] = value;
   });
+  if (engine === 'install-aap') {
+    Object.values(OPENSHIFT_CLUSTER_PREP).forEach((prep) => {
+      ensureObject(finalData, 'openshift')[prep.flag] = false;
+    });
+    if (isPlainObject(finalData.component_options) && Array.isArray(finalData.component_options.openshift)) {
+      finalData.component_options.openshift = [];
+    }
+  }
 
   // ---- Nothing to run -----------------------------------------------------
   const includedIds = [...included.keys()];

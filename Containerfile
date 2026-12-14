@@ -116,6 +116,10 @@ COPY examples ./examples
 ARG ADO_COLLECTIONS_SHA=unknown
 RUN mkdir -p /opt/ado-collections && printf '%s\n' "${ADO_COLLECTIONS_SHA}" > /opt/ado-collections/.ado-collections.sha
 COPY collections/ /opt/ado-collections/
+# Pin file is committed (tarballs are gitignored). Fail the image if 4.0.0 is missing
+# or a stale 3.5.0 archive is still present. Does not git-add binaries.
+COPY collections/pinned-versions.json ./collections/pinned-versions.json
+COPY scripts/verify-bundled-collections.mjs ./scripts/verify-bundled-collections.mjs
 
 # Disconnected Hub EE source (prepared by restart_pod.sh / scripts/prepare-ado-ee-archive.sh).
 COPY vendor/ado-ee.docker.tar /opt/ado-ee/ado-ee.docker.tar
@@ -126,6 +130,7 @@ COPY docker/gateway_authenticator_maps_main.yml /opt/ado-ee/gateway_authenticato
 
 RUN set -eux; \
     node scripts/check-server-modules.js; \
+    ADO_COLLECTIONS_DIR=/opt/ado-collections node scripts/verify-bundled-collections.mjs; \
     bash scripts/verify-ansible-runtime.sh; \
     mkdir -p /workspace /var/lib/ado-preflight/history /opt/ado-collections/extracted /opt/ado-ee; \
     ado_archive="$(find /opt/ado-collections -maxdepth 1 -name 'infra-automation_development_office-*.tar.gz' | sort -V | tail -n 1)"; \

@@ -17,7 +17,6 @@ Playbooks selected: 1
 Playbooks passed:   0
 Playbooks failed:   1
 Tasks changed:      0
-Git push:           Skipped
 
 Execution failed. See playbook results and logs above.
 

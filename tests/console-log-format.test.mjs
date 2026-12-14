@@ -55,7 +55,7 @@ test('successful run with no retries → success, no failure banner', () => {
   assert.equal(outcome.recoveryBanner, null);
 });
 
-test('successful run containing FAILED - RETRYING → success, recovery banner', () => {
+test('successful run containing FAILED - RETRYING → success, no recovery banner', () => {
   const log = [
     'TASK [Wait for Operator CSV to appear] ***',
     'FAILED - RETRYING: [localhost]: Wait for Operator CSV to appear (90 retries left).',
@@ -70,8 +70,9 @@ test('successful run containing FAILED - RETRYING → success, recovery banner',
   assert.equal(outcome.success, true);
   assert.equal(outcome.hasTransientRetries, true);
   assert.equal(outcome.failureBanner, null);
-  assert.match(outcome.recoveryBanner, /Transient retry recovered/i);
+  assert.equal(outcome.recoveryBanner, null);
   assert.equal(lineHasHardFailure(log.split('\n')[1]), false);
+  assert.match(log, /FAILED - RETRYING/);
 });
 
 test('failed run with failed=1 → failure banner', () => {

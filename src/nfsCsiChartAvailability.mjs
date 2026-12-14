@@ -8,11 +8,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
-import yaml from 'js-yaml';
 
 export const NFS_CSI_CHART_NAME = 'csi-driver-nfs';
 export const NFS_CSI_DEFAULT_CHART_VERSION = '4.11.0';
 export const NFS_CSI_CHART_FILENAME_RE = /^csi-driver-nfs-(\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.]+)?)\.tgz$/i;
+/** Stable readiness / Step 5 issue identity (dedupe across panels). */
+export const NFS_CSI_CHART_ISSUE_ID = 'nfs-csi-chart-unavailable';
+export const NFS_CSI_CHART_ISSUE_LABEL = 'Configure NFS Storage — Helm chart';
 
 /**
  * @param {string} version
@@ -113,17 +115,14 @@ export function readChartYamlFromArchive(chartTgzPath) {
   if (extracted.status !== 0) {
     return { ok: false, error: extracted.stderr?.trim() || 'Unable to read Chart.yaml from archive.' };
   }
-  let doc;
-  try {
-    doc = yaml.load(extracted.stdout);
-  } catch (err) {
-    return { ok: false, error: err?.message || 'Chart.yaml is not valid YAML.' };
-  }
-  if (!doc || typeof doc !== 'object' || Array.isArray(doc)) {
-    return { ok: false, error: 'Chart.yaml must be a mapping.' };
-  }
-  const name = String(doc.name || '').trim();
-  const version = normalizeNfsCsiChartVersion(doc.version);
+  // Parse only name/version/apiVersion — keep this module free of js-yaml so browser
+  // bundles and docs gates can import readiness helpers without Node package resolution.
+  const raw = String(extracted.stdout || '');
+  const name = (raw.match(/^\s*name:\s*["']?([^"'#\n]+)/m) || [])[1]?.trim() || '';
+  const version = normalizeNfsCsiChartVersion(
+    (raw.match(/^\s*version:\s*["']?([^"'#\n]+)/m) || [])[1] || ''
+  );
+  const apiVersion = ((raw.match(/^\s*apiVersion:\s*["']?([^"'#\n]+)/m) || [])[1] || '').trim() || null;
   if (!name || !version) {
     return { ok: false, error: 'Chart.yaml must define name and version.' };
   }
@@ -131,7 +130,7 @@ export function readChartYamlFromArchive(chartTgzPath) {
     ok: true,
     name,
     version,
-    apiVersion: String(doc.apiVersion || '').trim() || null,
+    apiVersion,
     chartYamlPath: chartYamlEntry
   };
 }
@@ -252,6 +251,152 @@ export function assessNfsCsiChartAvailability(opts = {}) {
     blocker
   };
 }
+
+/**
+ * True when the execution plan includes NFS CSI (storage_class / nfs_csi selected and NFS on).
+ * Unselected storage must not trigger chart validation.
+ */
+export function nfsCsiChartRequiredByPlan(data = {}) {
+  const opts = Array.isArray(data?.component_options?.openshift)
+    ? data.component_options.openshift
+    : [];
+  const selected = opts.includes('storage_class') || opts.includes('nfs_csi');
+  if (!selected) return false;
+  if (data?.openshift?.storage_class_nfs === false) return false;
+  return true;
+}
+
+/**
+ * Blocking labels for the existing readiness framework (Step 4/5/6).
+ * Connected missing charts are warnings only (non-blocking). Disconnected missing charts block.
+ * When `bundledVersions` is omitted, chart availability is not evaluated (caller has no catalog yet).
+ * While `catalogLoading` is true, inventory is incomplete — do not treat the optimistic
+ * placeholder catalog as authoritative readiness (and do not require opening Storage).
+ *
+ * @param {object} data
+ * @param {{
+ *   bundledVersions?: string[],
+ *   disconnected?: boolean,
+ *   customChartOk?: boolean,
+ *   customChartConsumable?: boolean,
+ *   customMeta?: object|null,
+ *   catalogLoading?: boolean
+ * }} [helpers]
+ * @returns {string[]}
+ */
+export function nfsChartReadinessMissing(data = {}, helpers = {}) {
+  if (!nfsCsiChartRequiredByPlan(data)) return [];
+  if (!Object.prototype.hasOwnProperty.call(helpers, 'bundledVersions')) return [];
+  if (helpers.catalogLoading === true) {
+    return ['NFS CSI Helm chart inventory is still loading.'];
+  }
+  const disconnected = helpers.disconnected !== false;
+  const requested = normalizeNfsCsiChartVersion(
+    data?.openshift?.nfs_driver_version || NFS_CSI_DEFAULT_CHART_VERSION
+  );
+  const assessment = assessNfsCsiChartAvailability({
+    requestedVersion: requested,
+    bundledVersions: helpers.bundledVersions,
+    customChartOk: helpers.customChartOk === true,
+    customChartConsumable: helpers.customChartConsumable === true,
+    customMeta: helpers.customMeta || null,
+    disconnected
+  });
+  if (assessment.available) return [];
+  // Connected: keep as non-blocking warning at the form; readiness framework only blocks errors.
+  if (assessment.blocker?.severity === 'warning' && !disconnected) return [];
+  const detail = assessment.blocker?.detail
+    || `Required Helm chart csi-driver-nfs-${requested}.tgz is unavailable.`;
+  return [detail];
+}
+
+/**
+ * Structured NFS chart issues for Step 5 / dedupe (stable id, not string equality).
+ * @returns {Array<{ id: string, category: string, label: string, message: string, step: string }>}
+ */
+export function nfsChartReadinessIssues(data = {}, helpers = {}) {
+  return nfsChartReadinessMissing(data, helpers).map((message) => ({
+    id: NFS_CSI_CHART_ISSUE_ID,
+    category: 'nfs-storage',
+    label: NFS_CSI_CHART_ISSUE_LABEL,
+    message,
+    step: 'operation'
+  }));
+}
+
+/** True when a readiness message is the NFS Helm chart gate (any wording). */
+export function isNfsChartReadinessMessage(message = '') {
+  const text = String(message || '');
+  return /helm chart|csi-driver-nfs|nfs csi helm chart inventory|still loading/i.test(text)
+    || (/storage_class\s*:/i.test(text) && /bundled version|csi-driver-nfs|helm chart/i.test(text));
+}
+
+/**
+ * Deduplicate readiness issues by stable id first, then by normalized message.
+ * Chart blockers always collapse to NFS_CSI_CHART_ISSUE_ID.
+ *
+ * @param {Array<{ id?: string, message?: string, step?: string }>} issues
+ * @returns {typeof issues}
+ */
+export function dedupeReadinessIssues(issues = []) {
+  const list = Array.isArray(issues) ? issues : [];
+  const seenIds = new Set();
+  const seenMessages = new Set();
+  const out = [];
+  for (const issue of list) {
+    if (!issue || typeof issue !== 'object') continue;
+    const message = String(issue.message || '').trim();
+    const chart = isNfsChartReadinessMessage(message);
+    const id = chart
+      ? NFS_CSI_CHART_ISSUE_ID
+      : (issue.id || (message ? `msg:${message.toLowerCase()}` : ''));
+    if (id && seenIds.has(id)) continue;
+    const msgKey = message.toLowerCase();
+    if (msgKey && seenMessages.has(msgKey)) continue;
+    if (id) seenIds.add(id);
+    if (msgKey) seenMessages.add(msgKey);
+    out.push(chart
+      ? {
+        ...issue,
+        id: NFS_CSI_CHART_ISSUE_ID,
+        label: issue.label || NFS_CSI_CHART_ISSUE_LABEL,
+        message
+      }
+      : issue);
+  }
+  return out;
+}
+
+/**
+ * Server / client admission gate for Bootstrap when NFS CSI is in scope.
+ * @returns {{ ok: true } | { ok: false, status: number, code: string, error: string, assessment: object }}
+ */
+export function rejectNfsChartIfUnavailable(data = {}, helpers = {}) {
+  const missing = nfsChartReadinessMissing(data, {
+    ...helpers,
+    // Admission always evaluates when versions are provided.
+    bundledVersions: helpers.bundledVersions
+  });
+  if (!missing.length) return { ok: true };
+  const assessment = assessNfsCsiChartAvailability({
+    requestedVersion: data?.openshift?.nfs_driver_version || NFS_CSI_DEFAULT_CHART_VERSION,
+    bundledVersions: helpers.bundledVersions || [],
+    customChartOk: helpers.customChartOk === true,
+    customChartConsumable: helpers.customChartConsumable === true,
+    customMeta: helpers.customMeta || null,
+    disconnected: helpers.disconnected !== false
+  });
+  return {
+    ok: false,
+    status: 409,
+    code: assessment.blocker?.code || 'nfs-csi-chart-unavailable',
+    error: missing[0],
+    assessment
+  };
+}
+
+/** Custom chart upload is hidden until collection consumption is approved. */
+export const NFS_CSI_CUSTOM_CHART_UPLOAD_ENABLED = false;
 
 /**
  * Host packaging gate: required default chart must exist in the baked collection.

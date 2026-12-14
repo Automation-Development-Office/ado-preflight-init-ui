@@ -33,7 +33,7 @@ const SUCCESS_LOG = fs.readFileSync(path.join(FIXTURES, 'completion-success.log'
 const FAILED_LOG = fs.readFileSync(path.join(FIXTURES, 'completion-failed.log'), 'utf8');
 const PARTIAL_LOG = fs.readFileSync(path.join(FIXTURES, 'completion-partial.log'), 'utf8');
 
-test('success completion summary includes playbook recaps and not-verified git', () => {
+test('success completion summary includes playbook recaps without disclaimer clutter', () => {
   const summary = buildExecutionCompletionSummary({
     logText: SUCCESS_LOG,
     operation: 'Configure OpenShift',
@@ -43,22 +43,42 @@ test('success completion summary includes playbook recaps and not-verified git',
     exitCode: 0,
     status: 'complete',
     gitPush: 'not-verified',
-    notes: ['NFS sample PVC validation was not requested.']
+    notes: []
   });
   assert.equal(summary.heading, 'SUCCESS');
   assert.equal(summary.totals.passed, 3);
   assert.equal(summary.totals.failed, 0);
-  assert.equal(summary.totals.changedTasks, 7);
+  assert.equal(summary.totals.changedTasks, 8);
   assert.equal(summary.gitPushLabel, 'Not verified');
   const text = formatExecutionCompletionSummaryText(summary);
   assert.match(text, /ADO EXECUTION COMPLETED SUCCESSFULLY|ADO EXECUTION SUCCESS/);
   assert.match(text, /\[PASS\] Configure Console Banner/);
-  assert.match(text, /Tasks changed:\s+7/);
-  assert.match(text, /Git push:\s+Not verified/);
+  assert.match(text, /Tasks changed:\s+8/);
+  // Skipped / not-verified Git stays in Workflow Progress — not completion text.
+  assert.doesNotMatch(text, /Git push:\s+Not verified/);
+  assert.doesNotMatch(text, /NFS sample PVC validation was not requested/);
   assert.match(text, /\[exit code 0\]/);
   const panel = buildExecutionResultsPanelModel(summary);
   assert.equal(panel.headline, 'Execution successful');
   assert.equal(panel.stats.find((s) => s.id === 'passed').value, '3');
+  assert.deepEqual(panel.notes || [], []);
+});
+
+test('completion text reports Git push only when push completed or failed', () => {
+  const pushed = buildExecutionCompletionSummary({
+    logText: SUCCESS_LOG,
+    exitCode: 0,
+    status: 'complete',
+    gitPush: 'complete'
+  });
+  assert.match(formatExecutionCompletionSummaryText(pushed), /Git push:\s+Complete/);
+  const failedPush = buildExecutionCompletionSummary({
+    logText: SUCCESS_LOG,
+    exitCode: 0,
+    status: 'complete',
+    gitPush: 'failed'
+  });
+  assert.match(formatExecutionCompletionSummaryText(failedPush), /Git push:\s+Failed/);
 });
 
 test('append runs once and preserves evidence', () => {
@@ -144,17 +164,14 @@ test('failed and partial completion headings + evidence files for review', () =>
     duration: '40 seconds',
     exitCode: 0,
     status: 'complete',
-    gitPush: 'not-verified',
-    notes: [
-      'NFS sample PVC validation was not requested.',
-      'Exit code 0 means selected playbooks finished; it does not independently certify every component health check.'
-    ]
+    gitPush: 'skipped',
+    notes: []
   });
-  fs.writeFileSync(
-    path.join(EVIDENCE, 'terminal-completion-success.txt'),
-    formatExecutionCompletionSummaryText(success)
-  );
-  assert.match(fs.readFileSync(path.join(EVIDENCE, 'terminal-completion-success.txt'), 'utf8'), /COMPLETED SUCCESSFULLY/);
+  const successText = formatExecutionCompletionSummaryText(success);
+  fs.writeFileSync(path.join(EVIDENCE, 'terminal-completion-success.txt'), successText);
+  assert.match(successText, /COMPLETED SUCCESSFULLY/);
+  assert.doesNotMatch(successText, /Git push:/);
+  assert.doesNotMatch(successText, /NFS sample PVC/);
 });
 
 test('downloaded log / Run History buffer includes completion summary once', () => {
@@ -166,12 +183,13 @@ test('downloaded log / Run History buffer includes completion summary once', () 
     exitCode: 0,
     status: 'complete',
     gitPush: 'skipped',
-    notes: ['Exit code 0 means selected playbooks finished; it does not independently certify every component health check.']
+    notes: []
   });
   assert.equal(logHasExecutionCompletionSummary(withSummary), true);
   // What Download log and historyAppendBuffers persist is this text.
   assert.match(withSummary, /ADO EXECUTION COMPLETED SUCCESSFULLY/);
-  assert.match(withSummary, /does not independently certify/);
+  assert.match(withSummary, /Playbooks passed:\s+3/);
+  assert.doesNotMatch(withSummary, /Git push was not verified|NFS sample PVC|does not independently certify/);
 });
 
 test('running playbook shows current Ansible task under Workflow Progress children', () => {
@@ -255,4 +273,53 @@ test('per-playbook child rows expand under Executing selected playbooks', () => 
   const children = expanded.filter((r) => r.kind === 'playbook');
   assert.equal(children.length, 3);
   assert.ok(children.every((c) => c.statusLabel === 'Passed' || c.state === 'done'));
+});
+
+test('Create vs Configure HTPasswd labels still bind to RECAP — 3 passed, 8 changed', () => {
+  const base = markWorkflowRows(
+    bootstrapWorkflowRows({}, {
+      usingAap: false,
+      executionPhase: 'session',
+      gitAutoPush: false
+    }),
+    SUCCESS_LOG,
+    'complete',
+    { playbookExecutionStatus: 'complete', playbooksExecutedOnce: true }
+  );
+  // UI catalog uses "Create…"; runner banners use "Configure…" — must not stay Pending.
+  const expanded = expandPlaybookWorkflowRows(base, {
+    selectedSteps: [
+      {
+        id: 'openshift/ado-configure-console-banner-bootstrap.yml',
+        playbook: 'playbooks/openshift/ado-configure-console-banner-bootstrap.yml',
+        name: 'Configure Console Banner'
+      },
+      {
+        id: 'openshift/ado-configure-admin-htpasswd-bootstrap.yml',
+        playbook: 'playbooks/openshift/ado-configure-admin-htpasswd-bootstrap.yml',
+        name: 'Create Admin HTPasswd User'
+      },
+      {
+        id: 'openshift/ado-install-nfs-csi-bootstrap.yml',
+        playbook: 'playbooks/openshift/ado-install-nfs-csi-bootstrap.yml',
+        name: 'Install NFS CSI Storage'
+      }
+    ],
+    logText: SUCCESS_LOG,
+    playbookExecutionStatus: 'complete'
+  });
+  const children = expanded.filter((r) => r.kind === 'playbook');
+  assert.equal(children.length, 3);
+  assert.ok(children.every((c) => c.state === 'done' && c.statusLabel === 'Passed'));
+  assert.equal(children[0].recap.ok, 20);
+  assert.equal(children[0].recap.changed, 3);
+  assert.equal(children[1].recap.ok, 37);
+  assert.equal(children[1].recap.changed, 3);
+  assert.equal(children[1].label, 'Create Admin HTPasswd User');
+  assert.equal(children[2].recap.ok, 19);
+  assert.equal(children[2].recap.changed, 2);
+  const changedTotal = children.reduce((n, c) => n + Number(c.recap.changed || 0), 0);
+  assert.equal(changedTotal, 8);
+  const parent = expanded.find((r) => r.id === 'bs-playbooks');
+  assert.match(String(parent.statusLabel || ''), /3 of 3 passed/);
 });

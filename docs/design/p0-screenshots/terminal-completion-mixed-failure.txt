@@ -20,7 +20,6 @@ Playbooks selected: 2
 Playbooks passed:   1
 Playbooks failed:   1
 Tasks changed:      2
-Git push:           Skipped
 
 Some playbooks passed and some failed. See details above.
 

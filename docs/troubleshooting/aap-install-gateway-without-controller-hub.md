@@ -40,7 +40,7 @@ fatal: ... attempts: 60 ... censored (no_log: true)
 2. **Operator reconciliation stall after Gateway.** Child Controller/Hub CRs are created later in the Platform playbook; failure at Gateway admin user check stops before those CRs appear.
 3. **Gateway admin user was never created.** Direct probe of the Gateway API on pod port **8080** returns `ping` 200 with `db_connected=true`, but `admin` + `aap-admin-password` returns `Invalid username/password` (auth_audit: Authentication failed for username: admin). The Operator task at `create_admin_user.yml:3` retries 60 times (`no_log`) and fails.
 4. **Envoy proxy has zero listeners.** Service/Route target port **8000** (Envoy) returns empty reply / OpenShift “Application is not available” 503. Envoy admin shows `total_listeners_active: 0` while LDS updates succeed with empty payloads (`POST /v3/discovery:listeners` → 200, 2 bytes). Pod readiness still passes because the API container probes **localhost:8080**.
-5. **`spec.database` was missing** because `infra.aap_utilities` 3.5.0
+5. **`spec.database` was missing** because `infra.aap_utilities` (3.5.0 / 4.0.0)
    (`aap_ocp_install` → `build-platform-cr.yml`) merges
    `platform_manifest_overrides` at the CR **document root**. ADO previously
    emitted `{database: {...}}`, which became a sibling of `spec` (visible in

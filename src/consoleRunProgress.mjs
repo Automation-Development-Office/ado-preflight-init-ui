@@ -13,7 +13,11 @@
 import { lineIsTransientRetry, stripAnsi } from './consoleLogFormat.mjs';
 import { analyzeTerminalFailure, isErrorReporterTask, tailText } from './asyncFailureDiagnostics.mjs';
 import { redactDiagnosticText } from './diagnosticRedact.mjs';
-import { parsePlaybookRecapResults, formatPlaybookRecapRows } from './playbookRecapResults.mjs';
+import {
+  parsePlaybookRecapResults,
+  formatPlaybookRecapRows,
+  summarizePlaybookRecapResults
+} from './playbookRecapResults.mjs';
 
 const CENSORED_RE = /censored|no_log|output has been hidden|omitted due to no_log/i;
 const NO_LOG_FAILURE_REASON = 'Task failed. Detailed error protected by Ansible no_log.';
@@ -166,16 +170,31 @@ export function resolveDisplayedWorkflowRows({
   }
 
   const byId = new Map(frozenRows.map((row) => [row.id, row]));
-  return live.map((row) => {
+  const merged = live.map((row) => {
     const prev = byId.get(row.id);
     if (!prev) return row;
     if (row.state === 'running' || row.state === 'failed') return row;
     if (isRunning && row.state === 'done' && (row.percent || 0) > 0) return row;
-    // Never restore Git / Hub / apply / sync as Complete from a snapshot without
-    // live evidence — those stages claim external publication.
+    // Preserve verified generation-phase Git across playbook execution. The
+    // playbook phase often has no push evidence (or surfaces Skipped) and must
+    // not erase a matching snapshot Complete / Failed.
+    if (
+      row.id === 'bs-git'
+      && (prev.state === 'done' || prev.state === 'failed')
+      && (row.state === 'pending' || row.state === 'skipped')
+    ) {
+      return {
+        ...row,
+        ...prev,
+        id: row.id,
+        label: row.label,
+        detail: row.detail || prev.detail
+      };
+    }
+    // Hub / apply / sync still require live evidence before claiming Complete.
     if (
       prev.state === 'done'
-      && (row.id === 'bs-git' || row.id === 'bs-sync' || row.id === 'bs-hub' || row.id === 'bs-apply')
+      && (row.id === 'bs-sync' || row.id === 'bs-hub' || row.id === 'bs-apply')
       && row.state === 'pending'
     ) {
       return row;
@@ -194,6 +213,25 @@ export function resolveDisplayedWorkflowRows({
     }
     return row;
   });
+
+  // Playbook-only plans omit bs-git — keep generation Git evidence visible.
+  const liveIds = new Set(merged.map((row) => row.id));
+  const preservedGit = [];
+  for (const prev of frozenRows) {
+    if (liveIds.has(prev.id)) continue;
+    if (
+      prev.id === 'bs-git'
+      && (prev.state === 'done' || prev.state === 'failed' || prev.state === 'skipped')
+    ) {
+      preservedGit.push({ ...prev });
+    }
+  }
+  if (preservedGit.length) {
+    const pbIdx = merged.findIndex((row) => row && row.id === 'bs-playbooks');
+    const insertAt = pbIdx >= 0 ? pbIdx : merged.length;
+    merged.splice(insertAt, 0, ...preservedGit);
+  }
+  return merged;
 }
 
 /**
@@ -624,7 +662,13 @@ export function formatFailureExcerpt(summary, { maxLen = 4000 } = {}) {
  * @param {Array<{ id?: string, playbook?: string, name?: string, label?: string }>} selectedSteps
  */
 export function displayNameForPlaybookStep(step = {}) {
-  const raw = String(step.name || step.label || step.playbook || step.id || 'Playbook').trim();
+  const raw = String(
+    step.name || step.label || step.title || step.playbook || step.id || 'Playbook'
+  ).trim();
+  // Prefer human titles (including "ADO | Create…") over path-derived labels.
+  if (/\bADO\s*\|/i.test(raw) || (!/\.ya?ml$/i.test(raw) && !/^playbooks\//i.test(raw))) {
+    return raw.replace(/^ado\s*\|\s*/i, '').trim() || 'Playbook';
+  }
   return raw
     .replace(/^playbooks\//, '')
     .replace(/-bootstrap\.yml$/i, '')
@@ -634,9 +678,105 @@ export function displayNameForPlaybookStep(step = {}) {
     .replace(/\b\w/g, (ch) => ch.toUpperCase());
 }
 
+/** Normalize playbook path / banner / label into comparable identity text. */
+export function playbookResultIdentity(value = '') {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/^ado\s*\|\s*/i, '')
+    .replace(/^playbooks\//, '')
+    .replace(/-bootstrap\.yml$/i, '')
+    .replace(/\.yml$/i, '')
+    .replace(/^ado-/, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+const WEAK_PLAYBOOK_IDENTITY_WORDS = new Set([
+  'ado', 'the', 'a', 'an', 'and', 'or', 'to', 'of', 'for', 'in', 'on',
+  'openshift', 'playbooks', 'playbook', 'bootstrap', 'user', 'storage',
+  'configure', 'create', 'install', 'deploy', 'setup', 'admin'
+]);
+
+function playbookIdentityCoreTokens(value = '') {
+  return playbookResultIdentity(value)
+    .split(/\s+/)
+    .filter((token) => token && !WEAK_PLAYBOOK_IDENTITY_WORDS.has(token));
+}
+
+/**
+ * Path/id-oriented identity match (Create vs Configure HTPasswd share htpass/htpasswd).
+ * Display-name equality is intentionally not required.
+ */
+export function playbookIdentitiesCompatible(a = '', b = '') {
+  const left = playbookIdentityCoreTokens(a);
+  const right = playbookIdentityCoreTokens(b);
+  if (!left.length || !right.length) return false;
+  const [shorter, longer] = left.length <= right.length ? [left, right] : [right, left];
+  return shorter.every((token) => longer.some(
+    (other) => other === token || other.includes(token) || token.includes(other)
+  ));
+}
+
+function stepIdentityCandidates(step = {}) {
+  return [step.playbook, step.id, step.name, step.label, step.title]
+    .filter(Boolean)
+    .map(String);
+}
+
+function recapIdentityCandidates(row = {}) {
+  const plays = Array.isArray(row.playNames) ? row.playNames : [];
+  return [row.name, ...plays].filter(Boolean).map(String);
+}
+
+/**
+ * Bind selected steps to authoritative RECAP rows.
+ * Prefer execution order when counts match; otherwise path/id identity.
+ * Never uses fuzzy display-name equality as the sole signal.
+ *
+ * @param {object[]} selected
+ * @param {object[]} recapRows
+ * @returns {Array<object|null>}
+ */
+export function assignPlaybookRecapEvidence(selected = [], recapRows = []) {
+  const steps = Array.isArray(selected) ? selected : [];
+  const recap = Array.isArray(recapRows) ? recapRows : [];
+  const assigned = steps.map(() => null);
+  const used = new Set();
+
+  if (steps.length && steps.length === recap.length) {
+    return steps.map((_, index) => recap[index] || null);
+  }
+
+  steps.forEach((step, index) => {
+    for (const candidate of stepIdentityCandidates(step)) {
+      const matchIdx = recap.findIndex((row, rowIdx) => {
+        if (used.has(rowIdx)) return false;
+        return recapIdentityCandidates(row).some((name) => playbookIdentitiesCompatible(candidate, name));
+      });
+      if (matchIdx >= 0) {
+        used.add(matchIdx);
+        assigned[index] = recap[matchIdx];
+        return;
+      }
+    }
+  });
+
+  let next = 0;
+  for (let index = 0; index < assigned.length; index += 1) {
+    if (assigned[index]) continue;
+    while (next < recap.length && used.has(next)) next += 1;
+    if (next >= recap.length) break;
+    used.add(next);
+    assigned[index] = recap[next];
+    next += 1;
+  }
+  return assigned;
+}
+
 /**
  * Expand "Executing selected playbooks" into per-playbook child rows from log evidence.
  * Parent row keeps aggregate status; children show Pending/Running/Passed/Failed.
+ * Results come from parsePlaybookRecapResults — not a parallel parser.
  *
  * @param {object[]} rows
  * @param {{
@@ -652,7 +792,9 @@ export function expandPlaybookWorkflowRows(rows = [], opts = {}) {
   const pbIdx = list.findIndex((row) => row && row.id === 'bs-playbooks');
   if (pbIdx < 0) return list;
 
-  const recap = formatPlaybookRecapRows(parsePlaybookRecapResults(opts.logText || ''));
+  const parsed = parsePlaybookRecapResults(opts.logText || '');
+  const recap = formatPlaybookRecapRows(parsed);
+  const evidenceByStep = assignPlaybookRecapEvidence(selected, recap);
   const playbookExec = String(opts.playbookExecutionStatus || 'idle');
   const text = String(opts.logText || '');
   const lines = text.split('\n').map((line) => stripAnsi(line));
@@ -663,18 +805,10 @@ export function expandPlaybookWorkflowRows(rows = [], opts = {}) {
     if (task) currentTask = shortTaskName(task[1]);
   }
 
-  const matchRecap = (label) => {
-    const needle = String(label || '').toLowerCase();
-    return recap.find((row) => {
-      const name = String(row.name || '').toLowerCase();
-      return name && (needle.includes(name) || name.includes(needle) || needle.split(/\s+/).every((w) => !w || name.includes(w)));
-    });
-  };
-
   let runningAssigned = false;
   const children = selected.map((step, index) => {
     const label = displayNameForPlaybookStep(step);
-    const evidence = matchRecap(label) || matchRecap(step.playbook || step.id || '');
+    const evidence = evidenceByStep[index] || null;
     let state = 'pending';
     let statusLabel = 'Pending';
     let detail = '';
@@ -685,20 +819,29 @@ export function expandPlaybookWorkflowRows(rows = [], opts = {}) {
       state = 'failed';
       statusLabel = 'Failed';
     } else if (playbookExec === 'running' && !runningAssigned) {
-      const priorDone = selected.slice(0, index).every((prior) => {
-        const priorLabel = displayNameForPlaybookStep(prior);
-        const priorEv = matchRecap(priorLabel);
+      const priorSettled = selected.slice(0, index).every((_, priorIdx) => {
+        const priorEv = evidenceByStep[priorIdx];
         return priorEv?.status === 'passed' || priorEv?.status === 'failed';
       });
-      if (priorDone || index === 0) {
+      if (priorSettled || index === 0) {
         state = 'running';
         statusLabel = 'Running';
         detail = currentTask ? `Waiting / current task: ${currentTask}` : '';
         runningAssigned = true;
       }
     } else if (playbookExec === 'complete' && evidence?.status === 'unknown') {
+      // Recap banner present without host stats — still mark settled, not Pending.
       state = 'done';
       statusLabel = 'Passed';
+    } else if (
+      playbookExec === 'complete'
+      && !evidence
+      && parsed.length === 0
+      && selected.length > 0
+    ) {
+      // Keep Pending when complete status has no RECAP evidence at all.
+      state = 'pending';
+      statusLabel = 'Pending';
     }
     return {
       id: `pb-${String(step.id || index)}`,
@@ -715,11 +858,16 @@ export function expandPlaybookWorkflowRows(rows = [], opts = {}) {
   });
 
   const doneCount = children.filter((c) => c.state === 'done').length;
+  const failedCount = children.filter((c) => c.state === 'failed').length;
+  const aggregates = summarizePlaybookRecapResults(parsed, selected.length);
   const parent = {
     ...list[pbIdx],
     statusLabel: playbookExec === 'running'
       ? `${doneCount} of ${children.length}`
-      : list[pbIdx].statusLabel
+      : (playbookExec === 'complete' || playbookExec === 'failed')
+        ? `${aggregates.passed} of ${children.length} passed`
+          + (failedCount ? ` · ${failedCount} failed` : '')
+        : list[pbIdx].statusLabel
   };
 
   return [

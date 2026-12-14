@@ -39,6 +39,7 @@ const LEGACY_STATE = Object.freeze({
   running: { label: 'Running', tone: 'info' },
   complete: { label: 'Complete', tone: 'success' },
   failed: { label: 'Failed', tone: 'danger' },
+  blocked: { label: 'Blocked', tone: 'danger' },
   interrupted: { label: 'Interrupted', tone: 'warning' },
   idle: { label: 'Ready', tone: 'info' }
 });

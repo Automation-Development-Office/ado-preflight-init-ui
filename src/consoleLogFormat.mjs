@@ -254,9 +254,10 @@ export function analyzeConsoleRunOutcome({
     failureBanner: isFailed
       ? '>>> FAILURES DETECTED — scroll up to review errors / PLAY RECAP <<<'
       : null,
-    recoveryBanner: (!isFailed && isSuccess && hasTransientRetries)
-      ? '>>> Transient retry recovered — execution successful <<<'
-      : null,
+    // Normal Ansible FAILED - RETRYING (OAuth rollout, CSV wait, etc.) is not a
+    // recovered execution failure. Keep retry lines in the log; do not append a
+    // post-success recovery banner. The ADO completion summary is the final output.
+    recoveryBanner: null,
     recap,
     exitCode: code
   };

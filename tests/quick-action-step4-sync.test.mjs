@@ -228,8 +228,11 @@ test('scope on save: a stale answer is replaced by the focused default, never by
   assert.equal(result.scope.mode, 'quick-only');
 });
 
-test('scope on save: Install AAP and unknown actions never get a scope', () => {
-  assert.equal(resolveScopeOnSave({ data: saved(), action: 'install-aap' }).scope, null);
+test('scope on save: Install AAP is always focused quick-only; unknown actions stay not-applicable', () => {
+  const installScope = resolveScopeOnSave({ data: saved(), action: 'install-aap', runScope: null });
+  assert.equal(installScope.reason, 'always-focused');
+  assert.equal(installScope.scope?.mode, 'quick-only');
+  assert.equal(installScope.scope?.entry, 'install-aap');
   assert.equal(resolveScopeOnSave({ data: saved(), action: 'nope' }).reason, 'not-applicable');
 });
 

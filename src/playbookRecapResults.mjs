@@ -58,7 +58,19 @@ export function parsePlaybookRecapResults(logText = '') {
   for (const line of lines) {
     const banner = line.match(BANNER_RE);
     if (banner) {
-      pushCurrent();
+      // Drop a prior banner that never received PLAY RECAP (retry preamble / restarted
+      // playbook). Otherwise Workflow Progress and completion counts invent an UNKNOWN.
+      if (
+        current
+        && current.ok === null
+        && current.failed === null
+        && (!current.hosts || current.hosts.length === 0)
+      ) {
+        current = null;
+        inRecap = false;
+      } else {
+        pushCurrent();
+      }
       current = {
         name: String(banner[1] || '').trim(),
         playNames: [],
@@ -152,6 +164,7 @@ export function formatPlaybookRecapRows(results = []) {
     unreachable: item.unreachable,
     skipped: item.skipped,
     exitCode: item.exitCode,
+    playNames: Array.isArray(item.playNames) ? item.playNames : [],
     displayOk: item.ok === null || item.ok === undefined ? '—' : String(item.ok),
     displayChanged: item.changed === null || item.changed === undefined ? '—' : String(item.changed),
     displayFailed: item.failed === null || item.failed === undefined ? '—' : String(item.failed),
@@ -159,4 +172,32 @@ export function formatPlaybookRecapRows(results = []) {
     displaySkipped: item.skipped === null || item.skipped === undefined ? '—' : String(item.skipped),
     displayExit: item.exitCode === null || item.exitCode === undefined ? '—' : String(item.exitCode)
   }));
+}
+
+/**
+ * Aggregate counts from authoritative per-playbook RECAP results.
+ * Workflow Progress, Execution Results, terminal summary, and Run History
+ * should all derive pass/fail/changed totals from this (not fuzzy name counts).
+ *
+ * @param {ReturnType<typeof parsePlaybookRecapResults>} results
+ * @param {number|null} [selectedCount]
+ */
+export function summarizePlaybookRecapResults(results = [], selectedCount = null) {
+  const list = Array.isArray(results) ? results : [];
+  const passed = list.filter((r) => r.status === 'passed').length;
+  const failed = list.filter((r) => r.status === 'failed').length;
+  const unknown = list.filter((r) => r.status === 'unknown').length;
+  const changed = list.reduce((n, r) => n + (Number.isFinite(Number(r.changed)) ? Number(r.changed) : 0), 0);
+  const selected = Number.isFinite(Number(selectedCount)) && Number(selectedCount) > 0
+    ? Number(selectedCount)
+    : list.length;
+  return {
+    selected,
+    passed,
+    failed,
+    unknown,
+    changed,
+    skipped: 0,
+    failedPlayNames: list.filter((r) => r.status === 'failed').map((r) => r.name).filter(Boolean)
+  };
 }

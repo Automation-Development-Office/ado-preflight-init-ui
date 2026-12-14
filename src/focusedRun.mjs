@@ -17,7 +17,12 @@
  * the review is spent and the only way forward is a new review.
  */
 
-import { selectionSignature, isRunScopeCurrent, resolverEntryFor } from './runScopeSession.mjs';
+import {
+  selectionSignature,
+  isRunScopeCurrent,
+  resolverEntryFor,
+  ALWAYS_FOCUSED_ACTIONS
+} from './runScopeSession.mjs';
 import { resolveRunPlan, AAP_TAB_ACTIONS } from './runPlan.mjs';
 
 export const REVIEW_STATUS = Object.freeze({
@@ -94,8 +99,24 @@ export function isWizardExclusionScope(runScope) {
  *   legacy   no run_scope: today's behavior, no review, no token.
  *   focused  a run_scope the server resolves and reviews.
  *   stale    the user's choice no longer matches Step 4. Never sent, never turned into "everything".
+ *
+ * Install AAP (ALWAYS_FOCUSED_ACTIONS) is never legacy: a missing or mismatched session scope
+ * still asks the server for focused quick-only. Saved OpenShift options stay in wizardData but
+ * must not authorize a full Bootstrap under the Install AAP label.
  */
 export function serverRunScopeFor(runScope, { data, action } = {}) {
+  if (ALWAYS_FOCUSED_ACTIONS.includes(action) && resolverEntryFor(action)) {
+    if (
+      runScope
+      && typeof runScope === 'object'
+      && runScope.mode === 'quick-only'
+      && isRunScopeCurrent(runScope, { data, action })
+    ) {
+      return { kind: 'focused', scope: { mode: 'quick-only', entry: runScope.entry } };
+    }
+    // No chooser and no legacy fallback — always review/execute Install AAP alone.
+    return { kind: 'focused', scope: { mode: 'quick-only', entry: action } };
+  }
   if (!runScope || typeof runScope !== 'object') return { kind: 'legacy', scope: null };
   if (runScope.mode === 'wizard') {
     const excluded = list(runScope.excludeActions);
@@ -359,6 +380,34 @@ export function classifyBootstrapResponse(status, body = {}) {
   if (code === 'invalid-run-scope' || code === 'invalid-payload') {
     return { ...base, kind: 'invalid', review: 'stale', message: 'The server rejected the run scope. Nothing was started. Review again.' };
   }
+  if (code === 'nfs-csi-chart-unavailable' || code === 'nfs-csi-chart-unavailable-connected') {
+    return {
+      ...base,
+      kind: 'prerequisite',
+      review: 'keep',
+      message: typeof b.error === 'string' && b.error
+        ? b.error
+        : 'Required NFS CSI Helm chart is unavailable. Choose a bundled chart version, then review again.'
+    };
+  }
+  if (
+    b.status === 'blocked'
+    || code === 'install-aap-mode-blocked'
+    || code === 'install-aap-discovery-failed'
+    || code === 'install-aap-discovery-required'
+    || code === 'install-aap-target-incomplete'
+  ) {
+    const blockers = Array.isArray(b.blockers) ? b.blockers.filter(Boolean) : [];
+    const detail = blockers.length
+      ? blockers.map((line) => `• ${line}`).join('\n')
+      : (typeof b.error === 'string' && b.error ? b.error : 'Install AAP was blocked before execution.');
+    return {
+      ...base,
+      kind: 'blocked',
+      review: 'keep',
+      message: detail
+    };
+  }
   // A failed Bootstrap prerequisite (Vault password, Git URL, credentials, ...). Rejected before
   // acceptance, so the token was not consumed.
   return {
@@ -401,6 +450,7 @@ export function focusedRunPhase({ review = initialReview(), bootstrapStatus = 'i
   switch (bootstrapStatus) {
     case 'running': return observedRunning ? RUN_PHASE.running : RUN_PHASE.accepted;
     case 'failed': return RUN_PHASE.failed;
+    case 'blocked': return RUN_PHASE.none; // admission block — request never accepted
     case 'complete': {
       const code = exitCodeOf(lastBootstrapResult);
       if (code === 0) return RUN_PHASE.succeeded;

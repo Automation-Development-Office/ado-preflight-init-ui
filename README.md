@@ -261,7 +261,7 @@ Paste the token into the OpenShift tab (Step 3). Your cluster policy may cap tok
 
 ### Dependency collections
 
-Offline collection tarballs placed under `collections/` are baked into the image by `./restart_pod.sh`. `./scripts/install-collections-local.sh` installs the same set on the host for local CLI use.
+Offline collection tarballs placed under `collections/` are baked into the image by `./restart_pod.sh` (tarballs are gitignored). **Required versions and sha256 pins live in committed `collections/pinned-versions.json`.** A clean checkout does not contain the archives; obtain them with `./scripts/fetch-pinned-collections.sh` (Galaxy) or copy the named files for disconnected builds, then `node scripts/verify-bundled-collections.mjs`. Image/CI builds `COPY collections/` — if an older `infra-aap_utilities-3.5.0.tar.gz` is left beside 4.0.0, `sort -V` can still pick the newest present file, so the pin check fails when stale archives remain. `./scripts/install-collections-local.sh` installs the same set on the host for local CLI use.
 
 ### Quick example
 

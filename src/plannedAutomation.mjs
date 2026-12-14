@@ -443,11 +443,9 @@ export function buildPlannedAutomationSummary({
   if (operation.id === 'configure-openshift' || operation.id === 'install-openshift') {
     items = openshiftPlannedItems(live);
   } else if (operation.id === 'configure-aap' || operation.id === 'install-aap') {
+    // AAP Quick Actions must not list saved OpenShift cluster prep (NFS / HTPasswd / banner).
+    // Those selections stay in wizardData for Configure OpenShift; they are not this run.
     items = aapPlannedItems(live);
-    // Include any OpenShift options still selected alongside AAP configure.
-    openshiftPlannedItems(live).forEach((item) => {
-      if (!items.some((existing) => existing.id === item.id)) items.push(item);
-    });
   } else {
     // Components-owned Bootstrap: include Step 4 components and preserved
     // Configure OpenShift operations (no silent drop, no duplicate ids).

@@ -11,7 +11,7 @@ Mode:         Local / No AAP
 Duration:     40 seconds
 
 [PASS] Configure Console Banner
-       OK: 21 | Changed: 2 | Failed: 0
+       OK: 20 | Changed: 3 | Failed: 0
 
 [PASS] Configure Admin HTPasswd User
        OK: 37 | Changed: 3 | Failed: 0
@@ -22,13 +22,8 @@ Duration:     40 seconds
 Playbooks selected: 3
 Playbooks passed:   3
 Playbooks failed:   0
-Tasks changed:      7
-Git push:           Not verified
+Tasks changed:      8
 
 All selected playbooks completed without errors.
-
-NFS sample PVC validation was not requested.
-
-Exit code 0 means selected playbooks finished; it does not independently certify every component health check.
 
 [exit code 0]

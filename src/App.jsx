@@ -21,7 +21,8 @@ import {
 } from './consoleWorkflowPlan.mjs';
 import {
   formatPlaybookRecapRows,
-  parsePlaybookRecapResults
+  parsePlaybookRecapResults,
+  summarizePlaybookRecapResults
 } from './playbookRecapResults.mjs';
 import {
   appendConsoleRunBanner,
@@ -31,7 +32,6 @@ import {
   formatFailureDiagnosticsText,
   formatFailureSummaryText,
   freezeWorkflowSnapshot,
-  parsePlaybookRunCounts,
   resolveConsoleResultLabel,
   resolveDisplayedWorkflowRows,
   workflowSnapshotGenerationRunId,
@@ -50,8 +50,14 @@ import {
 } from './consoleBannerState.mjs';
 import {
   assessNfsCsiChartAvailability,
+  dedupeReadinessIssues,
+  isNfsChartReadinessMessage,
+  NFS_CSI_CHART_ISSUE_ID,
+  NFS_CSI_CUSTOM_CHART_UPLOAD_ENABLED,
   NFS_CSI_DEFAULT_CHART_VERSION,
-  normalizeNfsCsiChartVersion
+  normalizeNfsCsiChartVersion,
+  nfsChartReadinessIssues,
+  nfsChartReadinessMissing
 } from './nfsCsiChartAvailability.mjs';
 import {
   activeRunExitCode,
@@ -225,6 +231,7 @@ import {
 } from './runPlanNavigation.mjs';
 import { buildRunPlanPreview } from './runPlanView.mjs';
 import {
+  ALWAYS_FOCUSED_ACTIONS,
   SCOPE_CHOICE_ACTIONS,
   createRunScope,
   isRunScopeCurrent,
@@ -266,6 +273,7 @@ import {
   VALUES_REPO_MODES,
   applyInstallMethod,
   disconnectedState,
+  step1Connectivity,
   preflightToolsDisconnected,
   installMethodOf,
   usesAutoshift,
@@ -359,6 +367,13 @@ import {
   assessAapInstallReadiness,
   formatAapInstallReadinessFailure
 } from './aapInstallReadiness.mjs';
+import { assessAapInstallStorageReadiness } from './aapInstallStorageReadiness.mjs';
+import {
+  assessInstallAapBootstrapAdmission,
+  importStatusIsDanger,
+  installAapDiscoveryTargetKey,
+  isOpenShiftInstallAapPayload
+} from './aapInstallAdmission.mjs';
 import {
   buildAapInstallVerifyDisplayRows,
   normalizeAapInstallVerifyResult,
@@ -2086,7 +2101,7 @@ function missingComponentPlatforms(source) {
   });
 }
 
-function wizardRequirements(source) {
+function wizardRequirements(source, readinessHelpers = {}) {
   const aap = source?.aap || {};
   // Step 1: env + target platforms. Never conflate platforms with Step 4 components.
   // Never require AAP host/auth when Not using AAP.
@@ -2124,13 +2139,13 @@ function wizardRequirements(source) {
   // Step 4/5 component gaps — advisory for readiness, must not lock Step 4 nav.
   const components = [
     ...wizardStep4ComponentGaps(source),
-    ...componentRequirementMessages(source)
+    ...componentRequirementMessages(source, readinessHelpers)
   ];
   return { core, components, git, aap: platform };
 }
 
-function wizardIsComplete(source) {
-  return Object.values(wizardRequirements(source)).every(items => items.length === 0);
+function wizardIsComplete(source, readinessHelpers = {}) {
+  return Object.values(wizardRequirements(source, readinessHelpers)).every(items => items.length === 0);
 }
 
 const WIZARD_EXPANDED_NONE = { core: true, components: false, git: false, aap: false };
@@ -3422,11 +3437,54 @@ function App() {
   });
   const [nfsVersionSelectOpen, setNfsVersionSelectOpen] = useState(false);
   const [nfsCsiChartCatalog, setNfsCsiChartCatalog] = useState({
-    versions: [NFS_CSI_DEFAULT_CHART_VERSION],
-    loading: false,
+    // Empty until /api/nfs-csi/charts returns — do not invent readiness from a placeholder.
+    versions: [],
+    loading: true,
     error: '',
     custom: null
   });
+  // Shared helpers for Step 4/5/6 readiness — same assessor as Configure OpenShift / Bootstrap admission.
+  const nfsReadinessHelpers = useMemo(() => ({
+    bundledVersions: nfsCsiChartCatalog.versions || [],
+    disconnected: step1Connectivity(data) === 'disconnected',
+    customChartOk: Boolean(nfsCsiChartCatalog.custom?.ok),
+    customChartConsumable: false,
+    customMeta: nfsCsiChartCatalog.custom,
+    catalogLoading: nfsCsiChartCatalog.loading === true
+  }), [
+    nfsCsiChartCatalog.versions,
+    nfsCsiChartCatalog.custom,
+    nfsCsiChartCatalog.loading,
+    data?.deployment_mode,
+    data?.connectivity
+  ]);
+  const nfsOperationHelpers = useMemo(() => ({
+    nfsBundledVersions: nfsReadinessHelpers.bundledVersions,
+    disconnected: nfsReadinessHelpers.disconnected,
+    nfsCustomChartOk: nfsReadinessHelpers.customChartOk,
+    nfsCustomChartConsumable: false,
+    nfsCustomMeta: nfsReadinessHelpers.customMeta,
+    nfsCatalogLoading: nfsReadinessHelpers.catalogLoading === true
+  }), [nfsReadinessHelpers]);
+  const nfsChartBlocking = useMemo(
+    () => nfsChartReadinessMissing(data, nfsReadinessHelpers),
+    [data, nfsReadinessHelpers]
+  );
+  // NFS Helm readiness applies to OpenShift cluster-prep runs only. Install AAP / Configure AAP
+  // / Install OpenShift must not be blocked by saved NFS chart gaps (requirement: focused ops
+  // ignore unrelated readiness). Saved NFS selections stay in wizardData for Configure OpenShift.
+  const nfsChartGateActive = useMemo(() => {
+    if (!nfsChartBlocking.length) return false;
+    if (
+      preferredOperation === 'install-aap'
+      || preferredOperation === 'configure-aap'
+      || preferredOperation === 'install-openshift'
+      || ALWAYS_FOCUSED_ACTIONS.includes(preferredOperation)
+    ) {
+      return false;
+    }
+    return true;
+  }, [nfsChartBlocking, preferredOperation]);
   const [grafanaPrometheusLookup, setGrafanaPrometheusLookup] = useState({});
   const [catalogOperatorLookup, setCatalogOperatorLookup] = useState({
     loading: false,
@@ -3473,6 +3531,13 @@ function App() {
   const [bootstrapInterruptMessage, setBootstrapInterruptMessage] = useState('');
   /** Who owns the live Bootstrap poller: submit path or reconnect after refresh/tab return. */
   const bootstrapPollOwnerRef = useRef(null);
+  /** Duplicate-click lock covering fresh discovery + admission + POST /api/bootstrap. */
+  const bootstrapSubmitLockRef = useRef(false);
+  const [bootstrapSubmitBusy, setBootstrapSubmitBusy] = useState(false);
+  const setBootstrapSubmitLock = (locked) => {
+    bootstrapSubmitLockRef.current = locked === true;
+    setBootstrapSubmitBusy(locked === true);
+  };
   /** Monotonic generation so delayed polls from a prior run cannot update the new console. */
   const bootstrapRunGenerationRef = useRef(0);
   const [downloadSecretsNotice, setDownloadSecretsNotice] = useState('');
@@ -3712,6 +3777,11 @@ function App() {
         if (cancelled) return;
         setNfsCsiChartCatalog((prev) => ({
           ...prev,
+          // Keep a known default after a failed list so valid 4.11.0 configs are not
+          // permanently blocked solely because inventory fetch failed once.
+          versions: (prev.versions && prev.versions.length)
+            ? prev.versions
+            : [NFS_CSI_DEFAULT_CHART_VERSION],
           loading: false,
           error: err?.message || 'Unable to list bundled charts'
         }));
@@ -4448,10 +4518,13 @@ function App() {
 
   // Step 6 / Running: reconcile SPA status with backend. Idle after Running => Interrupted, not Failed.
   // Empty logs alone never mark the run failed. Persist/reconnect restores logs from disk via /api/logs.
+  // While Step 6 is idle/Ready, only adopt a genuinely active server run (HTTP 202). Do not re-apply
+  // terminal results from idle — that marks fingerprint stale and hides a just-finished run as Ready.
   useEffect(() => {
     // Visual fixture owns Step 6 state — do not rehydrate a prior simulation result over it.
     if (isPlaybookRunnerVisualFixture()) return undefined;
     if (initStep !== 'execution' && bootstrapStatus !== BOOTSTRAP_STATUS.running) return undefined;
+    const uiIsRunning = bootstrapStatus === BOOTSTRAP_STATUS.running;
     let cancelled = false;
     const sync = async () => {
       try {
@@ -4469,9 +4542,20 @@ function App() {
               mode: body.mode || prev?.mode || null,
               preflightWritten: body.preflightWritten === true
             }));
+            setLastBootstrapResult((prev) => ({
+              ...(prev && prev.status === 'running' ? prev : {}),
+              status: 'running',
+              runId: body.runId || prev?.runId || null,
+              fingerprintDigest: body.fingerprintDigest || prev?.fingerprintDigest || null,
+              exitCode: null,
+              mode: body.mode || prev?.mode || 'bootstrap'
+            }));
           }
           if (bootstrapStatus !== BOOTSTRAP_STATUS.running) {
             setBootstrapStatus(BOOTSTRAP_STATUS.running);
+            setImportStatus(body?.runId
+              ? `Bootstrap running (${body.runId})`
+              : 'Bootstrap running');
           }
           setBootstrapInterruptMessage('');
           const logs = await fetch('/api/logs').then((r) => r.text()).catch(() => '');
@@ -4480,16 +4564,18 @@ function App() {
           }
           return;
         }
+        // Idle Step 6: only 202 (above) adopts. Terminal/idle replies must not clobber Ready.
+        if (!uiIsRunning) return;
         if (response.status === 404) {
           const body = await response.json().catch(() => ({ status: 'idle' }));
           const reconnect = classifyReconnect({
             apiStatus: body?.status || BOOTSTRAP_STATUS.idle,
             apiRunning: false,
-            uiHadRunning: bootstrapStatus === BOOTSTRAP_STATUS.running,
+            uiHadRunning: true,
             hasPersistedLogs: false
           });
           const reconcile = reconcileBootstrapUiStatus({
-            uiStatus: bootstrapStatus,
+            uiStatus: BOOTSTRAP_STATUS.running,
             apiStatus: body?.status || BOOTSTRAP_STATUS.idle,
             apiRunning: false
           });
@@ -4519,13 +4605,11 @@ function App() {
           } catch {
             formPayload = data;
           }
-          const formDigest = configurationFingerprintDigest(formPayload);
-          const resultDigest = body.fingerprintDigest || null;
-          const resultStale = Boolean(
-            resultDigest
-            && formDigest
-            && resultDigest !== formDigest
-          );
+          // Compare with the same digester the server stores on fingerprintDigest.
+          const resultStale = isBootstrapRunStaleForForm({
+            formData: formPayload,
+            runFingerprintDigest: body.fingerprintDigest || null
+          });
           // Always keep metadata for history correlation; never adopt a mismatched
           // complete run into the current Step 6 console.
           setLastBootstrapResult(body);
@@ -4537,9 +4621,6 @@ function App() {
               fingerprintDigest: body.fingerprintDigest || prev?.fingerprintDigest || null
             }));
           }
-          // Draft ≠ submitted fingerprint: keep viewing the submitted run.
-          // Never replace active/terminal status or logs with "Not started".
-          setBootstrapConfigStale(resultStale);
           // A run left behind by an import is history: its record is kept above, but its output is
           // not poured into the console of the configuration that replaced it.
           const detachedHere = runIsDetached({
@@ -4550,6 +4631,19 @@ function App() {
           if (detachedHere && detachUnknownRunRef.current && body.runId) {
             setDetachedRunIds((prev) => (prev.includes(String(body.runId)) ? prev : [...prev, String(body.runId)]));
             setDetachUnknownRun(false);
+          }
+          // Terminal reconcile for a run this UI already marked running: keep it as the current
+          // console (legacy Complete / Launch Workflow). Fingerprint noise must not flip
+          // bootstrapConfigStale → RUN_VIEW.newRun → Ready.
+          const terminalOwned = uiIsRunning && (
+            body.status === 'failed'
+            || body.status === 'complete'
+            || body.status === 'interrupted'
+          );
+          if (terminalOwned) {
+            setBootstrapConfigStale(false);
+          } else if (!detachedHere) {
+            setBootstrapConfigStale(resultStale);
           }
           const logs = detachedHere ? '' : await fetch('/api/logs').then((r) => r.text()).catch(() => '');
           const eventsText = detachedHere ? '' : await fetch('/api/events').then((r) => r.text()).catch(() => '');
@@ -4569,14 +4663,8 @@ function App() {
             || body.status === 'interrupted'
             || body.status === 'running'
           ) {
-            // Always reconnect to server-owned status for the submitted run.
-            if (
-              bootstrapStatus === BOOTSTRAP_STATUS.running
-              || bootstrapStatus === BOOTSTRAP_STATUS.idle
-              || resultStale
-            ) {
-              setBootstrapStatus(body.status);
-            }
+            // UI was running: always take the server terminal/active status.
+            setBootstrapStatus(body.status);
             if (body.status === 'interrupted') {
               setBootstrapInterruptMessage(body.error || '');
             }
@@ -4588,7 +4676,15 @@ function App() {
       }
     };
     sync();
-    return () => { cancelled = true; };
+    // Idle Step 6 only: keep looking for a live server run. While UI is Running, the submit
+    // poller owns continuous updates — a second interval raced complete→stale→Ready on legacy.
+    const timer = (initStep === 'execution' && !uiIsRunning)
+      ? setInterval(sync, 2000)
+      : null;
+    return () => {
+      cancelled = true;
+      if (timer) clearInterval(timer);
+    };
   }, [initStep, bootstrapStatus]);
 
   // Reconnect poller after refresh / browser return when submit path is not owning the interval.
@@ -4776,6 +4872,9 @@ function App() {
   ]);
 
   // Bootstrap Console: auto read-only discovery when Install AAP opens Step 6.
+  // Cache key includes API host, namespace, token presence, and TLS skip — credential/TLS
+  // changes invalidate the cache. Run AAP Install always re-discovers independently
+  // (see fetchFreshInstallAapDiscovery) and the server admits with its own fresh inventory.
   const aapConsoleDiscoverOnceRef = useRef('');
   useEffect(() => {
     if (!installAapMode || initStep !== 'execution') return undefined;
@@ -4784,7 +4883,7 @@ function App() {
     const token = String(data.openshift?.token || '').trim();
     const ns = String(data.component_config?.aap?.namespace || '').trim();
     if (!apiHost || !token || !ns) return undefined;
-    const key = `${apiHost}|${ns}`;
+    const key = installAapDiscoveryTargetKey(data);
     if (aapConsoleDiscoverOnceRef.current === key && aapInstallDiscovery.inventory) {
       return undefined;
     }
@@ -4842,6 +4941,7 @@ function App() {
     initStep,
     data.openshift?.api_host,
     data.openshift?.token,
+    data.openshift?.skip_tls_verify,
     data.component_config?.aap?.namespace
   ]);
 
@@ -7611,7 +7711,7 @@ function App() {
       });
     }
 
-    const installAap = installAapRequested(payload);
+    const installAap = installAapRequested(payload) || preferredOperation === 'install-aap';
     if (installAap) {
       if (!payload.component_config) payload.component_config = {};
       if (!payload.component_config.aap) payload.component_config.aap = {};
@@ -7622,6 +7722,19 @@ function App() {
       if (!aapAppExplicitlySelected(payload)) {
         payload.components = (payload.components || []).filter(c => c !== 'aap');
         payload.selected_component_apps = (payload.selected_component_apps || []).filter(c => c !== 'aap');
+      }
+      // Install AAP never applies saved OpenShift cluster-prep (NFS / HTPasswd / banner / …)
+      // in the same run. Clear those options and during-bootstrap flags on this outbound copy
+      // so validation and storage_class→nfs_csi expansion cannot block Install AAP or re-enable
+      // unrelated automation. wizardData / Step 4 selections are unchanged.
+      if (payload.component_options && Array.isArray(payload.component_options.openshift)) {
+        payload.component_options.openshift = [];
+      }
+      if (payload.openshift && typeof payload.openshift === 'object') {
+        payload.openshift.install_nfs_during_bootstrap = false;
+        payload.openshift.install_iscsi_during_bootstrap = false;
+        payload.openshift.install_htpasswd_during_bootstrap = false;
+        payload.openshift.install_image_registry_during_bootstrap = false;
       }
     }
     if (!installAap) {
@@ -7824,9 +7937,9 @@ function App() {
             ),
             customChartConsumable: false,
             customMeta: nfsCsiChartCatalog.custom,
-            disconnected: true
+            disconnected: step1Connectivity(payload) === 'disconnected'
           });
-          if (!chartAvailability.available) {
+          if (!chartAvailability.available && chartAvailability.blocker?.severity === 'error') {
             throw new Error(
               chartAvailability.blocker?.detail
               || `Required Helm chart csi-driver-nfs-${chartVersion}.tgz is unavailable.`
@@ -7979,7 +8092,7 @@ function App() {
             payload.component_config.aap[key] = value;
           });
         }
-        // Shared ADO setup Admin Password (not Controller API auth) — keep both paths in sync.
+        // AAP platform administrator password (Operator admin_password_secret) — keep both paths in sync.
         if (hasConfiguredSecret(payload.aap?.admin_password)) {
           payload.component_config.aap.admin_password = payload.aap.admin_password;
         } else if (hasConfiguredSecret(payload.component_config.aap.admin_password)) {
@@ -10546,6 +10659,145 @@ function App() {
     [initStep, quickAction, wizardData, runScope]
   );
 
+  const surfaceBootstrapBlock = (status, message, { admission = false } = {}) => {
+    const text = String(message || 'Bootstrap could not start.').trim();
+    const label = String(status || (admission ? 'Blocked' : 'Bootstrap not started')).trim();
+    setImportStatus(admission && !/^Blocked/i.test(label) ? `Blocked — ${label}` : label);
+    setPreview(`ERROR: ${text}\n`);
+    setActiveTab('logs');
+    // Admission / prerequisite rejection is Blocked — never Failed (no fabricated exit codes).
+    if (admission) {
+      setBootstrapStatus(BOOTSTRAP_STATUS.blocked);
+      setLastBootstrapResult((prev) => {
+        // Keep a prior real run (with runId) for Run History; clear admission-only noise.
+        if (prev?.runId && (prev.status === 'complete' || prev.status === 'failed' || prev.status === 'interrupted')) {
+          return prev;
+        }
+        return {
+          status: BOOTSTRAP_STATUS.blocked,
+          runId: null,
+          exitCode: null,
+          mode: prev?.mode || 'bootstrap'
+        };
+      });
+    }
+  };
+
+  /**
+   * Fresh Install AAP discovery for this Run click. Returns inventory for admission directly —
+   * never reads aapInstallDiscovery.inventory from React state for the gate decision.
+   */
+  const fetchFreshInstallAapDiscovery = async (source) => {
+    const apiHost = String(source?.openshift?.api_host || '').trim();
+    const token = String(source?.openshift?.token || '').trim();
+    const ns = String(source?.component_config?.aap?.namespace || '').trim();
+    const skipTls = source?.openshift?.skip_tls_verify !== false;
+    if (!apiHost || !token || !ns) {
+      return {
+        ok: false,
+        error: 'OpenShift API host, token, and AAP namespace are required for discovery.',
+        inventory: null
+      };
+    }
+    aapConsoleDiscoverOnceRef.current = '';
+    setAapInstallDiscovery((prev) => ({ ...prev, busy: true, error: '' }));
+    setImportStatus('Discovering existing AAP resources…');
+    try {
+      const response = await fetch('/api/openshift/aap-install/discover', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_host: apiHost,
+          token,
+          skip_tls_verify: skipTls,
+          namespace: ns,
+          component_config_aap: source?.component_config?.aap || {}
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!body?.inventory) {
+        const error = body?.error || `Discovery failed (HTTP ${response.status})`;
+        setAapInstallDiscovery((prev) => ({ ...prev, busy: false, error }));
+        return { ok: false, error, inventory: null };
+      }
+      setAapInstallDiscovery((prev) => ({
+        ...prev,
+        busy: false,
+        error: '',
+        inventory: body.inventory,
+        recommended: body.recommended || prev.recommended,
+        cleanupPlan: body.cleanupPlan || prev.cleanupPlan,
+        readiness: body.readiness || null
+      }));
+      aapConsoleDiscoverOnceRef.current = installAapDiscoveryTargetKey(source);
+      return {
+        ok: true,
+        error: '',
+        inventory: body.inventory,
+        recommended: body.recommended || null
+      };
+    } catch (err) {
+      const error = err.message || String(err);
+      setAapInstallDiscovery((prev) => ({ ...prev, busy: false, error }));
+      return { ok: false, error, inventory: null };
+    }
+  };
+
+  const adoptActiveServerRun = (body = {}) => {
+    const runId = body.runId || body?.result?.runId || null;
+    const fingerprintDigest = body.fingerprintDigest || null;
+    setBootstrapStatus(BOOTSTRAP_STATUS.running);
+    setImportStatus(runId ? `Bootstrap already running (${runId})` : 'Bootstrap already running');
+    setPreview(
+      `Bootstrap is already running on the server`
+      + (runId ? ` (runId=${runId})` : '')
+      + '.\nDuplicate execution is blocked. Showing live status — do not start another run.\n'
+    );
+    setActiveTab('logs');
+    setWorkflowPanelOpen(true);
+    if (runId || fingerprintDigest) {
+      rememberBootstrapRunId(runId);
+      setBootstrapRunMeta((prev) => ({
+        ...(prev || {}),
+        runId: runId || prev?.runId || null,
+        fingerprintDigest: fingerprintDigest || prev?.fingerprintDigest || null,
+        startedAt: body.startedAt || prev?.startedAt || Date.now(),
+        mode: body.mode || prev?.mode || 'bootstrap'
+      }));
+      setLastBootstrapResult((prev) => ({
+        ...(prev && prev.status === 'running' ? prev : {}),
+        status: 'running',
+        runId: runId || prev?.runId || null,
+        fingerprintDigest: fingerprintDigest || prev?.fingerprintDigest || null,
+        exitCode: null
+      }));
+    }
+  };
+
+  /**
+   * 409 "already in progress": adopt only when GET /api/bootstrap/result confirms an active run.
+   * A busy flag without a live run must stay actionable (message + retry), not fake Running.
+   * @returns {'adopted'|'refused'}
+   */
+  const resolveBusyBootstrapRejection = async (busyBody = {}) => {
+    try {
+      const live = await fetch('/api/bootstrap/result');
+      if (live.status === 202) {
+        const body = await live.json().catch(() => ({}));
+        adoptActiveServerRun({ ...busyBody, ...body });
+        return 'adopted';
+      }
+    } catch {
+      /* fall through to refuse */
+    }
+    const message = String(
+      busyBody.error
+      || 'Bootstrap already in progress. Poll /api/logs and /api/bootstrap/result, then retry.'
+    ).trim();
+    surfaceBootstrapBlock('Bootstrap already running', message);
+    return 'refused';
+  };
+
   const runBootstrapInsideContainer = async (selectedRun = null, options = {}) => {
     // PatternFly passes a click event when used as an onClick handler.
     const runComponents = Array.isArray(selectedRun?.steps);
@@ -10553,11 +10805,25 @@ function App() {
       ? options
       : {};
     const generateOnly = opts.generateOnly === true;
+    if (bootstrapSubmitLockRef.current || bootstrapSubmitBusy) {
+      surfaceBootstrapBlock(
+        'Install already in progress',
+        'A Run click is already discovering or submitting. Wait for discovery or admission to finish.',
+        { admission: true }
+      );
+      return;
+    }
     // O1: Bootstrap does not install OpenShift. No Bootstrap request starts from Install OpenShift.
     if (!runComponents && installOpenShiftOwned) {
-      setImportStatus('Install OpenShift does not use Bootstrap');
-      setPreview('ERROR: Install OpenShift uses the agent installer, not Bootstrap. Use Installation Tools, then Generate ISO / Start monitoring on the Installation Console. Do not run Bootstrap for this operation.\n');
-      setActiveTab('logs');
+      surfaceBootstrapBlock(
+        'Install OpenShift does not use Bootstrap',
+        'Install OpenShift uses the agent installer, not Bootstrap. Use Installation Tools, then Generate ISO / Start monitoring on the Installation Console. Do not run Bootstrap for this operation.'
+      );
+      return;
+    }
+    // Authoritative chart gate — same labels as Step 4/5 readiness (OpenShift prep only).
+    if (!runComponents && nfsChartGateActive) {
+      surfaceBootstrapBlock('NFS Helm chart unavailable', nfsChartBlocking[0]);
       return;
     }
     // Focused run (Phase C4). Only Bootstrap itself (POST /api/bootstrap) can run a focused scope,
@@ -10566,11 +10832,11 @@ function App() {
     const focusedRun = !runComponents && focusedKind !== 'legacy';
     if (focusedKind !== 'legacy') {
       const refuse = (status, message) => {
-        setImportStatus(status);
-        if (runComponents) setComponentRunError(message);
-        else {
-          setPreview(`ERROR: ${message}\n`);
-          setActiveTab('logs');
+        if (runComponents) {
+          setImportStatus(status);
+          setComponentRunError(message);
+        } else {
+          surfaceBootstrapBlock(status, message);
         }
       };
       if (runComponents) {
@@ -10581,21 +10847,40 @@ function App() {
         refuse('Focused run starts a real Bootstrap', SIMULATION_FOCUSED_MESSAGE);
         return;
       }
+      let requestKeyNow = '';
+      try {
+        requestKeyNow = requestKeyOf(focusedRequestPayload());
+      } catch (err) {
+        refuse(
+          'Configuration cannot run yet',
+          String(err?.message || err || 'Fix validation errors in Step 5, then review again.')
+        );
+        return;
+      }
       let gateNow = runGate({
         kind: focusedKind,
         review: focusedReviewRef.current,
         scopeKey: focusedScopeKey,
-        requestKey: requestKeyOf(focusedRequestPayload()),
+        requestKey: requestKeyNow,
         now: Date.now()
       });
       if (gateNow.needsVerify) {
         // The request changed since the review. Ask the server whether the same review still applies.
         await verifyFocusedReview();
+        try {
+          requestKeyNow = requestKeyOf(focusedRequestPayload());
+        } catch (err) {
+          refuse(
+            'Configuration cannot run yet',
+            String(err?.message || err || 'Fix validation errors in Step 5, then review again.')
+          );
+          return;
+        }
         gateNow = runGate({
           kind: focusedKind,
           review: focusedReviewRef.current,
           scopeKey: focusedScopeKey,
-          requestKey: requestKeyOf(focusedRequestPayload()),
+          requestKey: requestKeyNow,
           now: Date.now()
         });
       }
@@ -10612,12 +10897,22 @@ function App() {
       agentInstallRunning: agentInstallWatch?.running === true
     });
     if (startGate.blocked) {
-      setImportStatus('Installation already running');
-      setPreview(
-        `ERROR: ${startGate.reason}\n`
-        + 'Overlapping Run AAP Install / Bootstrap against the same namespace is blocked.\n'
+      // Prefer live server status over a stale idle UI when a run is already active.
+      try {
+        const live = await fetch('/api/bootstrap/result');
+        if (live.status === 202) {
+          const body = await live.json().catch(() => ({}));
+          adoptActiveServerRun(body);
+          return;
+        }
+      } catch {
+        /* fall through to local message */
+      }
+      surfaceBootstrapBlock(
+        'Installation already running',
+        `${startGate.reason}\n`
+        + 'Overlapping Run AAP Install / Bootstrap against the same namespace is blocked.'
       );
-      setActiveTab('logs');
       return;
     }
     if (runComponents && simulationMode) {
@@ -10637,25 +10932,22 @@ function App() {
       if (!simulationMode) {
         const galaxyTokenError = galaxySetupTokenError(data?.aap);
         if (galaxyTokenError) {
-          setImportStatus('Galaxy API token required');
-          setPreview(
-            `ERROR: ${galaxyTokenError}\n`
-            + 'The General tab token covers every Galaxy credential that does not have its own token.\n'
+          surfaceBootstrapBlock(
+            'Galaxy API token required',
+            `${galaxyTokenError}\nThe General tab token covers every Galaxy credential that does not have its own token.`,
+            { admission: true }
           );
-          setActiveTab('logs');
-          setBootstrapStatus('failed');
           return;
         }
         const vaultPassword = String(data?.aap?.vault_password || '').trim();
         if (!hasConfiguredSecret(vaultPassword)) {
-          setImportStatus('Bootstrap needs a Vault password');
-          setPreview(
-            'ERROR: Missing Vault password (Credentials → Vault).\n'
+          surfaceBootstrapBlock(
+            'Bootstrap needs a Vault password',
+            'Missing Vault password (Credentials → Vault).\n'
             + 'This value is used through a temporary file outside Git for the run and stored as aap.vault_password in ado-preflight-<env>.json.\n'
-            + 'Redacted placeholders like [redacted] are not valid credentials.\n'
+            + 'Redacted placeholders like [redacted] are not valid credentials.',
+            { admission: true }
           );
-          setActiveTab('logs');
-          setBootstrapStatus('failed');
           return;
         }
         const runPreferredOperation = resolvePreferredOperation({
@@ -10663,55 +10955,81 @@ function App() {
           quickAction,
           data
         });
-        if (runPreferredOperation === 'install-aap'
-          && installAapTarget(data) !== 'rhel') {
-          const modeGate = assessAapInstallModeGate({
-            cfg: data.component_config?.aap || {},
-            inventory: aapInstallDiscovery.inventory,
-            installTarget: 'openshift'
+        // Install AAP: fresh discovery for THIS click; admit with that inventory (not React cache).
+        // Server re-discovers independently before Ansible. Never auto-delete or change mode.
+        if (
+          (runPreferredOperation === 'install-aap' || isOpenShiftInstallAapPayload(data))
+          && installAapTarget(data) !== 'rhel'
+        ) {
+          setBootstrapSubmitLock(true);
+          // New attempt: clear stale Blocked/Failed presentation for this console.
+          // Prior finished results stay in Run History via priorRuns; do not fabricate exit codes.
+          if (
+            bootstrapStatus === BOOTSTRAP_STATUS.blocked
+            || bootstrapStatus === BOOTSTRAP_STATUS.failed
+            || bootstrapStatus === BOOTSTRAP_STATUS.complete
+            || bootstrapStatus === BOOTSTRAP_STATUS.interrupted
+          ) {
+            setBootstrapStatus(BOOTSTRAP_STATUS.idle);
+          }
+          setBootstrapStallWarning('');
+          setBootstrapInterruptMessage('');
+          setImportStatus('Discovering existing AAP resources…');
+          let fresh;
+          try {
+            fresh = await fetchFreshInstallAapDiscovery(data);
+          } finally {
+            // Keep lock through POST; unlock only after accept/reject paths below release it.
+          }
+          const assessment = assessInstallAapBootstrapAdmission({
+            data,
+            inventory: fresh.inventory,
+            discoverError: fresh.ok ? '' : (fresh.error || 'Discovery failed')
           });
-          if (!modeGate.ok) {
-            setImportStatus('Blocked before Install AAP execution');
-            setPreview(
-              'ERROR: Install AAP blocked — existing installation mode is unsafe or incomplete.\n'
-              + 'Discover the target namespace and choose Fresh / Resume / Clean Reinstall before running.\n\n'
-              + modeGate.blockers.map((b) => `• ${b}`).join('\n')
-              + '\n'
+          if (!assessment.ok) {
+            setBootstrapSubmitLock(false);
+            surfaceBootstrapBlock(
+              'Blocked before Install AAP execution',
+              'Install AAP blocked — existing installation mode is unsafe or incomplete.\n'
+              + 'Fresh discovery ran against the target API and namespace for this attempt.\n'
+              + 'Choose Fresh / Resume / Clean Reinstall when conflicts remain. Preflight never deletes resources automatically.\n\n'
+              + assessment.blockers.map((b) => `• ${b}`).join('\n'),
+              { admission: true }
             );
-            setActiveTab('logs');
-            setBootstrapStatus('failed');
             return;
+          }
+          if (fresh.recommended?.mode && !String(data.component_config?.aap?.install_mode || '').trim()) {
+            set('component_config.aap.install_mode', fresh.recommended.mode);
           }
         }
         const secretGaps = listRequiredSecretGaps(data, { preferredOperation: runPreferredOperation });
         if (secretGaps.length) {
-          setImportStatus('Blocked before execution');
+          setBootstrapSubmitLock(false);
           const gitGap = secretGaps.some((g) => String(g.path || '').startsWith('git.'));
-          setPreview(
-            'ERROR: Blocked before execution — one or more secrets are missing or still redacted placeholders.\n'
+          surfaceBootstrapBlock(
+            'Blocked before execution',
+            'Blocked before execution — one or more secrets are missing or still redacted placeholders.\n'
             + 'Playbooks were not started. Import of a scrubbed JSON never invents credentials.\n'
             + 'Paste real values (or use Export with Secrets / keep live credentials on redacted import), then retry.\n\n'
             + secretGaps.map((g) => `• ${g.label || g.path}`).join('\n')
             + (gitGap
               ? '\n\nOpen Git Configuration to paste a Git personal access token when auto-push is on.\n'
-                + 'Browser reloads never restore plaintext PATs from local drafts — re-enter the token or turn auto-push off.\n'
-              : '\n')
+                + 'Browser reloads never restore plaintext PATs from local drafts — re-enter the token or turn auto-push off.'
+              : ''),
+            { admission: true }
           );
-          setActiveTab('logs');
-          // Blocked preflight — not a playbook failure.
-          setBootstrapStatus('failed');
           return;
         }
         const rhbkClientErrors = oidcInputErrors(data);
         if (rhbkClientErrors.length) {
-          setImportStatus('Fix OIDC settings');
-          setPreview(
-            'ERROR: Bootstrap blocked. An enabled OIDC integration is missing a Keycloak client or connection setting.\n'
+          setBootstrapSubmitLock(false);
+          surfaceBootstrapBlock(
+            'Fix OIDC settings',
+            'Bootstrap blocked. An enabled OIDC integration is missing a Keycloak client or connection setting.\n'
             + `${formatRhbkClientErrors(rhbkClientErrors)}\n`
-            + 'Nothing was generated. The form is unchanged and can still be edited or exported.\n'
+            + 'Nothing was generated. The form is unchanged and can still be edited or exported.',
+            { admission: true }
           );
-          setActiveTab('logs');
-          setBootstrapStatus('failed');
           return;
         }
       }
@@ -10735,30 +11053,54 @@ function App() {
       setFocusedRunNote('');
       setFocusedReview((prev) => reduceReview(prev, { type: 'submitting' }));
       let early;
+      let focusedBody;
+      try {
+        focusedBody = JSON.stringify(buildFocusedBootstrapBody({
+          payload: focusedRequestPayload(),
+          scope: serverScope.scope,
+          token: focusedReviewRef.current.token
+        }));
+      } catch (err) {
+        setBootstrapSubmitLock(false);
+        setFocusedReview((prev) => reduceReview(prev, { type: 'rejected-keep' }));
+        surfaceBootstrapBlock(
+          'Configuration cannot run yet',
+          String(err?.message || err || 'Fix validation errors before Run Bootstrap.'),
+          { admission: true }
+        );
+        return;
+      }
       try {
         early = await fetch('/api/bootstrap', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           // The reviewed payload, the run scope request and the review token. Never a
           // client-built list of included or excluded operations.
-          body: JSON.stringify(buildFocusedBootstrapBody({
-            payload: focusedRequestPayload(),
-            scope: serverScope.scope,
-            token: focusedReviewRef.current.token
-          }))
+          body: focusedBody
         });
       } catch (err) {
         // The request left, the answer did not arrive. The server may have accepted it. The review
         // counts as used and the run is never re-sent; the panel says the outcome is unknown.
+        setBootstrapSubmitLock(false);
         setFocusedReview((prev) => reduceReview(prev, { type: 'send-lost' }));
         setFocusedRunNote(`The server did not confirm the run (${err.message}). It may have started. Check the run status before doing anything else.`);
-        setImportStatus('Focused run: outcome unknown');
+        surfaceBootstrapBlock(
+          'Focused run: outcome unknown',
+          `The server did not confirm the run (${err.message}). It may have started. Check Run History and /api/bootstrap/result before retrying.`
+        );
         return;
       }
-      const answer = early.status === 202 ? {} : await early.json().catch(() => ({}));
+      const answer = early.status === 202 ? await early.json().catch(() => ({})) : await early.json().catch(() => ({}));
       const verdict = classifyBootstrapResponse(early.status, answer);
       if (verdict.kind !== 'accepted') {
+        setBootstrapSubmitLock(false);
         // Not accepted, nothing started. Say what to do. Never retry from here.
+        if (verdict.kind === 'busy') {
+          setFocusedReview((prev) => reduceReview(prev, { type: 'rejected-keep' }));
+          setFocusedRunNote(verdict.message);
+          await resolveBusyBootstrapRejection(answer);
+          return;
+        }
         if (verdict.review === 'keep') {
           setFocusedReview((prev) => reduceReview(prev, { type: 'rejected-keep' }));
         } else {
@@ -10771,14 +11113,24 @@ function App() {
           }));
         }
         setFocusedRunNote(verdict.message);
-        setImportStatus(verdict.kind === 'busy' ? 'Bootstrap already running' : 'Focused run not started');
-        setPreview(`NOT STARTED: ${verdict.message}\n`);
-        setActiveTab('logs');
+        const admissionBlock = verdict.kind === 'blocked' || verdict.kind === 'prerequisite';
+        surfaceBootstrapBlock(
+          verdict.kind === 'busy'
+            ? 'Bootstrap already running'
+            : (verdict.kind === 'blocked' ? 'Blocked before Install AAP execution' : 'Focused run not started'),
+          verdict.message,
+          { admission: admissionBlock }
+        );
         return;
       }
+      setBootstrapSubmitLock(false);
       // Accepted is not done. The review is used up now; the run's own status says the rest.
       setFocusedReview((prev) => reduceReview(prev, { type: 'accepted' }));
       focusedAcceptedResponse = early;
+      // Preserve already-parsed 202 body for run metadata (response body can only be read once).
+      if (answer && typeof answer === 'object') {
+        focusedAcceptedResponse._parsedBody = answer;
+      }
     }
 
     setRunFinished(false);
@@ -10786,6 +11138,7 @@ function App() {
     const runGeneration = bootstrapRunGenerationRef.current + 1;
     bootstrapRunGenerationRef.current = runGeneration;
     setBootstrapStatus('running');
+    setBootstrapSubmitLock(false);
     setBootstrapRuntime('');
     setBootstrapStallWarning('');
     setBootstrapInterruptMessage('');
@@ -10793,7 +11146,20 @@ function App() {
     setActiveTab('logs');
     setWorkflowPanelOpen(true);
     // Fresh user-facing artifact basename for this execution (JSON/log/result share it).
-    const startPayload = buildPreflightPayload();
+    let startPayload;
+    try {
+      startPayload = buildPreflightPayload();
+    } catch (err) {
+      setBootstrapStatus('idle');
+      bootstrapPollOwnerRef.current = null;
+      setBootstrapSubmitLock(false);
+      surfaceBootstrapBlock(
+        'Configuration cannot run yet',
+        String(err?.message || err || 'Fix validation errors before Run Bootstrap.'),
+        { admission: true }
+      );
+      return;
+    }
     const clientFingerprint = configurationFingerprintDigest(startPayload);
     const runStartedAt = Date.now();
     const runMode = simulationMode ? 'simulation' : (generateOnly ? 'generate_only' : 'bootstrap');
@@ -10865,6 +11231,14 @@ function App() {
         bootstrapPollOwnerRef.current = null;
       }
       setBootstrapStatus(status);
+      // Owned finish: keep legacy Complete / Launch Workflow (do not demote to Ready via stale).
+      if (
+        status === BOOTSTRAP_STATUS.complete
+        || status === BOOTSTRAP_STATUS.failed
+        || status === BOOTSTRAP_STATUS.interrupted
+      ) {
+        setBootstrapConfigStale(false);
+      }
       setBootstrapStallWarning('');
       if (status !== BOOTSTRAP_STATUS.interrupted) setBootstrapInterruptMessage('');
       setBootstrapRuntime(runtime || '');
@@ -10984,17 +11358,8 @@ function App() {
               : gitRow?.statusLabel === 'Skipped' || gitRow?.gitOutcome === 'skipped' ? 'skipped'
                 : gitRow?.statusLabel === 'Not verified' ? 'not-verified'
                   : (data.git?.auto_push === true ? 'not-verified' : 'skipped');
-            const notes = [];
-            if (data.openshift?.nfs_create_test_pvc !== true
-              && ((data.component_options?.openshift || []).includes('storage_class')
-                || (data.component_options?.openshift || []).includes('nfs_csi'))) {
-              notes.push('NFS sample PVC validation was not requested.');
-            }
-            if (gitPush === 'not-verified' || gitPush === 'skipped') {
-              notes.push(gitPush === 'skipped'
-                ? 'Git push was skipped for this execution.'
-                : 'Git push was not verified.');
-            }
+            // Do not add disclaimer notes for optional unchecked actions (NFS sample PVC)
+            // or routine Git skipped/not-verified — Git status lives in Workflow Progress.
             return appendExecutionCompletionSummary(base, {
               operation: preferredOperation === 'configure-openshift'
                 ? 'Configure OpenShift'
@@ -11005,7 +11370,7 @@ function App() {
               exitCode: status === 'complete' ? 0 : (status === 'failed' ? 1 : null),
               status,
               gitPush,
-              notes,
+              notes: [],
               cancelled: status === 'cancelled',
               interrupted: status === 'interrupted'
             });
@@ -11139,6 +11504,8 @@ function App() {
 
     let lastEventSeenAt = Date.now();
     let lastEventsSnapshot = '';
+    let lastLogSeenAt = Date.now();
+    let lastLogsSnapshot = '';
 
     poller = setInterval(async () => {
       if (!keepPolling) return;
@@ -11161,6 +11528,10 @@ function App() {
         // Empty logs while the server still reports running are not a failure —
         // and must not wipe Ansible output already shown (tab switch / brief disconnect).
         setPreview((prev) => mergeLiveBootstrapPreview(prev, text));
+        if (text && text !== lastLogsSnapshot) {
+          lastLogsSnapshot = text;
+          lastLogSeenAt = Date.now();
+        }
 
         const eventsResp = await fetch('/api/events');
         const eventsText = await eventsResp.text();
@@ -11214,6 +11585,7 @@ function App() {
             apiStatus: BOOTSTRAP_STATUS.running,
             apiRunning: true,
             lastEventAt: lastEventSeenAt,
+            lastLogAt: lastLogSeenAt,
             now: Date.now(),
             stallWarnMs: DEFAULT_STALL_WARN_MS,
             lastEventLine: lastEventLineFrom(eventsText)
@@ -11311,13 +11683,23 @@ function App() {
 
     try {
       // The Vault password goes to the server for this run only; it uses a temporary file outside Git.
-      const bootstrapBody = runComponents
-        ? { ...selectedRun, vault_password: String(data?.aap?.vault_password || '').trim() }
-        : (simulationMode
-          ? { ...preparePayloadForExecution(buildPreflightPayload()), simulation: true }
-          : (generateOnly
-            ? { ...preparePayloadForExecution(buildPreflightPayload()), generate_only: true }
-            : preparePayloadForExecution(buildPreflightPayload())));
+      let bootstrapBody;
+      try {
+        bootstrapBody = runComponents
+          ? { ...selectedRun, vault_password: String(data?.aap?.vault_password || '').trim() }
+          : (simulationMode
+            ? { ...preparePayloadForExecution(buildPreflightPayload()), simulation: true }
+            : (generateOnly
+              ? { ...preparePayloadForExecution(buildPreflightPayload()), generate_only: true }
+              : preparePayloadForExecution(buildPreflightPayload())));
+      } catch (err) {
+        finishRun(
+          `ERROR:\n${String(err?.message || err)}\n`,
+          '',
+          'failed'
+        );
+        return;
+      }
       const bootstrapUrl = runComponents
         ? '/api/components/run'
         : (simulationMode
@@ -11333,12 +11715,15 @@ function App() {
       );
 
       if (response.status === 409) {
-        setPreview('Bootstrap already running on server — showing live logs...\n');
+        const busyBody = response._parsedBody
+          || await response.json().catch(() => ({}));
+        await resolveBusyBootstrapRejection(busyBody);
         return;
       }
 
       if (!response.ok) {
-        const errBody = await response.json().catch(() => ({}));
+        const errBody = response._parsedBody
+          || await response.json().catch(() => ({}));
         setLastBootstrapResult({
           status: 'failed',
           mode: simulationMode ? 'simulation' : (generateOnly ? 'generate_only' : 'bootstrap'),
@@ -11356,7 +11741,8 @@ function App() {
       }
 
       if (response.status === 202) {
-        const startedBody = await response.json().catch(() => ({}));
+        const startedBody = response._parsedBody
+          || await response.json().catch(() => ({}));
         if (focusedRun && startedBody?.runId) setFocusedAcceptedRunId(String(startedBody.runId));
         if (startedBody?.runId || startedBody?.fingerprintDigest) {
           setBootstrapRunMeta((prev) => ({
@@ -11623,12 +12009,6 @@ function App() {
         rendered.push(
           <div key="failure-banner" className="ado-console-line is-failure" style={{ color: '#ff6b6b', fontWeight: 800, marginTop: '12px' }}>
             {runOutcome.failureBanner}
-          </div>
-        );
-      } else if (consoleBootstrapStatus === 'complete' && runOutcome.recoveryBanner) {
-        rendered.push(
-          <div key="retry-recovered-banner" className="ado-console-line" style={{ color: '#f0ab00', fontWeight: 700, marginTop: '12px' }}>
-            {runOutcome.recoveryBanner}
           </div>
         );
       }
@@ -11930,7 +12310,10 @@ function App() {
 
   const activePanelMissingFields = (() => {
     if (!activeConfigPanel || activeConfigPanel === 'all') return [];
-    const readiness = componentReadiness(activeConfigPanel, data, { selected: true });
+    const readiness = componentReadiness(activeConfigPanel, data, {
+      selected: true,
+      helpers: nfsReadinessHelpers
+    });
     return readiness.status === 'needs' ? (readiness.missingFields || []) : [];
   })();
 
@@ -14246,8 +14629,8 @@ replace: console=tty0`}</pre>
     <Grid hasGutter>
       <GridItem span={12}>
         <p style={{ color: mutedTextColor, fontSize: '13px', marginTop: 0, marginBottom: '10px' }}>
-          Same vault fields as Step 1 → Automation Security (shared bootstrap encrypt). Edit here or there;
-          values stay in sync. Shared ADO setup credentials — not Contoller admin authentication.
+          Ansible Vault encrypt for generated bootstrap vars (same fields as Step 1 → Automation Security).
+          This is not the AAP platform administrator password above.
         </p>
       </GridItem>
       <GridItem span={6}>
@@ -14273,6 +14656,72 @@ replace: console=tty0`}</pre>
       </GridItem>
     </Grid>
   );
+
+  /** Install AAP: AAP platform admin account + Vault encrypt fields. */
+  const renderAapAdministratorAndVaultCredentials = () => {
+    // Missing key defaults to admin (matches form defaults + collection); cleared '' is invalid.
+    const adminUsername = data.aap?.admin_username;
+    const usernameMissing = !String(adminUsername ?? 'admin').trim();
+    const passwordMissing = !hasConfiguredSecret(data.aap?.admin_password);
+    return (
+      <div className="ado-install-aap-section" data-testid="install-aap-admin-vault">
+        <div className="ado-install-aap-section-title">AAP Administrator & Vault Credentials</div>
+        <div className="ado-install-aap-section-desc">
+          AAP platform administrator account for the installed instance, plus Ansible Vault encrypt settings.
+        </div>
+        <Grid hasGutter>
+          <GridItem span={6}>
+            <FormGroup
+              label="Admin Username"
+              isRequired
+              validated={usernameMissing ? 'error' : 'default'}
+            >
+              <TextInput
+                value={adminUsername ?? 'admin'}
+                onChange={(_, v) => set('aap.admin_username', v)}
+                validated={usernameMissing ? 'error' : 'default'}
+                aria-invalid={usernameMissing}
+                className={usernameMissing ? 'ado-input-error' : undefined}
+                data-field-path="aap.admin_username"
+                data-testid="install-aap-admin-username"
+              />
+            </FormGroup>
+            {usernameMissing && (
+              <div className="ado-field-error" role="alert">Admin Username is required.</div>
+            )}
+          </GridItem>
+          <GridItem span={6}>
+            <FormGroup
+              label="Admin Password"
+              isRequired
+              validated={passwordMissing ? 'error' : 'default'}
+              helperText="Administrator password for the AAP platform installed on the target cluster. Bootstrap stores it in vault and creates the Operator admin password Secret. Separate from the Ansible Vault password below."
+            >
+              {renderSecretTextInput(
+                'aap.admin_password',
+                data.aap?.admin_password || '',
+                (_, v) => set('aap.admin_password', v),
+                {
+                  inlineToggle: true,
+                  validated: passwordMissing ? 'error' : 'default',
+                  'aria-invalid': passwordMissing,
+                  className: passwordMissing ? 'ado-input-error' : undefined,
+                  'data-field-path': 'aap.admin_password',
+                  'data-testid': 'install-aap-admin-password'
+                }
+              )}
+            </FormGroup>
+            {passwordMissing && (
+              <div className="ado-field-error" role="alert" data-testid="install-aap-admin-password-error">
+                Admin Password is required.
+              </div>
+            )}
+          </GridItem>
+        </Grid>
+        <div style={{ marginTop: '10px' }}>{renderVaultCredentialConfig()}</div>
+      </div>
+    );
+  };
 
   const renderCredentialConfigContent = () => (
     <>
@@ -17269,6 +17718,138 @@ replace: console=tty0`}</pre>
     );
   };
 
+  /** Shared Test Connection + Generate Token for Configure OpenShift and Install AAP. */
+  const renderOpenShiftConnectionTestControls = () => {
+    const canTest = Boolean(
+      String(data.openshift?.api_host || '').trim()
+      && usableToken(data.openshift?.token)
+    );
+    const rowStatusColor = (status) => {
+      if (status === 'pass') return '#3e8635';
+      if (status === 'fail') return '#c9190b';
+      if (status === 'warn' || status === 'skipped') return mutedTextColor;
+      return mutedTextColor;
+    };
+    const verifiedLabel = ocpPingBusy
+      ? 'Testing…'
+      : ocpPingStatus === 'success'
+        ? 'Verified'
+        : ocpPingStatus === 'error'
+          ? 'Not verified'
+          : 'Not tested';
+    return (
+      <div style={{ marginTop: '12px' }} data-testid="ocp-connection-test">
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          <Button
+            type="button"
+            variant="primary"
+            data-testid="ocp-test-connection"
+            isDisabled={ocpPingBusy || !canTest}
+            onClick={pingOpenShiftCluster}
+          >
+            {ocpPingBusy ? 'Testing…' : 'Test OpenShift Connection'}
+          </Button>
+          <Button
+            type="button"
+            variant="secondary"
+            data-testid="ocp-generate-token"
+            onClick={() => setOcpGenerateTokenOpen(true)}
+          >
+            Generate API Token from Kubeconfig
+          </Button>
+          <span
+            className={`ado-tab-status ado-tab-status-${
+              ocpPingBusy ? 'busy'
+                : ocpPingStatus === 'success' ? 'ready'
+                  : ocpPingStatus === 'error' ? 'needs'
+                    : 'not'
+            }`}
+            data-testid="ocp-connection-verified"
+            title="Optional check — configuration Ready means required fields are filled; Verified means a live connection test succeeded."
+          >
+            {verifiedLabel}
+          </span>
+        </div>
+        {ocpGeneratedTokenExpiry && (
+          <p
+            style={{ margin: '8px 0 0', fontSize: 12, color: mutedTextColor }}
+            data-testid="ocp-generated-token-expiry"
+            role="status"
+          >
+            Generated token expiration (from API): {ocpGeneratedTokenExpiry}
+          </p>
+        )}
+        {ocpPingMessage && (
+          <p
+            style={{
+              margin: '8px 0 0',
+              color: ocpPingStatus === 'success'
+                ? '#3e8635'
+                : ocpPingStatus === 'error'
+                  ? '#c9190b'
+                  : mutedTextColor,
+              fontSize: '13px',
+              fontWeight: ocpPingStatus ? 600 : 400
+            }}
+            role="status"
+            data-testid="ocp-connection-summary"
+          >
+            {ocpPingMessage}
+          </p>
+        )}
+        {Array.isArray(ocpPingResult?.rows) && ocpPingResult.rows.length > 0 && (
+          <dl
+            data-testid="ocp-connection-rows"
+            style={{
+              margin: '8px 0 0',
+              display: 'grid',
+              gridTemplateColumns: 'minmax(140px, max-content) 1fr',
+              columnGap: '12px',
+              rowGap: '2px',
+              fontSize: '12px'
+            }}
+          >
+            {ocpPingResult.rows.map((item) => (
+              <React.Fragment key={item.id || item.label}>
+                <dt style={{ color: mutedTextColor, margin: 0 }}>{item.label}</dt>
+                <dd style={{ margin: 0, color: rowStatusColor(item.status), fontWeight: 600 }}>
+                  {item.detail || item.status}
+                </dd>
+              </React.Fragment>
+            ))}
+          </dl>
+        )}
+        <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 6 }}>
+          Optional. Verify cluster connectivity and authentication before you run.
+          Required fields can be Ready without a live cluster check — useful when preparing offline.
+        </div>
+        <OpenShiftGenerateTokenModal
+          isOpen={ocpGenerateTokenOpen}
+          onClose={() => setOcpGenerateTokenOpen(false)}
+          apiHost={data.openshift?.api_host || ''}
+          skipTls={data.openshift?.skip_tls_verify === true}
+          onSuccess={(result) => {
+            if (result?.token) {
+              // Keep masked; operator may use Show (30s remask). Auto-ping after commit.
+              ocpDeferPingAfterGenerateRef.current = true;
+              set('openshift.token', result.token);
+              setShowOpenShiftToken(false);
+            }
+            if (result?.populatedApiHost && result?.apiHost) {
+              set('openshift.api_host', result.apiHost);
+            }
+            setOcpGeneratedTokenExpiry(
+              result?.expirationTimestamp
+                ? String(result.expirationTimestamp)
+                : ''
+            );
+            setOcpGenerateTokenOpen(false);
+          }}
+        />
+      </div>
+    );
+  };
+
   const renderOpenShiftIntegration = ({ showIntro = true } = {}) => {
     const ocpMissing = openshiftConnectionMissing(data);
     const hostMissing = ocpMissing.includes('OpenShift API URL') || ocpMissing.includes('OpenShift API Host');
@@ -17540,135 +18121,7 @@ replace: console=tty0`}</pre>
                 : 'OpenShift API Token is required.'}
             </div>
           )}
-          {(() => {
-            const canTest = Boolean(
-              String(data.openshift?.api_host || '').trim()
-              && usableToken(data.openshift?.token)
-            );
-            const rowStatusColor = (status) => {
-              if (status === 'pass') return '#3e8635';
-              if (status === 'fail') return '#c9190b';
-              if (status === 'warn' || status === 'skipped') return mutedTextColor;
-              return mutedTextColor;
-            };
-            const verifiedLabel = ocpPingBusy
-              ? 'Testing…'
-              : ocpPingStatus === 'success'
-                ? 'Verified'
-                : ocpPingStatus === 'error'
-                  ? 'Not verified'
-                  : 'Not tested';
-            return (
-              <div style={{ marginTop: '12px' }} data-testid="ocp-connection-test">
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-                  <Button
-                    type="button"
-                    variant="primary"
-                    data-testid="ocp-test-connection"
-                    isDisabled={ocpPingBusy || !canTest}
-                    onClick={pingOpenShiftCluster}
-                  >
-                    {ocpPingBusy ? 'Testing…' : 'Test OpenShift Connection'}
-                  </Button>
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    data-testid="ocp-generate-token"
-                    onClick={() => setOcpGenerateTokenOpen(true)}
-                  >
-                    Generate API Token from Kubeconfig
-                  </Button>
-                  <span
-                    className={`ado-tab-status ado-tab-status-${
-                      ocpPingBusy ? 'busy'
-                        : ocpPingStatus === 'success' ? 'ready'
-                          : ocpPingStatus === 'error' ? 'needs'
-                            : 'not'
-                    }`}
-                    data-testid="ocp-connection-verified"
-                    title="Optional check — configuration Ready means required fields are filled; Verified means a live connection test succeeded."
-                  >
-                    {verifiedLabel}
-                  </span>
-                </div>
-                {ocpGeneratedTokenExpiry && (
-                  <p
-                    style={{ margin: '8px 0 0', fontSize: 12, color: mutedTextColor }}
-                    data-testid="ocp-generated-token-expiry"
-                    role="status"
-                  >
-                    Generated token expiration (from API): {ocpGeneratedTokenExpiry}
-                  </p>
-                )}
-                {ocpPingMessage && (
-                  <p
-                    style={{
-                      margin: '8px 0 0',
-                      color: ocpPingStatus === 'success'
-                        ? '#3e8635'
-                        : ocpPingStatus === 'error'
-                          ? '#c9190b'
-                          : mutedTextColor,
-                      fontSize: '13px',
-                      fontWeight: ocpPingStatus ? 600 : 400
-                    }}
-                    role="status"
-                    data-testid="ocp-connection-summary"
-                  >
-                    {ocpPingMessage}
-                  </p>
-                )}
-                {Array.isArray(ocpPingResult?.rows) && ocpPingResult.rows.length > 0 && (
-                  <dl
-                    data-testid="ocp-connection-rows"
-                    style={{
-                      margin: '8px 0 0',
-                      display: 'grid',
-                      gridTemplateColumns: 'minmax(140px, max-content) 1fr',
-                      columnGap: '12px',
-                      rowGap: '2px',
-                      fontSize: '12px'
-                    }}
-                  >
-                    {ocpPingResult.rows.map((item) => (
-                      <React.Fragment key={item.id || item.label}>
-                        <dt style={{ color: mutedTextColor, margin: 0 }}>{item.label}</dt>
-                        <dd style={{ margin: 0, color: rowStatusColor(item.status), fontWeight: 600 }}>
-                          {item.detail || item.status}
-                        </dd>
-                      </React.Fragment>
-                    ))}
-                  </dl>
-                )}
-                <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 6 }}>
-                  Optional. Required fields can be Ready without a live cluster check — useful when preparing offline.
-                </div>
-                <OpenShiftGenerateTokenModal
-                  isOpen={ocpGenerateTokenOpen}
-                  onClose={() => setOcpGenerateTokenOpen(false)}
-                  apiHost={data.openshift?.api_host || ''}
-                  skipTls={data.openshift?.skip_tls_verify === true}
-                  onSuccess={(result) => {
-                    if (result?.token) {
-                      // Keep masked; operator may use Show (30s remask). Auto-ping after commit.
-                      ocpDeferPingAfterGenerateRef.current = true;
-                      set('openshift.token', result.token);
-                      setShowOpenShiftToken(false);
-                    }
-                    if (result?.populatedApiHost && result?.apiHost) {
-                      set('openshift.api_host', result.apiHost);
-                    }
-                    setOcpGeneratedTokenExpiry(
-                      result?.expirationTimestamp
-                        ? String(result.expirationTimestamp)
-                        : ''
-                    );
-                    setOcpGenerateTokenOpen(false);
-                  }}
-                />
-              </div>
-            );
-          })()}
+          {renderOpenShiftConnectionTestControls()}
         </GridItem>
       </Grid>
       {(data.component_apps?.openshift || []).includes('cert_manager') && (
@@ -18326,7 +18779,7 @@ replace: console=tty0`}</pre>
             // Collection cannot consume openshift.nfs_chart_path yet — never clear the blocker.
             customChartConsumable: false,
             customMeta: nfsCsiChartCatalog.custom,
-            disconnected: true
+            disconnected: step1Connectivity(data) === 'disconnected'
           });
           const options = [...bundled];
           if (requested && !options.includes(requested)) options.push(requested);
@@ -18365,9 +18818,10 @@ replace: console=tty0`}</pre>
               {!availability.available && (
                 <div style={{ color: '#c9190b', fontSize: '12px', marginTop: '4px' }} data-testid="nfs-csi-chart-blocker">
                   {availability.blocker?.detail
-                    || 'Select an available bundled version or upload a matching Helm chart. Disconnected execution cannot continue.'}
+                    || 'Select an available bundled version. Disconnected execution cannot continue without the bundled chart.'}
                 </div>
               )}
+              {NFS_CSI_CUSTOM_CHART_UPLOAD_ENABLED ? (
               <div style={{ marginTop: '8px' }}>
                 <input
                   type="file"
@@ -18419,24 +18873,22 @@ replace: console=tty0`}</pre>
                   }}
                 />
                 <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
-                  Optional Chart.yaml check only. A custom upload does <strong>not</strong> clear the
-                  disconnected blocker until the collection maps <code>openshift.nfs_chart_path</code>
-                  to <code>ocp_nfs_storage_chart_path</code>. Prefer a bundled version.
-                  NFS protocol version stays independent of this Helm chart version.
+                  Optional Chart.yaml check only. Prefer a bundled version.
                 </div>
-                {customValidated && !availability.available && (
-                  <div
-                    style={{ color: '#795600', fontSize: '12px', marginTop: '4px' }}
-                    data-testid="nfs-csi-chart-upload-not-consumable"
-                  >
-                    Custom chart validated for {requested}, but execution remains blocked until
-                    collection consumption is approved and shipped.
-                  </div>
-                )}
                 {nfsCsiChartCatalog.custom?.ok === false && (
                   <div style={{ color: '#c9190b', fontSize: '12px' }}>{nfsCsiChartCatalog.custom.error}</div>
                 )}
               </div>
+              ) : (
+                <div
+                  style={{ color: mutedTextColor, fontSize: '12px', marginTop: '8px' }}
+                  data-testid="nfs-csi-chart-upload-hidden"
+                >
+                  Custom Helm chart upload is hidden until the collection can consume
+                  {' '}<code>openshift.nfs_chart_path</code>. Use a bundled version
+                  (for example {NFS_CSI_DEFAULT_CHART_VERSION}).
+                </div>
+              )}
             </FormGroup>
           );
         })()}
@@ -22951,6 +23403,9 @@ replace: console=tty0`}</pre>
                   <div className="ado-install-aap-workspace">
                     <div className="ado-install-aap-section">
                       <div className="ado-install-aap-section-title">OpenShift connection</div>
+                      <div className="ado-install-aap-section-desc">
+                        Target cluster for Install AAP. Uses the same connection settings as Configure OpenShift.
+                      </div>
                       <Grid hasGutter>
                         <GridItem span={6}>
                           <FormGroup label={labelWithHelp('OpenShift API Host', openshiftHelp.apiHost)}>
@@ -22976,10 +23431,14 @@ replace: console=tty0`}</pre>
                             {renderSecretTextInput(
                               'openshift.token',
                               data.openshift?.token || '',
-                              (_, v) => set('openshift.token', v),
+                              (_, v) => {
+                                set('openshift.token', v);
+                                if (ocpGeneratedTokenExpiry) setOcpGeneratedTokenExpiry('');
+                              },
                               { inlineToggle: true }
                             )}
                           </FormGroup>
+                          {renderOpenShiftConnectionTestControls()}
                         </GridItem>
                       </Grid>
                     </div>
@@ -23413,6 +23872,73 @@ replace: console=tty0`}</pre>
                               'component_config.aap.storage',
                               'Fallback for Hub file storage when Override is off. Not used for managed PostgreSQL. Discover or choose a StorageClass from the selected cluster.'
                             )}
+                            {(() => {
+                              const storageReady = assessAapInstallStorageReadiness({
+                                cfg: aapCfg,
+                                storageClasses: storageClassLookup.classes,
+                                discoveryRan: storageClassLookup.classes != null,
+                                discoveryError: storageClassLookup.error || ''
+                              });
+                              const tone = storageReady.tone === 'blocked'
+                                ? { border: '#c9190b', bg: 'rgba(201,25,11,0.08)', color: '#a30000' }
+                                : storageReady.tone === 'warning'
+                                  ? { border: '#f0ad4e', bg: 'rgba(240,173,78,0.08)', color: '#8a6d3b' }
+                                  : storageReady.tone === 'ready'
+                                    ? { border: '#3e8635', bg: 'rgba(62,134,53,0.08)', color: '#3e8635' }
+                                    : { border: borderColor, bg: 'transparent', color: mutedTextColor };
+                              return (
+                                <GridItem span={12}>
+                                  <div
+                                    role="status"
+                                    data-testid="aap-storage-readiness"
+                                    style={{
+                                      border: `1px solid ${tone.border}`,
+                                      borderRadius: '4px',
+                                      padding: '10px 12px',
+                                      background: tone.bg,
+                                      color: tone.color,
+                                      fontSize: '13px'
+                                    }}
+                                  >
+                                    <strong>{storageReady.title}</strong>
+                                    <div style={{ marginTop: '8px', display: 'grid', gap: '4px', color: mutedTextColor }}>
+                                      <div>
+                                        PostgreSQL storage:
+                                        {' '}
+                                        <code style={{ color: tone.color }}>{storageReady.postgres.className}</code>
+                                      </div>
+                                      <div>
+                                        Automation Hub storage:
+                                        {' '}
+                                        <code style={{ color: tone.color }}>{storageReady.hub.className}</code>
+                                      </div>
+                                      <div>
+                                        Cluster default StorageClass:
+                                        {' '}
+                                        <code style={{ color: tone.color }}>
+                                          {storageReady.discoveryRan
+                                            ? (storageReady.clusterDefault.name
+                                              || (storageReady.clusterDefault.count === 0
+                                                ? '(none marked)'
+                                                : '(ambiguous)'))
+                                            : '(refresh StorageClasses to discover)'}
+                                        </code>
+                                      </div>
+                                    </div>
+                                    {storageReady.messages.length > 0 && (
+                                      <ul style={{ margin: '8px 0 0', paddingLeft: '18px' }}>
+                                        {storageReady.messages.map((msg) => (
+                                          <li key={msg.slice(0, 48)}>{msg}</li>
+                                        ))}
+                                      </ul>
+                                    )}
+                                    <div style={{ marginTop: '6px', fontSize: '12px', color: mutedTextColor }}>
+                                      Preflight never changes StorageClass defaults on the cluster.
+                                    </div>
+                                  </div>
+                                </GridItem>
+                              );
+                            })()}
                             <GridItem span={12}>
                               <Checkbox
                                 id="aap-minimal-footprint"
@@ -23597,38 +24123,7 @@ replace: console=tty0`}</pre>
                           </Grid>
                         </div>
 
-                        {includeCredentials && (
-                          <div className="ado-install-aap-section">
-                            <div className="ado-install-aap-section-title">Setup & Vault Credentials</div>
-                            <div className="ado-install-aap-section-desc">
-                              Shared admin and vault settings used by the install.
-                            </div>
-                            <Grid hasGutter>
-                              <GridItem span={6}>
-                                <FormGroup label="Admin Username">
-                                  <TextInput
-                                    value={data.aap?.admin_username || ''}
-                                    onChange={(_, v) => set('aap.admin_username', v)}
-                                  />
-                                </FormGroup>
-                              </GridItem>
-                              <GridItem span={6}>
-                                <FormGroup
-                                  label="Admin Password"
-                                  helperText="Shared ADO setup password for the install (not Contoller API authentication)."
-                                >
-                                  {renderSecretTextInput(
-                                    'aap.admin_password',
-                                    data.aap?.admin_password || '',
-                                    (_, v) => set('aap.admin_password', v),
-                                    { inlineToggle: true }
-                                  )}
-                                </FormGroup>
-                              </GridItem>
-                            </Grid>
-                            <div style={{ marginTop: '10px' }}>{renderVaultCredentialConfig()}</div>
-                          </div>
-                        )}
+                        {includeCredentials && renderAapAdministratorAndVaultCredentials()}
 
                         {includeCredentials && (
                           <div className="ado-install-aap-section">
@@ -24228,26 +24723,8 @@ replace: console=tty0`}</pre>
             </div>
             {renderAapInstallCard({ mode: 'configure', showCredentials })}
             {showCredentials && target === 'rhel' && (
-              <div className="ado-install-aap-section" style={{ marginTop: '8px' }}>
-                <div className="ado-install-aap-section-title">Setup & Vault Credentials</div>
-                <Grid hasGutter>
-                  <GridItem span={6}>
-                    <FormGroup label="Admin Username">
-                      <TextInput value={data.aap?.admin_username || ''} onChange={(_, v) => set('aap.admin_username', v)} />
-                    </FormGroup>
-                  </GridItem>
-                  <GridItem span={6}>
-                    <FormGroup label="Admin Password">
-                      {renderSecretTextInput(
-                        'aap.admin_password',
-                        data.aap?.admin_password || '',
-                        (_, v) => set('aap.admin_password', v),
-                        { inlineToggle: true }
-                      )}
-                    </FormGroup>
-                  </GridItem>
-                </Grid>
-                <div style={{ marginTop: '10px' }}>{renderVaultCredentialConfig()}</div>
+              <div style={{ marginTop: '8px' }}>
+                {renderAapAdministratorAndVaultCredentials()}
                 <div style={{ marginTop: '12px' }}>{renderAapLicenseFields()}</div>
               </div>
             )}
@@ -26502,7 +26979,10 @@ ${vaultYaml}
               <div className="ado-step4-rows" role="list">
                 {visibleCatalog.map(item => {
                   const checked = isStep4CatalogSelected(item);
-                  const readiness = componentReadiness(item.id, data, { selected: checked });
+                  const readiness = componentReadiness(item.id, data, {
+                    selected: checked,
+                    helpers: nfsReadinessHelpers
+                  });
                   const editing = editingId === item.id;
                   const dependencyHighlight = step4HighlightIds.includes(item.id);
                   return (
@@ -27258,9 +27738,10 @@ ${vaultYaml}
   });
   const workflowSkippedLabels = simulationSkippedLabels(workflowRows);
   const workflowStageSummary = summarizeApplicableStageProgress(workflowRows);
-  const consolePlaybookCounts = parsePlaybookRunCounts(
-    consoleWorkflowLog,
-    componentSteps
+  const consolePlaybookRecapResults = parsePlaybookRecapResults(consoleWorkflowLog);
+  const consolePlaybookCounts = summarizePlaybookRecapResults(
+    consolePlaybookRecapResults,
+    selectedPlaybookStepsForProgress.length || componentSteps?.length || null
   );
   const consoleFailureSummary = shouldShowActiveFailureUi({
     bootstrapStatus: consoleBootstrapStatus,
@@ -27474,14 +27955,8 @@ ${vaultYaml}
         : gitRow?.statusLabel === 'Skipped' || gitRow?.gitOutcome === 'skipped' ? 'skipped'
           : gitRow?.statusLabel === 'Not verified' ? 'not-verified'
             : (data.git?.auto_push === true ? 'not-verified' : 'skipped');
-      const notes = [];
-      if (data.openshift?.nfs_create_test_pvc !== true
-        && ((data.component_options?.openshift || []).includes('storage_class')
-          || (data.component_options?.openshift || []).includes('nfs_csi'))) {
-        notes.push('NFS sample PVC validation was not requested.');
-      }
-      if (gitPush === 'skipped') notes.push('Git push was skipped for this execution.');
-      if (gitPush === 'not-verified') notes.push('Git push was not verified.');
+      // Presentation: no disclaimer notes for unchecked optional NFS PVC or routine Git
+      // skipped/not-verified (Workflow Progress owns Git stage status).
       const completion = buildExecutionCompletionSummary({
         logText: consoleWorkflowLog,
         operation: consoleSummary.selectionLabel || preferredOperation || 'ADO Bootstrap',
@@ -27497,7 +27972,7 @@ ${vaultYaml}
           ? 'failed'
           : 'complete',
         gitPush,
-        notes
+        notes: []
       });
       summaryModel.resultsPanel = buildExecutionResultsPanelModel(completion);
     }
@@ -27611,7 +28086,8 @@ ${vaultYaml}
                   bootstrapStatus,
                   hasConfiguredSecret,
                   openshiftConnectionMissing,
-                  componentRequirementMessages
+                  componentRequirementMessages: (src) => componentRequirementMessages(src, nfsReadinessHelpers),
+                  ...nfsOperationHelpers
                 });
                 return initSteps.map(step => {
                 const locked = step.id === 'configure' && !step4Accessible;
@@ -28124,15 +28600,16 @@ ${vaultYaml}
             <div
               className="ado-import-toast"
               role="status"
+              data-tone={importStatusIsDanger(importStatus) ? 'danger' : 'success'}
               style={{
                 margin: '0 0 12px',
                 padding: '8px 12px',
                 borderRadius: '4px',
-                border: `1px solid ${importStatus.startsWith('Import failed') ? '#c9190b' : '#3e8635'}`,
-                background: importStatus.startsWith('Import failed')
+                border: `1px solid ${importStatusIsDanger(importStatus) ? '#c9190b' : '#3e8635'}`,
+                background: importStatusIsDanger(importStatus)
                   ? 'rgba(201, 25, 11, 0.08)'
                   : 'rgba(62, 134, 53, 0.1)',
-                color: importStatus.startsWith('Import failed') ? '#c9190b' : textColor,
+                color: importStatusIsDanger(importStatus) ? '#c9190b' : textColor,
                 fontSize: '13px',
                 fontWeight: 600
               }}
@@ -30782,11 +31259,18 @@ ${vaultYaml}
             const requirementsData = reviewCarriesComponents
               ? applyStandaloneRun(data)
               : applyStandaloneRun(setRunAapTabsOnly(data, true));
+            // Same NFS helpers as Step 4 / Continue / Bootstrap — never evaluate chart
+            // readiness without the live catalog (navigation must not change the answer).
             const allIssues = Object.entries(
-              scopeRequirementsToRun(wizardRequirements(requirementsData), { carriesComponents: reviewCarriesComponents }) || {}
+              scopeRequirementsToRun(
+                wizardRequirements(requirementsData, nfsReadinessHelpers),
+                { carriesComponents: reviewCarriesComponents }
+              ) || {}
             )
               .flatMap(([step, messages]) => (messages || []).map((message, index) => ({
-                id: `${step}-${index}-${message}`,
+                id: isNfsChartReadinessMessage(message)
+                  ? NFS_CSI_CHART_ISSUE_ID
+                  : `${step}-${index}-${message}`,
                 step,
                 message
               })));
@@ -30796,20 +31280,30 @@ ${vaultYaml}
                 installAapTarget,
                 openshiftConfigureReview,
                 storageClasses: storageClassLookup.classes,
+                storageDiscoveryRan: storageClassLookup.classes != null,
+                storageDiscoveryError: storageClassLookup.error || '',
                 rwxEvidence: storageClassLookup.rwxEvidence,
-                aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
+                aapInstallDiscoveryInventory: aapInstallDiscovery.inventory,
+                ...nfsOperationHelpers
               })
               : null;
-            const readinessIssues = focused
-              ? [
-                ...(operationRecap.missing || []).map((message, index) => ({
-                  id: `op-missing-${index}`,
-                  step: 'operation',
-                  message
-                })),
-                ...filterReadinessForOperation(preferredOperation, allIssues)
-              ]
-              : allIssues;
+            const chartIssues = nfsChartReadinessIssues(data, nfsReadinessHelpers);
+            const readinessIssues = dedupeReadinessIssues(
+              focused
+                ? [
+                  ...(operationRecap.missing || [])
+                    .filter((message) => !isNfsChartReadinessMessage(message))
+                    .map((message, index) => ({
+                      id: `op-missing-${index}`,
+                      step: 'operation',
+                      message
+                    })),
+                  ...(nfsChartGateActive ? chartIssues : []),
+                  ...filterReadinessForOperation(preferredOperation, allIssues)
+                    .filter((issue) => !isNfsChartReadinessMessage(issue.message))
+                ]
+                : [...allIssues.filter((issue) => !isNfsChartReadinessMessage(issue.message)), ...(nfsChartGateActive ? chartIssues : [])]
+            );
             // Same effective selection Step 6 posts — never the raw imported snapshot.
             // applyStandaloneRun mirrors the server: "AAP tabs only" runs no components.
             const effectiveReviewData = applyStandaloneRun(reconcileLiveComponentSelection(
@@ -30848,16 +31342,23 @@ ${vaultYaml}
               else if (step === 'core' || step === 'setup') goInit('setup');
               else goInit('configure');
             };
-            // Footer Continue uses the same gate (operationReviewCanContinue).
+            // Footer Continue, Validation green text, and blocking panel share this gate.
             const canContinue = focused
               ? operationReviewCanContinue(preferredOperation, data, {
                 installAapTarget,
                 openshiftConfigureReview,
                 storageClasses: storageClassLookup.classes,
                 rwxEvidence: storageClassLookup.rwxEvidence,
-                aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
+                aapInstallDiscoveryInventory: aapInstallDiscovery.inventory,
+                ...nfsOperationHelpers
               })
-              : true;
+              : (!nfsChartGateActive);
+            const blockingChecks = focused
+              ? (operationRecap.checks || []).filter((check) => check.id !== 'git' && !check.ok)
+              : [];
+            const validationLooksReady = focused
+              ? canContinue && blockingChecks.length === 0 && readinessIssues.length === 0
+              : readinessIssues.length === 0;
             return (
             <Card style={cardStyle}>
               <CardBody>
@@ -30973,7 +31474,7 @@ ${vaultYaml}
                         </ul>
                       </div>
                     )}
-                    {(operationRecap.checks || []).some((c) => !c.ok) && (
+                    {blockingChecks.length > 0 && (
                       <div
                         role="alert"
                         style={{
@@ -30988,9 +31489,13 @@ ${vaultYaml}
                           Blocking errors — {operationRecap.label} cannot run until these are fixed
                         </div>
                         <ul style={{ margin: 0, paddingLeft: '18px', color: '#c9190b', fontSize: '13px' }}>
-                          {(operationRecap.checks || []).filter((c) => !c.ok).map((check) => (
+                          {blockingChecks.map((check) => (
                             <li key={`block-${check.id}`} style={{ marginBottom: '4px' }}>
-                              {check.fix || check.label}
+                              {check.id === 'configure-ocp-nfs-chart'
+                                ? (check.fix || check.label)
+                                : (check.fix
+                                  ? `${check.label} — ${check.fix}`
+                                  : check.label)}
                             </li>
                           ))}
                         </ul>
@@ -31281,7 +31786,7 @@ ${vaultYaml}
                   <div style={{ fontWeight: 700, marginBottom: '8px' }}>
                     {focused ? 'Validation' : 'Generation readiness'}
                   </div>
-                  {readinessIssues.length === 0 ? (
+                  {validationLooksReady ? (
                     <p style={{ color: mutedTextColor, fontSize: '13px', margin: 0 }}>
                       {focused ? '✓ Required checks for this operation look ready.' : 'No wizard blockers found.'}
                     </p>
@@ -31350,39 +31855,47 @@ ${vaultYaml}
                 variant="primary"
                 isDisabled={
                   initStep === 'review'
-                  && ((focusedKind !== 'legacy' && !focusedGate.canRun) || !operationReviewCanContinue(preferredOperation, data, {
+                  && ((focusedKind !== 'legacy' && !focusedGate.canRun)
+                    || nfsChartGateActive
+                    || !operationReviewCanContinue(preferredOperation, data, {
                     installAapTarget,
                     openshiftConfigureReview,
                     storageClasses: storageClassLookup.classes,
                     rwxEvidence: storageClassLookup.rwxEvidence,
-                    aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
+                    aapInstallDiscoveryInventory: aapInstallDiscovery.inventory,
+                    ...nfsOperationHelpers
                   }))
                 }
                 title={
                   initStep === 'review' && focusedKind !== 'legacy' && !focusedGate.canRun
                     ? focusedGate.message
+                    : (initStep === 'review' && nfsChartGateActive
+                      ? nfsChartBlocking[0]
                     : (initStep === 'review'
                   && !operationReviewCanContinue(preferredOperation, data, {
                     installAapTarget,
                     openshiftConfigureReview,
                     storageClasses: storageClassLookup.classes,
                     rwxEvidence: storageClassLookup.rwxEvidence,
-                    aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
+                    aapInstallDiscoveryInventory: aapInstallDiscovery.inventory,
+                    ...nfsOperationHelpers
                   })
                     ? 'Fix missing prerequisites in Review & Validate before continuing to Bootstrap.'
-                    : undefined)
+                    : undefined))
                 }
                 onClick={() => {
                   if (initStep === 'review') {
                     // A focused scope continues only with a current server review. Continue only
                     // navigates: it never submits the review token or starts Bootstrap.
                     if (focusedKind !== 'legacy' && !focusedGate.canRun) return;
+                    if (nfsChartGateActive) return;
                     if (!operationReviewCanContinue(preferredOperation, data, {
                       installAapTarget,
                       openshiftConfigureReview,
                       storageClasses: storageClassLookup.classes,
                       rwxEvidence: storageClassLookup.rwxEvidence,
-                      aapInstallDiscoveryInventory: aapInstallDiscovery.inventory
+                      aapInstallDiscoveryInventory: aapInstallDiscovery.inventory,
+                      ...nfsOperationHelpers
                     })) return;
                     goInit('execution');
                     return;
@@ -32036,6 +32549,12 @@ ${vaultYaml}
                         focusedPrimaryBlock = COMPONENT_RUN_FOCUSED_MESSAGE;
                       }
                     }
+                    const chartPrimaryBlock = (
+                      primary.phase === STEP6_PRIMARY.run_bootstrap
+                      || primary.phase === STEP6_PRIMARY.run_simulation
+                    ) && nfsChartGateActive
+                      ? nfsChartBlocking[0]
+                      : null;
                     const onPrimary = () => {
                       if (
                         primary.phase === STEP6_PRIMARY.run_playbooks
@@ -32048,15 +32567,37 @@ ${vaultYaml}
                         setWorkflowPreviewOpen(true);
                         return;
                       }
-                      runBootstrapInsideContainer();
+                      if (chartPrimaryBlock) {
+                        surfaceBootstrapBlock('NFS Helm chart unavailable', chartPrimaryBlock);
+                        return;
+                      }
+                      runBootstrapInsideContainer().catch((err) => {
+                        surfaceBootstrapBlock(
+                          'Bootstrap did not start',
+                          String(err?.message || err || 'Unexpected error before execution.')
+                        );
+                      });
                     };
                     return (
                       <Button
                         id="assistant-run-bootstrap"
                         variant="primary"
                         onClick={onPrimary}
-                        isDisabled={primary.disabled || Boolean(focusedPrimaryBlock) || legacyRunHistory}
-                        title={legacyRunHistory ? 'You are viewing a previous run. Go back to the current configuration to run it.' : (focusedPrimaryBlock || primary.title)}
+                        isDisabled={
+                          primary.disabled
+                          || Boolean(focusedPrimaryBlock)
+                          || Boolean(chartPrimaryBlock)
+                          || legacyRunHistory
+                          || bootstrapSubmitBusy
+                          || aapInstallDiscovery.busy === true
+                        }
+                        title={
+                          legacyRunHistory
+                            ? 'You are viewing a previous run. Go back to the current configuration to run it.'
+                            : (bootstrapSubmitBusy || aapInstallDiscovery.busy
+                              ? 'Discovery or admission is in progress. Wait before clicking Run again.'
+                              : (chartPrimaryBlock || focusedPrimaryBlock || primary.title))
+                        }
                         style={{ borderRadius: '18px', fontWeight: 600 }}
                       >
                         {primary.label}

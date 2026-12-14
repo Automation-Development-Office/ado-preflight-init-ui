@@ -141,6 +141,31 @@ test('empty logs while API running stays running with optional stall warning', (
   assert.equal(fresh.stallWarning, '');
 });
 
+test('Ansible log activity prevents stall warning when Bootstrap events are quiet', () => {
+  const now = Date.now();
+  const active = reconcileBootstrapUiStatus({
+    uiStatus: BOOTSTRAP_STATUS.running,
+    apiRunning: true,
+    lastEventAt: now - 200_000,
+    lastLogAt: now - 3_000,
+    now,
+    stallWarnMs: 120_000,
+    lastEventLine: 'Starting Ansible'
+  });
+  assert.equal(active.status, BOOTSTRAP_STATUS.running);
+  assert.equal(active.stallWarning, '');
+
+  const bothQuiet = reconcileBootstrapUiStatus({
+    uiStatus: BOOTSTRAP_STATUS.running,
+    apiRunning: true,
+    lastEventAt: now - 200_000,
+    lastLogAt: now - 180_000,
+    now,
+    stallWarnMs: 120_000
+  });
+  assert.match(bothQuiet.stallWarning, /Ansible log activity|Bootstrap events/i);
+});
+
 test('formatElapsedMs and lastEventLineFrom helpers', () => {
   assert.equal(formatElapsedMs(1_000, 1_000 + 45_000), '45s');
   assert.equal(formatElapsedMs(1_000, 1_000 + 125_000), '2m 5s');

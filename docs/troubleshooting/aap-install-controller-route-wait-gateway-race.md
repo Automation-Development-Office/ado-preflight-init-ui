@@ -34,9 +34,11 @@ With license mode `rhn` or `manifest`, the ADO rescue then treated that failure 
 
 ## Resolution
 
-Fixed in `infra.automation_development_office` `install_aap` (source). When that wait is the only failure and the platform route is stored, the rescue re-checks `<route>/api/` with retries (`install_aap_gateway_recheck_retries`, default 40, and `install_aap_gateway_recheck_delay`, default 15 seconds). If the gateway answers as an AAP gateway, the install is accepted for every license mode and the license step runs next. If it never answers and a license was requested, the run fails and names the route.
+**Preferred (Preflight Init):** vendor `infra.aap_utilities` **4.0.0+**. That release detects gateway-only installs (`Check platform API for gateway detection`) and skips per-component Controller/Hub/EDA Route waits, deriving component URLs from the platform route. Preflight Init collections must ship `infra-aap_utilities-4.0.0.tar.gz` (not 3.5.0) so Install AAP does not enter the obsolete waiter.
 
-The upstream role in `infra.aap_utilities` is unchanged. Rebuild the collection and the Preflight Init image, restart 8099, and run Install AAP again.
+**Fallback (ADO):** `infra.automation_development_office` `install_aap` still rescues the 3.5.0-style fatal. When that wait is the only failure and the platform route is stored, the rescue re-checks `<route>/api/` with retries (`install_aap_gateway_recheck_retries`, default 40, and `install_aap_gateway_recheck_delay`, default 15 seconds). If the gateway answers as an AAP gateway, the install is accepted for every license mode and the license step runs next. If it never answers and a license was requested, the run fails and names the route.
+
+After updating the bundled utilities tarball, rebuild the Preflight Init image, restart 8099, and run Install AAP again.
 
 ## Simpler
 
@@ -54,8 +56,9 @@ curl -sk https://<aap-route>/api/ | head -c 200
 
 ## Verification
 
-- Status: **source-fixed**. The rescue was tested locally against a stub gateway for four cases: gateway answers or stays silent, with license mode `rhn` and `none`. A later run on the cluster showed the new rescue accepting the install (`gateway confirmed`) and going on to the license step. No complete clean run is recorded yet.
-- A good run logs `Accept the platform install at the gateway ... (gateway confirmed)`.
+- Status: **source-fixed** for ADO rescue; Preflight Init also vendors **infra.aap_utilities 4.0.0** so new runs skip the obsolete Controller Route wait on gateway-only AAP 2.7. Live full Install AAP acceptance (license + post-install) may still be pending on the operator’s cluster.
+- A good 4.0.0 run sets gateway-only and does not wait for `*-controller` Routes.
+- A good ADO rescue logs `Accept the platform install at the gateway ... (gateway confirmed)`.
 - Read the failure from the first `fatal:` line of the run, not from the earlier `FAILED - RETRYING` lines. Retries that later pass are normal.
 
 ## Related

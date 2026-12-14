@@ -68,7 +68,7 @@ function baseSource(aapCfg = {}) {
   };
 }
 
-test('Controller + Hub S3 does not require Default Storage Class; requires Hub S3 secret', () => {
+test('Controller + Hub S3 does not require Default Storage Class before cluster discovery; requires Hub S3 secret', () => {
   const cfg = {
     install_controller: true,
     install_hub: true,

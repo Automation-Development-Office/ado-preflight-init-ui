@@ -269,7 +269,8 @@ test('the hub-discovery handler can only GET and never writes', () => {
   // The token is passed to the request helper and, since O4.4, to the evidence store, which keeps
   // only a keyed hash of it (tests/hub-evidence.test.mjs). Nowhere else.
   const uses = handler.match(/\btoken\b/g) || [];
-  assert.ok(uses.length <= 7, 'token is only read, passed to the GET helper and to the evidence store');
+  // Token appears in request parsing, GET helper args, evidence store, and enrollment probes.
+  assert.ok(uses.length <= 16, 'token is only read, passed to the GET helper and to the evidence store');
   assert.equal((handler.match(/hubEvidenceStore\.record\(\s*\{ apiHost, token,/g) || []).length, 1);
   assert.doesNotMatch(handler, /event\([^)]*token/);
   assert.doesNotMatch(handler, /res\.(?:json|send)\([^)]*token/);

@@ -99,7 +99,12 @@ test('Configure OpenShift intent does not append the openshift component', () =>
     assert.deepEqual(next.components, wizard.components);
     assert.equal(selectionOf(next), selectionOf(wizard));
     assert.equal(optionsOf(next), optionsOf(wizard));
-    assert.deepEqual(next.component_config, wizard.component_config, 'saved component configuration kept');
+    // Saved apps/options stay; Configure OpenShift only clears leftover Install AAP intent flags.
+    assert.deepEqual(next.component_config.openshift_virt, wizard.component_config.openshift_virt, 'saved component configuration kept');
+    assert.deepEqual(next.component_config.rhel_register, wizard.component_config.rhel_register, 'saved component configuration kept');
+    assert.equal(next.component_config.aap.storage, wizard.component_config.aap.storage);
+    assert.equal(next.component_config.aap.install_during_bootstrap, false);
+    assert.equal(next.pre_installs?.install_aap, false);
   });
 });
 
@@ -219,7 +224,11 @@ test('the full Configure OpenShift save flow keeps the saved selection', () => {
   const next = applyQuickOperationIntent(applyQuickDraft(wizard, draft, { selection: 'hold' }), 'configure-openshift');
   assert.equal(selectionOf(next), selectionOf(wizard));
   assert.equal(optionsOf(next), optionsOf(wizard));
-  assert.deepEqual(next.component_config, wizard.component_config);
+  assert.deepEqual(next.component_config.openshift_virt, wizard.component_config.openshift_virt);
+  assert.deepEqual(next.component_config.rhel_register, wizard.component_config.rhel_register);
+  assert.equal(next.component_config.aap.storage, wizard.component_config.aap.storage);
+  assert.equal(next.component_config.aap.install_during_bootstrap, false);
+  assert.equal(next.pre_installs?.install_aap, false);
 });
 
 test('every Quick Action save flow keeps the saved selection when the user holds it', () => {

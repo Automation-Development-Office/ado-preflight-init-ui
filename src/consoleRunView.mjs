@@ -98,8 +98,17 @@ export function resolveRunView({
   const earlierConfiguration = configStale === true || draftEdited === true || detached;
 
   if (status === 'running') {
-    // Never hidden: it is executing. It is only labelled when it is not this draft's run.
-    return { mode: RUN_VIEW.running, runId, status, earlierConfiguration, reason: earlierConfiguration ? 'running-earlier-configuration' : 'running' };
+    // Never hidden: it is executing. While the same run is active, discovery /
+    // readiness form mutations must not flip "earlier configuration" — that
+    // label is for configStale or a detached run identity only.
+    const earlierWhileRunning = configStale === true || detached;
+    return {
+      mode: RUN_VIEW.running,
+      runId,
+      status,
+      earlierConfiguration: earlierWhileRunning,
+      reason: earlierWhileRunning ? 'running-earlier-configuration' : 'running'
+    };
   }
   if (!TERMINAL_RUN_STATUSES.includes(status)) {
     return { mode: RUN_VIEW.current, runId, status, earlierConfiguration: false, reason: 'no-run' };

@@ -177,21 +177,22 @@ test('wizard gaps require PAT for HTTPS Azure/Gitea hosts but not SSH', () => {
   assert.equal(gitUrlSuggestsToken('git@ssh.dev.azure.com:v3/o/p/r'), false);
   assert.equal(gitUrlSuggestsToken('https://gitea.example.test/org/repo.git'), true);
 
+  // PAT is required only when auto_push is on (documented blank-form / import default).
   const httpsGaps = wizardGitConfigGaps({
     aap: { git_url: 'https://dev.azure.com/contoso/Bootstrap/_git/bootstrap-sample' },
-    git: { token: '' }
+    git: { token: '', auto_push: true }
   });
   assert.ok(httpsGaps.includes('Git personal access token'));
 
   const sshGaps = wizardGitConfigGaps({
     aap: { git_url: 'git@ssh.dev.azure.com:v3/contoso/Bootstrap/bootstrap-sample' },
-    git: { token: '' }
+    git: { token: '', auto_push: true }
   });
   assert.equal(sshGaps.includes('Git personal access token'), false);
 
   const ok = wizardGitConfigGaps({
     aap: { git_url: 'https://dev.azure.com/contoso/Bootstrap/_git/bootstrap-sample' },
-    git: { token: TOKEN }
+    git: { token: TOKEN, auto_push: true }
   });
   assert.equal(ok.includes('Git personal access token'), false);
 });

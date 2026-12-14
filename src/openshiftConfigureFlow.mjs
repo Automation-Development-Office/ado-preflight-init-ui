@@ -2,6 +2,7 @@
 
 import { resolveSharedConnection, tokenState, TOKEN_STATE, CONNECTION_SOURCE } from './openshiftConnection.mjs';
 import { validateAppsDomain } from './appsDomain.mjs';
+import { nfsChartReadinessMissing } from './nfsCsiChartAvailability.mjs';
 
 export const OCP_CONFIGURE_TABS = [
   { id: 'general', title: 'General' },
@@ -105,7 +106,7 @@ function optionOn(source, option) {
   return (source?.component_options?.openshift || []).includes(option);
 }
 
-export function openshiftConfigureReview(source) {
+export function openshiftConfigureReview(source, helpers = {}) {
   const ocp = source?.openshift || {};
   const opts = source?.component_options?.openshift || [];
   const apps = source?.component_apps?.openshift || [];
@@ -166,15 +167,23 @@ export function openshiftConfigureReview(source) {
   if (optionOn(source, 'storage_class')) {
     lines.push(`Storage NFS: ${ocp.storage_class_nfs === false ? 'off' : 'on'}`);
     lines.push(`Storage iSCSI: ${ocp.storage_class_iscsi ? 'on' : 'off'}`);
+    if (ocp.storage_class_nfs !== false) {
+      lines.push(`NFS CSI Helm chart: ${String(ocp.nfs_driver_version || '').trim() || '(default)'}`);
+    }
   }
   if (optionOn(source, 'update_pull_secret')) {
     lines.push(`Pull secret in workflow: ${ocp.pull_secret_include_in_workflow ? 'yes' : 'no'}`);
   }
 
+  // Chart availability is NFS storage readiness — not OpenShift connection settings.
+  // Callers surface it via nfsChartReadinessIssues / configure-ocp-nfs-chart check.
+  const chartMissing = nfsChartReadinessMissing(source, helpers);
+
   return {
     lines,
     missing,
-    ready: missing.length === 0,
+    chartMissing,
+    ready: missing.length === 0 && chartMissing.length === 0,
     warnings,
     hasPlatform,
     options: opts

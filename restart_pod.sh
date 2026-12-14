@@ -500,6 +500,19 @@ main() {
     exit 1
   fi
 
+  # Core Bootstrap execution gates (NFS chart readiness framework, Step 5/6 Continue/Run,
+  # active-run sync, duplicate execution prevention). Mocked only — never starts Ansible.
+  if ! node ./scripts/check-bootstrap-execution-gates.mjs; then
+    echo "Bootstrap execution gate failed. Left the ${NAME} container running." >&2
+    exit 1
+  fi
+
+  # Gitignored tarballs must still match collections/pinned-versions.json (infra.aap_utilities 4.0.0).
+  if ! node ./scripts/verify-bundled-collections.mjs; then
+    echo "Pinned collection check failed. Run ./scripts/fetch-pinned-collections.sh (do not git add tar.gz)." >&2
+    exit 1
+  fi
+
   bash ./scripts/prepare-ado-ee-archive.sh
 
   mkdir -p docs/knowledge-sources

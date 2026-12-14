@@ -63,7 +63,7 @@ Does not invent payload keys. Unchecking with a stored username asks before stas
 <!-- help-id: git.auto_push -->
 
 ### What is it?
-Checkbox `git.auto_push` under **Advanced Git Settings → Repository Updates**. Default **on** for new configurations (`GIT_FORM_DEFAULTS.auto_push` is `true`). Imported or saved JSON with an explicit `false` stays off. Off for Hub-only / standalone AAP-tab runs by design.
+Checkbox `git.auto_push` under **Advanced Git Settings → Repository Updates**. Default **on** for new configurations (`GIT_FORM_DEFAULTS.auto_push` is `true`). Imported JSON that omits `auto_push` uses that same documented default. Explicit `false` in imported or saved JSON stays off. Off for Hub-only / standalone AAP-tab runs by design.
 
 ### What does it do?
 When true, a live bootstrap may commit and push after scaffolding. When false, work stays on the pod clone until you publish it with your own Git workflow. There is no Review & Publish panel in the current UI.

@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import {
   AAP_INSTALL_WORKFLOW_ROWS,
   bootstrapWorkflowRows,
+  extractCurrentAnsibleTask,
   markWorkflowRows
 } from '../src/controllerWorkflowCatalog.mjs';
 import { freezeWorkflowSnapshot } from '../src/consoleRunProgress.mjs';
@@ -107,6 +108,27 @@ test('Gateway route task is not mistaken for the Hub publish stage', () => {
     'failed'
   );
   assert.ok(!rows.some((r) => r.id === 'bs-hub'));
+});
+
+test('Active Install AAP retries keep aap-ready Running with current task detail', () => {
+  const retryLog = [
+    'TASK [infra.aap_utilities.aap_ocp_install : install-platform | Wait for operator to create the automation controller route] ***',
+    'FAILED - RETRYING: [localhost]: Wait for operator to create the automation controller route (58 retries left).',
+    'FAILED - RETRYING: [localhost]: Wait for operator to create the automation controller route (57 retries left).'
+  ].join('\n');
+  const info = extractCurrentAnsibleTask(retryLog);
+  assert.match(info.task, /Wait for operator to create the automation controller route/i);
+  assert.equal(info.retrying, true);
+
+  const rows = markWorkflowRows(
+    bootstrapWorkflowRows(installData, installCtx),
+    retryLog,
+    'running'
+  );
+  const ready = rows.find((r) => r.id === 'aap-ready');
+  assert.equal(ready.state, 'running');
+  assert.equal(ready.statusLabel, 'Running');
+  assert.match(ready.detail, /Retrying:.*controller route/i);
 });
 
 test('Simulation never reports AAP install stages as done', () => {
