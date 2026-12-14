@@ -141,8 +141,11 @@ test('F1: which runs carry components', () => {
 test('F1: Step 5 builds its list from the run and from the server review (static)', () => {
   const app = code('src/App.jsx');
   assert.match(app, /runCarriesComponents\(\{\s*kind: focusedKind,\s*preview: focusedReview\.preview,\s*data\s*\}\)/);
-  assert.match(app, /scopeRequirementsToRun\(\s*wizardRequirements\(requirementsData(?:,\s*nfsReadinessHelpers)?\)/);
-  assert.match(app, /scopeRequirementsToRun\(wizardRequirements\(effectiveReviewData\)/);
+  assert.match(
+    app,
+    /scopeRequirementsToRun\(\s*wizardRequirements\(requirementsData(?:,\s*\{[\s\S]*?preferredOperation[\s\S]*?\})?\)/
+  );
+  assert.match(app, /scopeRequirementsToRun\(wizardRequirements\(effectiveReviewData(?:,\s*\{[^}]*preferredOperation)?/);
   // When components run, the validated data is the same as before.
   assert.match(app, /reviewCarriesComponents\s*\?\s*applyStandaloneRun\(data\)\s*:\s*applyStandaloneRun\(setRunAapTabsOnly\(data, true\)\)/);
 });

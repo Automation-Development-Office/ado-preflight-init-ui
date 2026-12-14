@@ -291,4 +291,11 @@ test('install-openshift does not require a target platform in Step 1 gaps', () =
   );
   assert.ok(!wizardStep1Gaps(data, { preferredOperation: 'install-openshift' }).some((g) => /target platform/i.test(g)));
   assert.ok(!wizardStep1Gaps(data, { preferredOperation: 'install-aap' }).some((g) => /target platform/i.test(g)));
+  assert.ok(!wizardStep1Gaps(data, { preferredOperation: 'configure-aap' }).some((g) => /target platform/i.test(g)));
+});
+
+test('attach_aap_license does not require a target platform in Step 1 gaps', () => {
+  const data = reconcileLiveComponentSelection(applyAapExecutionMode(baseForm(), false));
+  data.pre_installs = { ...(data.pre_installs || {}), attach_aap_license: true };
+  assert.ok(!wizardStep1Gaps(data).some((g) => /target platform/i.test(g)));
 });

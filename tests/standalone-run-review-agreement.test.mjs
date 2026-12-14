@@ -265,7 +265,10 @@ test('App.jsx Step 5 builds its review data through applyStandaloneRun', () => {
   // rule, unchanged), and the same effective copy with components dropped when none run (C4
   // regression fix: no target platform is asked of a run that carries no components).
   assert.match(app, /reviewCarriesComponents\s*\?\s*applyStandaloneRun\(data\)\s*:\s*applyStandaloneRun\(setRunAapTabsOnly\(data, true\)\)/);
-  assert.match(app, /wizardRequirements\(requirementsData(?:,\s*nfsReadinessHelpers)?\)/);
+  assert.match(
+    app,
+    /wizardRequirements\(requirementsData(?:,\s*\{[\s\S]*?preferredOperation[\s\S]*?\})?\)/
+  );
 });
 
 test('no other src module re-derives standalone from an OR of the three flags', () => {

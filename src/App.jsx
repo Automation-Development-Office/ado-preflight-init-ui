@@ -1435,13 +1435,9 @@ function installAapTarget(source) {
 }
 
 function installAapRequested(source) {
-  // Full OpenShift install OR license-only attach — both need the AAP bootstrap path.
-  return installAapFullRequested(source)
-    || attachAapLicenseRequested(source)
-    || (
-      source?.component_config?.aap?.install_during_bootstrap === true
-      && !attachAapLicenseRequested(source)
-    );
+  // Operator Install AAP only. License attach is a separate operation (attachAapLicenseRequested).
+  // Never treat sticky install_during_bootstrap alone as Install AAP.
+  return installAapFullRequested(source);
 }
 
 function dedicatedHubPostgresRequested(source) {
@@ -2103,37 +2099,50 @@ function missingComponentPlatforms(source) {
 
 function wizardRequirements(source, readinessHelpers = {}) {
   const aap = source?.aap || {};
+  const preferred = readinessHelpers.preferredOperation
+    || readinessHelpers.activeQuickOperation
+    || inferPreferredOperation(source);
   // Step 1: env + target platforms. Never conflate platforms with Step 4 components.
   // Never require AAP host/auth when Not using AAP.
-  const core = [...wizardStep1Gaps(source)];
+  const core = [...wizardStep1Gaps(source, { preferredOperation: preferred })];
   missingComponentPlatforms(source).forEach(component => {
     core.push(`Platform for ${componentOptionLabels[component] || component}`);
   });
   const git = [];
   if (!String(aap.git_url || '').trim()) git.push('Git URL');
   const platform = [];
-  if (!hasConfiguredSecret(aap.vault_password)) platform.push('Vault password');
+  const seenPlatform = new Set();
+  const pushPlatform = (label) => {
+    const key = String(label || '').trim().toLowerCase();
+    if (!key || seenPlatform.has(key)) return;
+    seenPlatform.add(key);
+    platform.push(label);
+  };
+  if (!hasConfiguredSecret(aap.vault_password)) pushPlatform('Vault password');
   if (aap.enabled !== false) {
-    if (!String(aap.hostname || '').trim()) platform.push('AAP Hostname URL');
-    if (!String(aap.organization || '').trim()) platform.push('Organization Name');
+    if (!String(aap.hostname || '').trim()) pushPlatform('AAP Hostname URL');
+    if (!String(aap.organization || '').trim()) pushPlatform('Organization Name');
     if (!hasConfiguredSecret(aap.admin_password) && !hasConfiguredSecret(aap.oauth_token)) {
-      platform.push(aapControllerAuthMissingLabel());
+      pushPlatform(aapControllerAuthMissingLabel());
     }
     if (aap.galaxy_setup_enabled === true && galaxySetupTokenError(aap)) {
-      platform.push('Galaxy API token');
+      pushPlatform('Galaxy API token');
     }
   }
-  openshiftConnectionMissing(source).forEach(label => platform.push(label));
+  // Configure AAP / Install OpenShift do not require OpenShift API from saved platforms.
+  if (preferred !== 'configure-aap' && preferred !== 'install-openshift') {
+    openshiftConnectionMissing(source).forEach((label) => pushPlatform(label));
+  }
   // Redacted placeholders anywhere must never look "configured".
   // Use the same operation-aware rules as Bootstrap execution preflight.
   listRequiredSecretGaps(source, {
-    preferredOperation: inferPreferredOperation(source)
+    preferredOperation: preferred
   }).forEach((gap) => {
     const label = gap.label || gap.path;
     if (gap.path?.startsWith('git.')) {
       if (!git.includes(label)) git.push(label);
-    } else if (!platform.includes(label) && !core.includes(label)) {
-      platform.push(label);
+    } else if (!core.includes(label)) {
+      pushPlatform(label);
     }
   });
   // Step 4/5 component gaps — advisory for readiness, must not lock Step 4 nav.
@@ -6580,8 +6589,8 @@ function App() {
       allowedConfig.add('patching');
     }
 
-    // Install AAP keeps install settings without selecting AAP as a platform component.
-    if (installAapRequested(hydrated)) {
+    // Install AAP / license attach keep AAP settings without selecting AAP as a platform component.
+    if (installAapRequested(hydrated) || attachAapLicenseRequested(hydrated)) {
       allowedConfig.add('aap');
     }
 
@@ -7486,7 +7495,9 @@ function App() {
     const selectedApps = selectedComponentAppsFrom(payload);
     const selectedGroups = Array.isArray(payload.components) ? payload.components : [];
     const allowedConfig = new Set([...selectedApps, ...selectedGroups]);
-    if (installAapRequested(payload)) allowedConfig.add('aap');
+    if (installAapRequested(payload) || attachAapLicenseRequested(payload)) {
+      allowedConfig.add('aap');
+    }
     if (dedicatedHubPostgresRequested(payload)) allowedConfig.add('aap_hub_harden');
     if (selectedGroups.includes('all') || selectedGroups.includes('aws')) {
       allowedConfig.add('aws');
@@ -8040,8 +8051,9 @@ function App() {
         if (!payload.component_config.aap) payload.component_config.aap = {};
         const attachLicense = !!payload.pre_installs?.attach_aap_license;
         const fullInstall = !!payload.pre_installs?.install_aap;
-        // Never leave a sticky install flag when Install AAP / Attach license are unchecked.
-        payload.component_config.aap.install_during_bootstrap = fullInstall || attachLicense;
+        // Operator install only. License attach uses license_only / attach_aap_license —
+        // do not set install_during_bootstrap for license-only (server normalize agrees).
+        payload.component_config.aap.install_during_bootstrap = fullInstall;
         const licenseOnly = attachLicense && !fullInstall;
         payload.component_config.aap.license_only = licenseOnly;
         if (!payload.pre_installs.aap) payload.pre_installs.aap = {};
@@ -22026,8 +22038,8 @@ replace: console=tty0`}</pre>
         defaultComponentConfig('aap'),
         copy.component_config.aap || {}
       );
-      copy.component_config.aap.install_during_bootstrap = !!checked
-        || !!copy.pre_installs.attach_aap_license;
+      // Operator install only — license attach must not set install_during_bootstrap.
+      copy.component_config.aap.install_during_bootstrap = !!checked;
       if (!copy.component_apps) copy.component_apps = {};
       if (!copy.aap) copy.aap = {};
       if (checked) {
@@ -22054,7 +22066,7 @@ replace: console=tty0`}</pre>
         copy.pre_installs.aap = copy.pre_installs.aap || {};
         copy.pre_installs.aap.license_only = true;
         copy.component_config.aap.license_only = true;
-        copy.component_config.aap.install_during_bootstrap = true;
+        copy.component_config.aap.install_during_bootstrap = false;
       } else {
         // Unchecking Install AAP must not leave a leftover `aap` component that
         // still generates the Install AAP on OpenShift job template.
@@ -22506,7 +22518,11 @@ replace: console=tty0`}</pre>
         }
       }
       if (checked) {
-        copy.component_config.aap.install_during_bootstrap = true;
+        // License attach is not operator install — keep install_during_bootstrap false
+        // unless Install AAP is also selected (fullInstall path owns that flag).
+        if (!installAap) {
+          copy.component_config.aap.install_during_bootstrap = false;
+        }
         if (!copy.pre_installs.aap.license_mode || copy.pre_installs.aap.license_mode === 'none') {
           copy.pre_installs.aap.license_mode = 'rhn';
           copy.component_config.aap.license_mode = 'rhn';
@@ -31261,9 +31277,12 @@ ${vaultYaml}
               : applyStandaloneRun(setRunAapTabsOnly(data, true));
             // Same NFS helpers as Step 4 / Continue / Bootstrap — never evaluate chart
             // readiness without the live catalog (navigation must not change the answer).
-            const allIssues = Object.entries(
+                const allIssues = Object.entries(
               scopeRequirementsToRun(
-                wizardRequirements(requirementsData, nfsReadinessHelpers),
+                wizardRequirements(requirementsData, {
+                  ...nfsReadinessHelpers,
+                  preferredOperation
+                }),
                 { carriesComponents: reviewCarriesComponents }
               ) || {}
             )

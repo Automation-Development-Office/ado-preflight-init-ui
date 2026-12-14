@@ -119,14 +119,19 @@ export function applyQuickOperationIntent(wizard, action) {
   } else if (action === 'configure-aap') {
     // Day-2 Controller connection — not an Install AAP run. Clear install intent so a prior
     // Install AAP visit cannot leave engine=install-aap on a Configure AAP (or legacy) path.
-    // Step 4 OpenShift selections are untouched.
+    // Step 4 OpenShift selections are untouched. Preserve attach_aap_license / license_only.
     copy.pre_installs.install_aap = false;
+    const attachLicense = copy.pre_installs.attach_aap_license === true;
     if (copy.component_config.aap && typeof copy.component_config.aap === 'object') {
       copy.component_config.aap.install_during_bootstrap = false;
-      copy.component_config.aap.license_only = false;
+      if (attachLicense) {
+        copy.component_config.aap.license_only = true;
+      } else {
+        copy.component_config.aap.license_only = false;
+      }
     }
     if (copy.pre_installs.aap && typeof copy.pre_installs.aap === 'object') {
-      copy.pre_installs.aap.license_only = false;
+      copy.pre_installs.aap.license_only = attachLicense;
     }
     if (copy.aap.enabled === false) {
       copy.aap.enabled = true;
@@ -457,11 +462,19 @@ export function buildOperationRecap(action, source = {}, helpers = {}) {
     }
   } else if (action === 'configure-aap') {
     const hubOnly = isStandaloneRun(source);
-    lines.push('Operation: Configure AAP (day-2 Contoller / Hub / Galaxy — same ADO Bootstrap path)');
+    const licenseOnly = source?.pre_installs?.attach_aap_license === true
+      && source?.pre_installs?.install_aap !== true;
     lines.push(
-      hubOnly
-        ? 'Scope: older saved "Run AAP tabs only" setting (Hub/Galaxy/Auth) — applies to Run everything saved; a reviewed run uses the scope you choose'
-        : 'Scope: chosen on the next screen — Configure AAP only (just the AAP settings you enabled), or Run everything saved (full ADO Bootstrap)'
+      licenseOnly
+        ? 'Operation: Configure AAP — License (attach to existing AAP; no operator install)'
+        : 'Operation: Configure AAP (day-2 Contoller / Hub / Galaxy — same ADO Bootstrap path)'
+    );
+    lines.push(
+      licenseOnly
+        ? 'Scope: license activation only — no Install AAP, no core platform, no unrelated Controller apply'
+        : (hubOnly
+          ? 'Scope: older saved "Run AAP tabs only" setting (Hub/Galaxy/Auth) — applies to Run everything saved; a reviewed run uses the scope you choose'
+          : 'Scope: chosen on the next screen — Configure AAP only (just the AAP settings you enabled), or Run everything saved (full ADO Bootstrap)')
     );
     lines.push(`AAP hostname: ${source.aap?.hostname || '(empty)'}`);
     lines.push(`Version: ${aapDottedVersion(source.aap?.version) || '(empty)'}`);
@@ -615,7 +628,13 @@ export function filterReadinessForOperation(action, issues = []) {
   return list.filter((issue) => {
     const step = String(issue.step || '').toLowerCase();
     const msg = String(issue.message || '').toLowerCase();
-    if (action === 'install-aap' || action === 'configure-aap') {
+    // Configure AAP never needs OpenShift API / target-platform readiness from saved platforms.
+    if (action === 'configure-aap') {
+      if (/openshift api|target platform|^platform for /i.test(msg)) return false;
+      return step === 'aap' || step === 'platforms' || step === 'core' || step === 'setup'
+        || step === 'operation' || /aap|vault|organization|hostname|oauth|admin password/i.test(msg);
+    }
+    if (action === 'install-aap') {
       return step === 'aap' || step === 'platforms' || step === 'core' || step === 'setup'
         || /aap|vault|galaxy|hub|oauth|organization|project|admin password/.test(msg);
     }

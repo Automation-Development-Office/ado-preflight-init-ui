@@ -145,11 +145,15 @@ export function wizardStep1Gaps(data = {}, helpers = {}) {
   const preferred = helpers.preferredOperation
     || helpers.activeQuickOperation
     || null;
-  // Install OpenShift / Install AAP do not require Bootstrap target platforms.
+  // Install / Configure Quick Actions do not require Bootstrap target platforms.
+  // Configure AAP (including license-only) runs against an existing Controller.
   const installOnly = helpers.installOnly === true
     || preferred === 'install-openshift'
     || preferred === 'install-aap'
+    || preferred === 'configure-aap'
+    || preferred === 'configure-openshift'
     || data?.pre_installs?.install_aap === true
+    || data?.pre_installs?.attach_aap_license === true
     || data?.pre_installs?.openshift_agent_enabled === true
     || data?.pre_installs?.openshift_agent === true;
   if (!hasTargetPlatform(data) && !installOnly) {

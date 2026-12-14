@@ -338,6 +338,15 @@ export function isNfsChartReadinessMessage(message = '') {
  * @param {Array<{ id?: string, message?: string, step?: string }>} issues
  * @returns {typeof issues}
  */
+/** Stable identity for requirement dedupe (case / punctuation insensitive). */
+function readinessRequirementKey(message = '') {
+  return String(message || '')
+    .trim()
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .replace(/[^a-z0-9 ._-]/g, '');
+}
+
 export function dedupeReadinessIssues(issues = []) {
   const list = Array.isArray(issues) ? issues : [];
   const seenIds = new Set();
@@ -347,14 +356,14 @@ export function dedupeReadinessIssues(issues = []) {
     if (!issue || typeof issue !== 'object') continue;
     const message = String(issue.message || '').trim();
     const chart = isNfsChartReadinessMessage(message);
+    const reqKey = readinessRequirementKey(message);
     const id = chart
       ? NFS_CSI_CHART_ISSUE_ID
-      : (issue.id || (message ? `msg:${message.toLowerCase()}` : ''));
+      : (issue.id || (reqKey ? `req:${reqKey}` : ''));
     if (id && seenIds.has(id)) continue;
-    const msgKey = message.toLowerCase();
-    if (msgKey && seenMessages.has(msgKey)) continue;
+    if (reqKey && seenMessages.has(reqKey)) continue;
     if (id) seenIds.add(id);
-    if (msgKey) seenMessages.add(msgKey);
+    if (reqKey) seenMessages.add(reqKey);
     out.push(chart
       ? {
         ...issue,

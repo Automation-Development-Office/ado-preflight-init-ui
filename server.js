@@ -482,13 +482,14 @@ function installAapTarget(data) {
   return raw === 'rhel' ? 'rhel' : 'openshift';
 }
 
+/** Operator Install AAP or license attach — both keep AAP component_config. */
+function installAapOrLicenseRequested(data) {
+  return installAapFullRequested(data) || attachAapLicenseRequested(data);
+}
+
+/** Operator Install AAP only — never license-only or sticky install_during_bootstrap. */
 function installAapRequested(data) {
-  return installAapFullRequested(data)
-    || attachAapLicenseRequested(data)
-    || (
-      data?.component_config?.aap?.install_during_bootstrap === true
-      && !attachAapLicenseRequested(data)
-    );
+  return installAapFullRequested(data);
 }
 
 function aapAppExplicitlySelected(data) {
@@ -2560,7 +2561,7 @@ function hydrateSelectedComponentConfigs(data) {
     ...selectedComponentApps,
     ...(Array.isArray(data.components) ? data.components : [])
   ]);
-  if (installAapRequested(data)) allowedConfig.add('aap');
+  if (installAapOrLicenseRequested(data)) allowedConfig.add('aap');
   if (dedicatedHubPostgresRequested(data)) allowedConfig.add('aap_hub_harden');
   // Ingress option needs cert_manager config for collection scaffolding — not deploy.
   if (defaultIngressRequested(data)) allowedConfig.add('cert_manager');
@@ -2568,7 +2569,7 @@ function hydrateSelectedComponentConfigs(data) {
   if (!data.component_config) data.component_config = {};
 
   const hydrateList = new Set(selectedComponentApps);
-  if (installAapRequested(data)) hydrateList.add('aap');
+  if (installAapOrLicenseRequested(data)) hydrateList.add('aap');
   if (dedicatedHubPostgresRequested(data)) hydrateList.add('aap_hub_harden');
   if (Array.isArray(data.components) && data.components.includes('aws')) {
     hydrateList.add('aws');
@@ -5139,7 +5140,7 @@ function pruneSelectedPayload(data, selectedComponentApps) {
     ...selectedComponentApps,
     ...(Array.isArray(data.components) ? data.components : [])
   ]);
-  if (installAapRequested(data)) allowedConfig.add('aap');
+  if (installAapOrLicenseRequested(data)) allowedConfig.add('aap');
   if (
     Array.isArray(data.components)
     && (data.components.includes('all') || data.components.includes('aws'))

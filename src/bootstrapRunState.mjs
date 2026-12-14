@@ -71,16 +71,20 @@ export function emptyBootstrapPayloadRejection(rawBody, normalized = null) {
   const hasComponentWork = components.length > 0 || platforms.length > 0 || apps.length > 0;
   const hasInstallAap = data?.pre_installs?.install_aap === true
     || data?.aap?.install_aap === true;
+  // Standalone license activation is valid work without platforms or Install AAP.
+  const hasLicenseAttach = data?.pre_installs?.attach_aap_license === true
+    || data?.pre_installs?.aap?.license_only === true
+    || data?.component_config?.aap?.license_only === true;
   // Legacy: a payload that only carries the Install OpenShift flag is still accepted by the
   // server. The UI no longer offers a Bootstrap run for it (Bootstrap does not install
   // OpenShift; see bootstrapExecutionOwnership.mjs). This check is unchanged.
   const hasInstallOpenShift = data?.pre_installs?.openshift_agent_enabled === true
     || data?.pre_installs?.openshift_agent_flag === true;
 
-  if (!standalone && !hasComponentWork && !hasInstallAap && !hasInstallOpenShift) {
+  if (!standalone && !hasComponentWork && !hasInstallAap && !hasLicenseAttach && !hasInstallOpenShift) {
     return {
       error:
-        'Bootstrap configuration is incomplete: no components, platforms, Install AAP, or Install OpenShift work selected. '
+        'Bootstrap configuration is incomplete: no components, platforms, Install AAP, license attach, or Install OpenShift work selected. '
         + 'Return to Steps 1–5 and select work before Run Bootstrap.'
     };
   }

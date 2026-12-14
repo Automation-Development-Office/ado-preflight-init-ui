@@ -66,6 +66,14 @@ function scopeAndPlaybook(flags) {
       controllerApply: 'No — Controller configuration will not be applied'
     };
   }
+  if (flags.licenseAttachOnly) {
+    return {
+      executionMode: 'Using AAP',
+      bootstrapScope: 'Configure AAP — License (attach to existing AAP)',
+      playbookExecution: 'License attach only — no operator install',
+      controllerApply: 'No — unrelated Controller configuration is not applied'
+    };
+  }
   if (flags.hubUpdateCollectionOnly) {
     return {
       executionMode: 'Using AAP',

@@ -198,13 +198,14 @@ test('scope on save: the focused operation is the default and nothing is asked',
   assert.equal(result.scope.choiceMadeFor, selectionSignature(wizard));
 });
 
-test('scope on save: no competing component means no scope (today\'s behavior)', () => {
+test('scope on save: no competing component still focuses quick-only (not legacy everything-saved)', () => {
   const wizard = saved();
   wizard.components = ['openshift'];
   wizard.component_apps.provision = [];
   const result = resolveScopeOnSave({ data: wizard, action: 'configure-openshift', runScope: null });
-  assert.equal(result.scope, null);
-  assert.equal(result.reason, 'no-unrelated-components');
+  assert.equal(result.scope?.mode, 'quick-only');
+  assert.equal(result.scope?.entry, 'configure-openshift');
+  assert.equal(result.reason, 'default-focused-empty');
   assert.deepEqual(unrelatedSelectedComponents(wizard, 'configure-openshift'), []);
 });
 

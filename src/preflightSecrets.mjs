@@ -473,10 +473,13 @@ export function listRequiredSecretGaps(payload, options = {}) {
   }
 
   // Agent-based Install OpenShift does not need an existing cluster API token.
+  // Configure AAP (including license-only) targets an existing Controller — leftover
+  // OpenShift components in saved config must not require an OpenShift API token.
   const ocpNeeded = preferredOperation === 'install-aap'
     || preferredOperation === 'configure-openshift'
     || (
       preferredOperation !== 'install-openshift'
+      && preferredOperation !== 'configure-aap'
       && Array.isArray(payload?.components)
       && (payload.components.includes('openshift') || payload.components.includes('all'))
     );

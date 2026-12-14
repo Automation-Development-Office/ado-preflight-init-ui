@@ -125,7 +125,8 @@ export function runScopeChoiceNeeded({ data, action, runScope } = {}) {
  *
  * `requestedMode` is an explicit choice (for example from the Step 5 selector) and always wins
  * for SCOPE_CHOICE_ACTIONS. An earlier answer for the same selection is kept. When no component
- * competes with a chooser Quick Action there is no scope at all (today's behavior, unchanged).
+ * competes, Continue still uses focused quick-only (never legacy "everything saved"), so
+ * standalone Configure AAP license/Hub/Galaxy work gets an authoritative server review.
  *
  * @returns {{ scope: object|null, reason: string, unrelated: object[] }}
  */
@@ -148,7 +149,17 @@ export function resolveScopeOnSave({ data, action, runScope, requestedMode } = {
     };
   }
   const unrelated = unrelatedSelectedComponents(data, action);
-  if (unrelated.length === 0) return { scope: null, reason: 'no-unrelated-components', unrelated };
+  // Even with no competing Step 4 components, Configure AAP / Configure OpenShift must
+  // stay focused quick-only. A null scope used to mean "everything saved" / full Bootstrap,
+  // which made standalone license (and other AAP-tab-only) runs look like Full ADO Bootstrap
+  // and skip the authoritative server review.
+  if (unrelated.length === 0) {
+    return {
+      scope: createRunScope({ action, mode: 'quick-only', data }),
+      reason: 'default-focused-empty',
+      unrelated
+    };
+  }
   if (isRunScopeCurrent(runScope, { data, action })) return { scope: runScope, reason: 'already-answered', unrelated };
   return { scope: createRunScope({ action, mode: 'quick-only', data }), reason: 'default-focused', unrelated };
 }

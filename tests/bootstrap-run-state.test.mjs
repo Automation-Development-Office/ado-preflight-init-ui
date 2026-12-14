@@ -86,6 +86,17 @@ test('standalone hub-only with empty components is allowed by empty check', () =
   assert.equal(r, null);
 });
 
+test('license-only attach with empty components is allowed by empty check', () => {
+  const r = emptyBootstrapPayloadRejection({
+    environment: 'dev',
+    aap: { enabled: true, hostname: 'https://aap.example' },
+    pre_installs: { attach_aap_license: true, install_aap: false },
+    components: [],
+    platform: []
+  });
+  assert.equal(r, null);
+});
+
 test('accepted run snapshot has runId and fingerprint, no secrets', () => {
   const snap = buildAcceptedRunSnapshot({ data: SAMPLE, mode: 'bootstrap' });
   assert.match(snap.runId, /^run-/);
@@ -224,5 +235,5 @@ test('Install OpenShift is install-only work: the empty-payload check accepts it
     components: [],
     pre_installs: { install_aap: false, openshift_agent_enabled: false }
   });
-  assert.match(none.error, /Install AAP, or Install OpenShift/);
+  assert.match(none.error, /Install AAP.*license attach.*Install OpenShift|Install AAP, license attach, or Install OpenShift/i);
 });

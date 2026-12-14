@@ -67,15 +67,18 @@ describe('successive JSON import navigation', () => {
     const afterInstall = importReplaceOnto({}, installFile);
     assert.equal(afterInstall.pre_installs.install_aap, true);
 
-    // Old buggy path: deep-merge live wizard under the file.
+    // Buggy deep-merge can leave sticky install_during_bootstrap. Detection and
+    // normalize must not promote that alone into Install AAP (license/config path).
     const leaked = normalizeImportedOperationFlags(
       mergeProtectingSecrets(afterInstall, mergeProtectingSecrets({}, hubFile))
     );
     assert.equal(
       detectQuickOperations(leaked)[0],
-      'install-aap',
-      'documenting the old leak: mergeProtectingSecrets(live, file) kept install_during_bootstrap'
+      'configure-aap',
+      'sticky install_during_bootstrap alone must not detect Install AAP'
     );
+    assert.notEqual(leaked.pre_installs?.install_aap, true);
+    assert.equal(leaked.component_config?.aap?.install_during_bootstrap, false);
 
     const replaced = importReplaceOnto(afterInstall, hubFile);
     assert.deepEqual(detectQuickOperations(replaced), ['configure-aap']);

@@ -67,10 +67,9 @@ export function detectQuickOperations(data = {}) {
   const automationApps = selectedAutomationApps(data);
   const hasAutomation = automationApps.length > 0;
 
-  if (
-    truthy(pre.install_aap)
-    || truthy(cfgAap.install_during_bootstrap)
-  ) {
+  // Operator install only — never infer Install AAP from sticky install_during_bootstrap
+  // (license attach overlays may set that collection-facing flag).
+  if (truthy(pre.install_aap)) {
     ops.push('install-aap');
   }
 
@@ -204,7 +203,9 @@ export function normalizeImportedOperationFlags(data) {
     copy.component_config.aap = {};
   }
 
-  if (truthy(copy.pre_installs.install_aap) || truthy(copy.component_config.aap.install_during_bootstrap)) {
+  // Operator Install AAP only. Sticky install_during_bootstrap from license attach
+  // must not promote the import to Install AAP.
+  if (truthy(copy.pre_installs.install_aap)) {
     copy.pre_installs.install_aap = true;
     copy.component_config.aap.install_during_bootstrap = true;
     // Install AAP is not Contoller day-2 mode.
@@ -214,6 +215,20 @@ export function normalizeImportedOperationFlags(data) {
       copy.pre_installs.aap.install_target = copy.component_config.aap.install_target || 'openshift';
     }
     copy.component_config.aap.install_target = copy.pre_installs.aap.install_target;
+  } else if (
+    truthy(copy.pre_installs.attach_aap_license)
+    || truthy(copy.pre_installs.aap?.license_only)
+    || truthy(copy.component_config.aap.license_only)
+  ) {
+    copy.component_config.aap.install_during_bootstrap = false;
+    copy.component_config.aap.license_only = true;
+    if (!copy.pre_installs.aap) copy.pre_installs.aap = {};
+    copy.pre_installs.aap.license_only = true;
+    copy.pre_installs.attach_aap_license = true;
+  } else if (truthy(copy.component_config.aap.install_during_bootstrap)) {
+    // Orphan sticky flag without Install AAP or license — clear so it cannot
+    // reappear as Install AAP in Planned Automation.
+    copy.component_config.aap.install_during_bootstrap = false;
   }
 
   if (truthy(copy.pre_installs.openshift_agent_enabled)) {

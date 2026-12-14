@@ -27,9 +27,9 @@ export function aapEnabled(data) {
   return data?.aap?.enabled !== false;
 }
 
+/** Operator Install AAP only — never license-only via install_during_bootstrap. */
 export function installAapRequested(data) {
-  return truthy(data?.pre_installs?.install_aap)
-    || truthy(data?.component_config?.aap?.install_during_bootstrap);
+  return truthy(data?.pre_installs?.install_aap);
 }
 
 export function hubOnlyRequested(data) {

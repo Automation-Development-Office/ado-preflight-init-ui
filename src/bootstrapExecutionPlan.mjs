@@ -4,6 +4,11 @@
  * Keep generate/apply/push formulas aligned with server.js handleScaffoldingRequest.
  */
 
+import {
+  attachAapLicenseRequested,
+  installAapOperatorRequested,
+  licenseAttachOnlyRequested
+} from './aapOperationFlags.mjs';
 import { applyStandaloneRun, isStandaloneRun } from './standaloneRun.mjs';
 
 function truthy(value) {
@@ -18,9 +23,9 @@ export function aapEnabled(data) {
   return data?.aap?.enabled !== false;
 }
 
+/** Operator Install AAP only — never license-only via install_during_bootstrap. */
 export function installAapRequested(data) {
-  return truthy(data?.pre_installs?.install_aap)
-    || truthy(data?.component_config?.aap?.install_during_bootstrap);
+  return installAapOperatorRequested(data);
 }
 
 /**
@@ -46,18 +51,26 @@ export function varsOnlyRequested(data, hubOnly = hubOnlyRequested(data)) {
 
 /**
  * Live Run Bootstrap flags — same formulas as server.js when not sim/generate-only/apply-only.
+ *
+ * License-only (attach without install_aap) is standalone AAP-tab work: never Full Bootstrap
+ * and never Install AAP during bootstrap, even when install_during_bootstrap is set for the
+ * collection overlay.
  */
 export function resolveLiveBootstrapFlags(data = {}) {
   const enabled = aapEnabled(data);
-  const installAap = installAapRequested(data);
-  const configureAap = enabled && !installAap;
-  const hubUpdateCollectionOnly = hubOnlyRequested(data);
+  const installAap = installAapOperatorRequested(data);
+  const licenseOnly = licenseAttachOnlyRequested(data);
+  // License-only matches resolveRunPlan engine=standalone for tab actions.
+  const hubUpdateCollectionOnly = hubOnlyRequested(data) || licenseOnly;
+  const configureAap = enabled && !installAap && !licenseOnly;
   const varsOnly = varsOnlyRequested(data, hubUpdateCollectionOnly);
   const autoGitPush = liveAutoGitPush(data, hubUpdateCollectionOnly);
 
   return {
     aapEnabled: enabled,
     installAapDuringBootstrap: installAap,
+    licenseAttachOnly: licenseOnly,
+    attachAapLicense: attachAapLicenseRequested(data),
     configureAap,
     hubUpdateCollectionOnly,
     varsOnly,
@@ -226,7 +239,9 @@ export function buildBootstrapExecutionPlan(rawData = {}) {
 
   lines.push(`Organization: ${org}`);
 
-  if (flags.hubUpdateCollectionOnly) {
+  if (flags.licenseAttachOnly) {
+    lines.push('Bootstrap scope: Configure AAP — License (attach to existing AAP; no operator install)');
+  } else if (flags.hubUpdateCollectionOnly) {
     lines.push('Bootstrap scope: Run AAP tabs only (Hub/Galaxy/Auth) — not full Contoller scaffolding');
   } else if (flags.varsOnly) {
     lines.push('Bootstrap scope: Vars / vault files only');
@@ -329,8 +344,10 @@ export function buildBootstrapExecutionPlan(rawData = {}) {
     lines,
     hubOnly: flags.hubUpdateCollectionOnly,
     noAap: false,
-    scopeLabel: flags.hubUpdateCollectionOnly
-      ? 'Run AAP tabs only (Hub/Galaxy/Auth)'
-      : (flags.configureAap ? 'Full ADO Bootstrap' : 'Limited / no Contoller apply')
+    scopeLabel: flags.licenseAttachOnly
+      ? 'Configure AAP — License'
+      : (flags.hubUpdateCollectionOnly
+        ? 'Run AAP tabs only (Hub/Galaxy/Auth)'
+        : (flags.configureAap ? 'Full ADO Bootstrap' : 'Limited / no Contoller apply'))
   };
 }

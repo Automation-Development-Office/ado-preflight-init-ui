@@ -201,9 +201,16 @@ function aapPlannedItems(data = {}) {
   const aap = data.aap || {};
   const items = [];
   const hubOnly = isStandaloneRun(data);
+  // Operator install only — install_during_bootstrap alone is not Install AAP
+  // (collection may set it for license attach overlays).
+  const operatorInstall = truthy(data.pre_installs?.install_aap);
+  const licenseOnly = !operatorInstall && (
+    truthy(data.pre_installs?.attach_aap_license)
+    || truthy(data.pre_installs?.aap?.license_only)
+    || truthy(data.component_config?.aap?.license_only)
+  );
 
-  if (truthy(data.pre_installs?.install_aap)
-    || truthy(data.component_config?.aap?.install_during_bootstrap)) {
+  if (operatorInstall) {
     items.push(withPhase({
       id: 'install_aap',
       label: labelFor('install_aap'),
@@ -219,7 +226,8 @@ function aapPlannedItems(data = {}) {
       group: 'AAP',
       detail: ''
     }, data));
-  } else if (aap.enabled !== false) {
+  } else if (aap.enabled !== false && !licenseOnly) {
+    // License-only is standalone tab work — do not claim unrelated Controller apply.
     items.push(withPhase({
       id: 'controller_apply',
       label: labelFor('controller_apply'),
