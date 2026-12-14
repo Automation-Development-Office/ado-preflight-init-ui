@@ -10,6 +10,7 @@ import {
   bootstrapExecutionFingerprint,
   bootstrapExecutionFingerprintDigest
 } from './bootstrapConfigIdentity.mjs';
+import { payloadHasEnabledAapConfigurationWork } from './runPlan.mjs';
 import { isStandaloneRun } from './standaloneRun.mjs';
 
 export const BOOTSTRAP_STATUS = Object.freeze({
@@ -49,6 +50,8 @@ export function newBootstrapRunId() {
 /**
  * Reject Bootstrap when the body is empty or has no actionable configuration.
  * Hub/standalone-tabs-only runs may have empty components — those are allowed when flagged.
+ * Focused Configure AAP work (Hub, Galaxy, auth, license, …) is recognized via the same
+ * ACTION_DEFS the run planner uses — not via a Hub-only exception.
  */
 export function emptyBootstrapPayloadRejection(rawBody, normalized = null) {
   const body = rawBody && typeof rawBody === 'object' ? rawBody : {};
@@ -71,17 +74,33 @@ export function emptyBootstrapPayloadRejection(rawBody, normalized = null) {
   const hasComponentWork = components.length > 0 || platforms.length > 0 || apps.length > 0;
   const hasInstallAap = data?.pre_installs?.install_aap === true
     || data?.aap?.install_aap === true;
-  // Standalone license activation is valid work without platforms or Install AAP.
-  const hasLicenseAttach = data?.pre_installs?.attach_aap_license === true
-    || data?.pre_installs?.aap?.license_only === true
-    || data?.component_config?.aap?.license_only === true;
+  // Same ACTION_DEFS as resolveRunPlan: Hub publish, Galaxy, gateway auth, license, onboard, …
+  const hasAapConfigurationWork = payloadHasEnabledAapConfigurationWork(data);
+  // Focused run_scope.includeActions is the authoritative request list (e.g. controller_apply /
+  // credentials-only). Count it on the submitted body so the gate matches the reviewed plan.
+  const scopeIncludes = Array.isArray(body?.run_scope?.includeActions)
+    ? body.run_scope.includeActions.filter((id) => typeof id === 'string' && id.trim())
+    : [];
+  const hasScopedExecutableWork = scopeIncludes.some((id) => (
+    id.startsWith('aap.')
+    || id.startsWith('component:')
+    || id.startsWith('option:')
+    || id.startsWith('cluster:')
+  ));
   // Legacy: a payload that only carries the Install OpenShift flag is still accepted by the
   // server. The UI no longer offers a Bootstrap run for it (Bootstrap does not install
   // OpenShift; see bootstrapExecutionOwnership.mjs). This check is unchanged.
   const hasInstallOpenShift = data?.pre_installs?.openshift_agent_enabled === true
     || data?.pre_installs?.openshift_agent_flag === true;
 
-  if (!standalone && !hasComponentWork && !hasInstallAap && !hasLicenseAttach && !hasInstallOpenShift) {
+  if (
+    !standalone
+    && !hasComponentWork
+    && !hasInstallAap
+    && !hasAapConfigurationWork
+    && !hasScopedExecutableWork
+    && !hasInstallOpenShift
+  ) {
     return {
       error:
         'Bootstrap configuration is incomplete: no components, platforms, Install AAP, license attach, or Install OpenShift work selected. '

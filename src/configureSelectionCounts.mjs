@@ -63,7 +63,8 @@ export function listConfigureOpenShiftOperations(data = {}) {
 }
 
 /**
- * Configure AAP — only explicit Hub / Galaxy / license / tabs-only ops.
+ * Configure AAP — explicit Hub / Galaxy / auth / license / onboard / tabs-only ops.
+ * Aligns with runPlan ACTION_DEFS (same work the empty-payload gate and review recognize).
  * Never counts retained hostname/org/project or aap.enabled alone.
  */
 export function listConfigureAapOperations(data = {}) {
@@ -82,6 +83,19 @@ export function listConfigureAapOperations(data = {}) {
     || truthy(live.pre_installs?.aap?.license_only)
     || truthy(live.component_config?.aap?.license_only)) {
     ids.push('attach_aap_license');
+  }
+  const auth = aap.auth && typeof aap.auth === 'object' ? aap.auth : {};
+  if (['keycloak_oidc', 'ldap', 'keycloak_saml'].some((key) => auth[key]?.enabled === true)) {
+    ids.push('gateway_auth');
+  }
+  if (aap.onboard?.enabled === true) {
+    const tenants = Array.isArray(aap.onboard?.tenants) ? aap.onboard.tenants : [];
+    const named = tenants.filter((t) => t && (t.name || t.organization || t.org));
+    if (named.length > 0 || tenants.length > 0) ids.push('onboard');
+  }
+  if (Array.isArray(live.component_options?.aap)
+    && live.component_options.aap.includes('dedicated_hub_postgres')) {
+    ids.push('dedicated_hub_postgres');
   }
 
   return ids;

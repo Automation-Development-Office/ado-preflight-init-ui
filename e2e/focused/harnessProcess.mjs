@@ -43,7 +43,10 @@ import {
 } from '../../src/executionAcceptance.mjs';
 import { preparePayloadForExecution } from '../../src/preflightSecrets.mjs';
 import { resolveRunPlan } from '../../src/runPlan.mjs';
-import { configurationFingerprintDigest } from '../../src/bootstrapRunState.mjs';
+import {
+  configurationFingerprintDigest,
+  emptyBootstrapPayloadRejection
+} from '../../src/bootstrapRunState.mjs';
 import {
   findLatestAdoCollectionTar,
   listBundledNfsCsiChartsFromCollectionTar,
@@ -169,6 +172,17 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       // Count it as accepted by the server (the worst case for the UI): the reply never arrives.
       req.socket.destroy();
       return undefined;
+    }
+    // Same empty/incomplete gate as server.js — focused AAP Hub/Galaxy/auth/license work
+    // must pass here without unrelated components (see emptyBootstrapPayloadRejection).
+    const emptyReject = emptyBootstrapPayloadRejection(plain(body));
+    if (emptyReject) {
+      engine.refused.push({ status: 400, code: 'empty-bootstrap-payload', reason: emptyReject.error });
+      return sendJson(res, 400, {
+        status: 'failed',
+        exitCode: 2,
+        error: emptyReject.error
+      });
     }
     const prepared = prepareExecution({
       body: plain(body),

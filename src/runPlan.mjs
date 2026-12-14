@@ -377,6 +377,23 @@ export const AAP_TAB_ACTIONS = Object.freeze([
 ]);
 
 /**
+ * True when the payload enables any Configure AAP configuration action the planner
+ * recognizes (Hub publish, Galaxy setup, gateway auth, license attach, onboard, …).
+ * Used by the Bootstrap empty-payload gate so focused AAP-only work is not rejected
+ * merely because components/platforms are empty. Same ACTION_DEFS as resolveRunPlan —
+ * not a Hub-only special case.
+ */
+export function payloadHasEnabledAapConfigurationWork(data) {
+  return ACTION_DEFS.some((def) => {
+    try {
+      return def.enabled(data) === true;
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * The explicit mapping from each Quick Action to the engine operations it invokes. This is the
  * single place that says what a Quick Action means. The resolver reads `groups` and `owns` from
  * here; the rest is documentation that tests pin to resolver behavior.

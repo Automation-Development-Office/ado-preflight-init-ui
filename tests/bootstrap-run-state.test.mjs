@@ -97,6 +97,65 @@ test('license-only attach with empty components is allowed by empty check', () =
   assert.equal(r, null);
 });
 
+test('focused Hub publish flags with empty components are allowed (planner ACTION_DEFS)', () => {
+  const r = emptyBootstrapPayloadRejection({
+    environment: 'dev',
+    aap: {
+      enabled: true,
+      hostname: 'https://aap.example',
+      standalone_run: false,
+      hub_update_collection_only: false,
+      hub_publish_ado_collection: true,
+      hub_publish_preflight_collections: true,
+      hub_push_ee: true
+    },
+    components: [],
+    platform: [],
+    component_apps: { openshift: [], satellite: [] }
+  });
+  assert.equal(r, null);
+});
+
+test('focused Galaxy setup with empty components is allowed', () => {
+  const r = emptyBootstrapPayloadRejection({
+    environment: 'dev',
+    aap: {
+      enabled: true,
+      galaxy_setup_enabled: true,
+      standalone_run: false
+    },
+    components: []
+  });
+  assert.equal(r, null);
+});
+
+test('focused gateway auth with empty components is allowed', () => {
+  const r = emptyBootstrapPayloadRejection({
+    environment: 'dev',
+    aap: {
+      enabled: true,
+      auth: { keycloak_oidc: { enabled: true, client_id: 'preflight' } },
+      standalone_run: false
+    },
+    components: []
+  });
+  assert.equal(r, null);
+});
+
+test('focused run_scope.includeActions (controller_apply) with empty components is allowed', () => {
+  const r = emptyBootstrapPayloadRejection({
+    environment: 'dev',
+    aap: { enabled: true, standalone_run: false },
+    components: [],
+    run_scope: {
+      mode: 'quick-only',
+      entry: 'configure-aap',
+      includeActions: ['aap.controller_apply']
+    }
+  });
+  assert.equal(r, null);
+});
+
 test('accepted run snapshot has runId and fingerprint, no secrets', () => {
   const snap = buildAcceptedRunSnapshot({ data: SAMPLE, mode: 'bootstrap' });
   assert.match(snap.runId, /^run-/);
