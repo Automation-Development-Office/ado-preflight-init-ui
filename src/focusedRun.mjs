@@ -467,9 +467,47 @@ const PHASE_TEXT = Object.freeze({
   [RUN_PHASE.accepted]: { label: 'Accepted', detail: 'The server accepted the run. That is not a result: Bootstrap has not reported yet.', tone: 'info' },
   [RUN_PHASE.running]: { label: 'Running', detail: 'Bootstrap is running. Follow the console below.', tone: 'info' },
   [RUN_PHASE.succeeded]: { label: 'Succeeded', detail: 'Bootstrap finished with exit code 0. The review was used. To run again, review again.', tone: 'success' },
-  [RUN_PHASE.failed]: { label: 'Failed', detail: 'Bootstrap reported a failure. The review was used by this run and cannot be reused. Review and retry to start a new run.', tone: 'danger' },
-  [RUN_PHASE.unknown]: { label: 'Outcome unknown', detail: 'The connection dropped, the server restarted, or the run ended without a clear result. Do not assume nothing changed: check Git, AAP and the cluster, then review again before retrying.', tone: 'warning' }
+  [RUN_PHASE.failed]: {
+    label: 'Failed',
+    detail: 'Bootstrap reported a failure. The review was used by this run and cannot be reused. Your configuration has been preserved. Use Run AAP Bootstrap to review again and start a new execution.',
+    tone: 'danger'
+  },
+  [RUN_PHASE.unknown]: {
+    label: 'Outcome unknown',
+    detail: 'The connection dropped, the server restarted, or the run ended without a clear result. Do not assume nothing changed: check Git, AAP and the cluster. Your configuration has been preserved. Use Run AAP Bootstrap to review again before retrying.',
+    tone: 'warning'
+  }
 });
+
+/**
+ * Spent / expired / stale review: the existing Run AAP Bootstrap control stays available and
+ * initiates a fresh authoritative review on click. Do not swap the button label to "Review and
+ * retry" and do not require a browser refresh. Returns false while a run is in flight.
+ */
+export function focusedRunInitiatesFreshReview({ gate = null, phase = RUN_PHASE.none } = {}) {
+  if (!gate || gate.canRun === true || gate.next !== 'review') return false;
+  if (phase === RUN_PHASE.submitting || phase === RUN_PHASE.accepted || phase === RUN_PHASE.running) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Guidance for the Execution Summary after a spent review. Not a second primary toolbar control.
+ */
+export function focusedReviewRecoveryAction({ gate = null, phase = RUN_PHASE.none } = {}) {
+  if (!focusedRunInitiatesFreshReview({ gate, phase })) return null;
+  const terminal = phase === RUN_PHASE.failed || phase === RUN_PHASE.unknown || phase === RUN_PHASE.succeeded;
+  return {
+    label: 'Use Run AAP Bootstrap',
+    code: gate.code || '',
+    message: gate.message || '',
+    guidance: terminal
+      ? 'Your configuration has been preserved. Use Run AAP Bootstrap to review again and start a new execution. A browser refresh is not required.'
+      : 'Use Run AAP Bootstrap to review the plan again. A browser refresh is not required.',
+    prominence: 'link'
+  };
+}
 
 /** Text for the Step 6 panel. Plain strings only. */
 export function describeFocusedRun({ kind = 'legacy', review = initialReview(), gate = null, phase = RUN_PHASE.none, message = '' } = {}) {
@@ -477,6 +515,9 @@ export function describeFocusedRun({ kind = 'legacy', review = initialReview(), 
   const text = PHASE_TEXT[phase] || PHASE_TEXT[RUN_PHASE.none];
   const finished = [RUN_PHASE.succeeded, RUN_PHASE.failed, RUN_PHASE.unknown].includes(phase);
   const needsReview = phase === RUN_PHASE.none ? (gate ? !gate.canRun && gate.next === 'review' : false) : finished;
+  const recovery = focusedReviewRecoveryAction({ gate, phase });
+  const showReviewAction = needsReview || Boolean(recovery);
+  const preservedGuidance = 'Your configuration has been preserved. Use Run AAP Bootstrap to review again and start a new execution. A browser refresh is not required.';
   return {
     phase,
     phaseLabel: text.label,
@@ -488,8 +529,12 @@ export function describeFocusedRun({ kind = 'legacy', review = initialReview(), 
     currentStateLabel: phase === RUN_PHASE.none
       ? (gate && gate.canRun ? 'Not started. Reviewed and ready to run.' : 'Not started. A current review is needed first.')
       : `${text.label}.`,
-    reviewLabel: phase === RUN_PHASE.failed || phase === RUN_PHASE.unknown ? 'Review and retry' : 'Review again',
-    showReviewAction: needsReview,
-    reviewStatus: review.status
+    reviewLabel: recovery?.label || 'Use Run AAP Bootstrap',
+    showReviewAction,
+    reviewProminence: 'link',
+    reviewGuidance: recovery?.guidance
+      || (showReviewAction && (phase === RUN_PHASE.failed || phase === RUN_PHASE.unknown) ? preservedGuidance : ''),
+    reviewStatus: review.status,
+    runInitiatesFreshReview: focusedRunInitiatesFreshReview({ gate, phase })
   };
 }

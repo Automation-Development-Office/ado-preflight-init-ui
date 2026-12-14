@@ -261,7 +261,11 @@ export function buildExecutionSummary({
     detail: focused ? text(focusedInfo.detail) : '',
     message: focused ? text(focusedInfo.message) : '',
     review: focused && focusedInfo.showReviewAction
-      ? { label: focusedInfo.reviewLabel }
+      ? {
+        label: focusedInfo.reviewLabel,
+        prominence: focusedInfo.reviewProminence === 'primary' ? 'primary' : 'link',
+        guidance: text(focusedInfo.reviewGuidance)
+      }
       : null
   };
 }

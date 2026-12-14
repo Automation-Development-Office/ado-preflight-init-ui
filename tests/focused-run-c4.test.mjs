@@ -31,6 +31,8 @@ import {
   buildReviewRequestBody,
   classifyBootstrapResponse,
   describeFocusedRun,
+  focusedReviewRecoveryAction,
+  focusedRunInitiatesFreshReview,
   focusedRunPhase,
   initialReview,
   leaveOutOffers,
@@ -733,20 +735,36 @@ test('a result that belongs to a different run is never shown as this run\'s out
   );
 });
 
-test('describeFocusedRun: failed and unknown runs offer Review and retry; success and running do not; text never claims success early', () => {
+test('describeFocusedRun: failed and unknown keep Run available via fresh-review; success and running do not; text never claims success early', () => {
   const gate = { canRun: false, code: 'spent', message: 'used', next: 'review' };
   const info = (phase) => describeFocusedRun({ kind: 'focused', review: { ...initialReview(), status: REVIEW_STATUS.spent }, gate, phase });
-  assert.equal(info(RUN_PHASE.failed).reviewLabel, 'Review and retry');
+  assert.equal(info(RUN_PHASE.failed).runInitiatesFreshReview, true);
   assert.equal(info(RUN_PHASE.failed).showReviewAction, true);
+  assert.equal(info(RUN_PHASE.failed).reviewProminence, 'link');
+  assert.match(info(RUN_PHASE.failed).reviewGuidance, /Run AAP Bootstrap/i);
   assert.equal(info(RUN_PHASE.unknown).showReviewAction, true);
   assert.match(info(RUN_PHASE.unknown).detail, /Do not assume nothing changed/);
   assert.equal(info(RUN_PHASE.accepted).showReviewAction, false);
+  assert.equal(info(RUN_PHASE.accepted).runInitiatesFreshReview, false);
   assert.equal(info(RUN_PHASE.running).showReviewAction, false);
   assert.doesNotMatch(info(RUN_PHASE.accepted).detail + info(RUN_PHASE.accepted).phaseLabel, /succe|complete|done/i);
   assert.match(info(RUN_PHASE.accepted).detail, /not a result/);
   assert.equal(info(RUN_PHASE.succeeded).tone, 'success');
   assert.equal(info(RUN_PHASE.failed).tone, 'danger');
   assert.equal(describeFocusedRun({ kind: 'legacy' }), null);
+});
+
+test('focusedRunInitiatesFreshReview: spent review keeps Run AAP Bootstrap (no Review-and-retry label swap)', () => {
+  const spentGate = { canRun: false, code: 'spent', message: 'used', next: 'review' };
+  assert.equal(focusedRunInitiatesFreshReview({ gate: spentGate, phase: RUN_PHASE.failed }), true);
+  assert.equal(focusedRunInitiatesFreshReview({ gate: spentGate, phase: RUN_PHASE.succeeded }), true);
+  assert.equal(focusedRunInitiatesFreshReview({ gate: spentGate, phase: RUN_PHASE.running }), false);
+  const recovery = focusedReviewRecoveryAction({ gate: spentGate, phase: RUN_PHASE.failed });
+  assert.match(recovery.label, /Run AAP Bootstrap/i);
+  assert.equal(recovery.prominence, 'link');
+  assert.match(recovery.guidance, /preserved/i);
+  assert.equal(focusedReviewRecoveryAction({ gate: { canRun: true, next: null }, phase: RUN_PHASE.none }), null);
+  assert.equal(focusedReviewRecoveryAction({ gate: { canRun: false, next: 'wait', code: 'submitting' }, phase: RUN_PHASE.submitting }), null);
 });
 
 test('a failed focused run needs a fresh review: the spent review blocks Run and a new preview issues a new token', () => {
@@ -869,6 +887,10 @@ test('App.jsx: Step 5 uses the server review for focused scopes and keeps the cl
   assert.match(app, /fetch\('\/api\/run-plan\/preview'/);
   assert.match(app, /fetch\('\/api\/run-plan\/verify-review'/);
   assert.match(app, /onReviewAgain=\{reviewFocusedRunAgain\}/);
+  assert.match(app, /focusedRunInitiatesFreshReview/);
+  assert.match(app, /runNeedsFreshReview/);
+  assert.doesNotMatch(app, /focused-run-review-primary/);
+  assert.match(app, /data-testid="assistant-run-bootstrap"/);
   assert.match(app, /<ExecutionSummary/);
   assert.match(app, /<LeaveOutSavedActions/);
   // The Quick Action origin and tab are not touched by the review.

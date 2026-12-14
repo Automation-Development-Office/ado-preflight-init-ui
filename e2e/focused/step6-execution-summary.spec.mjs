@@ -187,7 +187,7 @@ test('failed: danger state, review and retry, run id kept', async ({ page }) => 
   const card = summary(page);
   await expect(card).toHaveAttribute('data-phase', 'failed', { timeout: 15_000 });
   await expect(card.getByTestId('execution-summary-state')).toHaveText(/Failed/);
-  await expect(card.getByTestId('focused-run-review')).toHaveText(/Review and retry/);
+  await expect(card.getByTestId('focused-run-review')).toHaveText(/Run AAP Bootstrap/i);
   await expect(card.getByTestId('execution-summary-run-id')).toBeVisible();
   await page.screenshot(shots('step6summary-failed'));
 });
@@ -204,7 +204,7 @@ test('unknown outcome: warns, never success, no invented run id', async ({ page 
   await expect(card).not.toContainText(/Succeeded/);
   await expect(card.getByTestId('focused-run-detail')).toContainText(/Do not assume nothing changed/i);
   await expect(card.getByTestId('execution-summary-run-id')).toHaveCount(0);
-  await expect(card.getByTestId('focused-run-review')).toHaveText(/Review and retry/);
+  await expect(card.getByTestId('focused-run-review')).toHaveText(/Run AAP Bootstrap/i);
   await page.screenshot(shots('step6summary-unknown'));
 });
 
@@ -277,7 +277,9 @@ test('stale review: the summary asks for a new review and shows no plan', async 
   await expect(card.getByTestId('execution-summary-included')).toHaveCount(0);
   await expect(card.getByTestId('execution-summary-operation')).toHaveCount(0);
   await expect(card.getByTestId('focused-run-review')).toBeVisible();
-  await expect(runButton(page)).toBeDisabled();
+  // Spent/stale review: Run AAP Bootstrap stays enabled and starts a fresh review.
+  await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).toHaveText(/Run/i);
 });
 
 test('narrow viewport: one column, no horizontal overflow, card above Workflow Progress', async ({ page }) => {

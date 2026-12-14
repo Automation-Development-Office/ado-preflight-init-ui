@@ -1887,6 +1887,14 @@ form.ado-init-column-form.pf-v6-c-form {
   color: #6a6e73;
 }
 
+.ado-exec-summary-recovery {
+  margin-top: 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
 .ado-exec-summary-playbooks {
   margin-top: 12px;
 }

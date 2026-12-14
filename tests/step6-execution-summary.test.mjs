@@ -58,8 +58,12 @@ const readyReview = (body) => ({ ...initialReview(), status: REVIEW_STATUS.ready
 const spentReview = (body) => ({ ...initialReview(), status: REVIEW_STATUS.spent, preview: body });
 const gate = (canRun, next = 'review') => ({ canRun, next, message: canRun ? '' : 'Review needed.' });
 
-function focusedModel({ review, phase = RUN_PHASE.none, canRun = true, status = 'idle', run = {}, rows = [], chips = [], data = saved(), message = '' }) {
-  const focusedInfo = describeFocusedRun({ kind: 'focused', review, gate: gate(canRun), phase, message });
+function focusedModel({ review, phase = RUN_PHASE.none, canRun, status = 'idle', run = {}, rows = [], chips = [], data = saved(), message = '' }) {
+  // Spent / stale reviews block Run in production; default the gate to match unless the caller overrides.
+  const spentLike = review?.status === REVIEW_STATUS.spent || review?.status === REVIEW_STATUS.stale
+    || review?.status === REVIEW_STATUS.expired || review?.status === REVIEW_STATUS.unknown;
+  const effectiveCanRun = canRun !== undefined ? canRun : !spentLike;
+  const focusedInfo = describeFocusedRun({ kind: 'focused', review, gate: gate(effectiveCanRun), phase, message });
   return buildExecutionSummary({
     kind: 'focused',
     focusedInfo,
@@ -208,7 +212,9 @@ test('failed: danger tone, stopped-at phase, review and retry offered', () => {
   assert.equal(model.stateLabel, 'Failed');
   assert.equal(model.tone, 'danger');
   assert.deepEqual(model.phaseRow, { label: 'Stopped at', value: 'Apply Controller objects' });
-  assert.equal(model.review.label, 'Review and retry');
+  assert.match(model.review.label, /Run AAP Bootstrap/i);
+  assert.equal(model.review.prominence, 'link');
+  assert.match(model.review.guidance, /preserved/i);
 });
 
 test('unknown outcome: never success, warns, offers review and retry, no invented run id', () => {
@@ -218,7 +224,8 @@ test('unknown outcome: never success, warns, offers review and retry, no invente
   assert.equal(model.tone, 'warning');
   assert.match(model.detail, /Do not assume nothing changed/);
   assert.equal(model.run, null);
-  assert.equal(model.review.label, 'Review and retry');
+  assert.match(model.review.label, /Run AAP Bootstrap/i);
+  assert.equal(model.review.prominence, 'link');
 });
 
 test('submitting: an id from an earlier run is not shown', () => {

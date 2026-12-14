@@ -106,8 +106,9 @@ test('scenario 1: Configure AAP, Galaxy, Review, Quick Action only, Step 6 Run e
   await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
   await expect(panel(page)).toHaveAttribute('data-phase', 'succeeded', { timeout: 15_000 });
   await page.screenshot(shots('scenario1-step6-succeeded'));
-  // The review was used: Run is blocked until a new review.
-  await expect(runButton(page)).toBeDisabled();
+  // Spent review: Run AAP Bootstrap stays enabled and starts a fresh review (no refresh).
+  await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).toHaveText(/Run/i);
 });
 
 test('scenario 2: Step 4 VM, VM-only scope, Step 6 Run includes the VM and its Controller dependency and excludes Galaxy', async ({ page }) => {
@@ -163,7 +164,7 @@ test('legacy wizard run: no scope means no review, no run_scope and no token', a
   expect(state.previews).toBe(0);
 });
 
-test('failed run: Review and retry returns to Step 5, a fresh review is required, and nothing retries by itself', async ({ page }) => {
+test('failed run: Run AAP Bootstrap returns to Step 5 for a fresh review; nothing retries by itself', async ({ page }) => {
   await importFixture(page);
   await quickActionOnlyToReview(page);
   await toStep6(page);
@@ -171,22 +172,52 @@ test('failed run: Review and retry returns to Step 5, a fresh review is required
   await expect.poll(async () => (await harness.state()).accepted.length).toBe(1);
   await harness.control('outcome', { outcome: 'failed', exitCode: 2 });
   await expect(panel(page)).toHaveAttribute('data-phase', 'failed', { timeout: 15_000 });
-  await expect(page.getByTestId('focused-run-review')).toHaveText(/Review and retry/);
-  await expect(runButton(page)).toBeDisabled();
+  await expect(page.getByTestId('focused-run-review')).toHaveText(/Run AAP Bootstrap/i);
+  // Existing Run control stays enabled — initiates fresh review (no new retry button).
+  await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).toHaveText(/Run/i);
+  await expect(page.getByTestId('focused-run-recovery-guidance')).toContainText(/preserved/i);
   await page.screenshot(shots('failed-step6'));
   // Nothing re-sent on its own.
   await page.waitForTimeout(2500);
   expect((await harness.state()).requests).toHaveLength(1);
 
   const previewsBefore = (await harness.state()).previews;
-  await page.getByTestId('focused-run-review').click();
+  await runButton(page).click();
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
   expect((await harness.state()).previews).toBe(previewsBefore + 1);
   await harness.control('outcome', { outcome: 'idle' });
   await toStep6(page);
+  await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).toHaveText(/Run/i);
   await runButton(page).click();
   await expect.poll(async () => (await harness.state()).accepted.length).toBe(2);
   expect((await harness.state()).requests).toHaveLength(2);
+});
+
+test('failed then failed again: second Run → fresh review still works without refresh', async ({ page }) => {
+  await importFixture(page);
+  await quickActionOnlyToReview(page);
+  await toStep6(page);
+  await runButton(page).click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(1);
+  await harness.control('outcome', { outcome: 'failed', exitCode: 2 });
+  await expect(runButton(page)).toBeEnabled({ timeout: 15_000 });
+  await expect(runButton(page)).toHaveText(/Run/i);
+  await runButton(page).click();
+  await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
+  await harness.control('outcome', { outcome: 'idle' });
+  await toStep6(page);
+  await runButton(page).click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(2);
+  await harness.control('outcome', { outcome: 'failed', exitCode: 2 });
+  await expect(runButton(page)).toBeEnabled({ timeout: 15_000 });
+  await runButton(page).click();
+  await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
+  await harness.control('outcome', { outcome: 'idle' });
+  await toStep6(page);
+  await runButton(page).click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(3);
 });
 
 test('busy: the run is not accepted, the review stays valid, and the same review runs when the server is free', async ({ page }) => {
@@ -222,13 +253,16 @@ test('stale review: a change that is part of the plan blocks Run until Step 5 re
   const verbosity = page.locator('select').filter({ hasText: /\b[0-5]\b|Verbose|Normal/i }).first();
   await verbosity.selectOption({ index: 2 });
   await expect(panel(page)).toContainText(/review again|changed/i, { timeout: 10_000 });
-  await expect(runButton(page)).toBeDisabled();
+  // Run stays labeled Run and initiates a fresh review (no refresh / dead control).
+  await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).toHaveText(/Run/i);
   expect((await harness.state()).accepted).toHaveLength(0);
   await page.screenshot(shots('stale-step6'));
-  await page.getByTestId('focused-run-review').click();
+  await runButton(page).click();
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
   await toStep6(page);
   await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).toHaveText(/Run/i);
 });
 
 test('server restart: the old review is refused and the user is sent to review again, nothing starts', async ({ page }) => {
@@ -238,7 +272,8 @@ test('server restart: the old review is refused and the user is sent to review a
   await harness.control('restart');
   await runButton(page).click();
   await expect(panel(page)).toContainText(/review/i, { timeout: 10_000 });
-  await expect(runButton(page)).toBeDisabled();
+  await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).toHaveText(/Run/i);
   const state = await harness.state();
   expect(state.accepted).toHaveLength(0);
   expect(state.refused.length).toBe(1);
@@ -260,14 +295,15 @@ test('lost connection: the outcome is unknown, never success, and nothing is re-
   await expect(panel(page)).toHaveAttribute('data-phase', 'unknown', { timeout: 15_000 });
   await expect(panel(page)).toContainText(/Outcome unknown/i);
   await expect(panel(page)).toContainText(/Do not assume nothing changed/i);
-  await expect(runButton(page)).toBeDisabled();
-  await expect(page.getByTestId('focused-run-review')).toHaveText(/Review and retry/);
+  await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).toHaveText(/Run/i);
+  await expect(page.getByTestId('focused-run-review')).toHaveText(/Run AAP Bootstrap/i);
   await page.waitForTimeout(2500);
   expect(attempts).toBe(1);
   await page.screenshot(shots('lost-step6'));
 });
 
-test('expiry: an expired review blocks Run and is never reused', async ({ page }) => {
+test('expiry: an expired review is never reused; Run starts a fresh review', async ({ page }) => {
   await page.clock.install();
   await importFixture(page);
   await quickActionOnlyToReview(page);
@@ -275,7 +311,8 @@ test('expiry: an expired review blocks Run and is never reused', async ({ page }
   await expect(runButton(page)).toBeEnabled();
   await page.clock.fastForward(40_000);
   await expect(panel(page)).toContainText(/expired/i, { timeout: 10_000 });
-  await expect(runButton(page)).toBeDisabled();
+  await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).toHaveText(/Run/i);
   expect((await harness.state()).requests).toHaveLength(0);
   await page.screenshot(shots('expired-step6'));
 });

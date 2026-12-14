@@ -153,9 +153,20 @@ export default function ExecutionSummary({ model, onReview = null, onEditOperati
       {model.detail ? <div className="ado-exec-summary-line" data-testid="focused-run-detail">{model.detail}</div> : null}
       {model.message ? <div className="ado-exec-summary-line" data-testid="focused-run-message">{model.message}</div> : null}
       {model.review && onReview ? (
-        <Button type="button" variant="link" isInline onClick={onReview} data-testid="focused-run-review">
-          {model.review.label}
-        </Button>
+        <div className="ado-exec-summary-recovery" data-testid="focused-run-recovery">
+          {model.review.guidance ? (
+            <div className="ado-exec-summary-line" data-testid="focused-run-recovery-guidance">{model.review.guidance}</div>
+          ) : null}
+          <Button
+            type="button"
+            variant={model.review.prominence === 'primary' ? 'primary' : 'link'}
+            isInline={model.review.prominence !== 'primary'}
+            onClick={onReview}
+            data-testid="focused-run-review"
+          >
+            {model.review.label}
+          </Button>
+        </div>
       ) : null}
     </section>
   );

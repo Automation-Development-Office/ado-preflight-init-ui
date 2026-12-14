@@ -202,6 +202,11 @@ import {
 } from './openshiftConnection.mjs';
 import { openshiftConnectionFingerprint } from './openshiftConnectionTest.mjs';
 import { OPENSHIFT_TOKEN_HELP } from './openshiftTokenHelp.mjs';
+import {
+  buildAapOauthTokenUrl,
+  buildGalaxyApiTokenUrl,
+  galaxyApiTokenRequired
+} from './aapTokenAcquisition.mjs';
 import ShellCommandBlock from './ShellCommandBlock.jsx';
 import OpenShiftGenerateTokenModal from './OpenShiftGenerateTokenModal.jsx';
 import {
@@ -213,6 +218,8 @@ import {
   buildReviewRequestBody,
   classifyBootstrapResponse,
   describeFocusedRun,
+  focusedReviewRecoveryAction,
+  focusedRunInitiatesFreshReview,
   focusedRunPhase,
   initialReview,
   leaveOutOffers,
@@ -4030,6 +4037,35 @@ function App() {
                   Preferred for Contoller API access. Admin credentials alone still work for
                   supported Contoller operations on an existing AAP.
                 </div>
+                {(() => {
+                  const oauthLink = buildAapOauthTokenUrl({
+                    hostname: data.aap?.hostname,
+                    version: data.aap?.version
+                  });
+                  return (
+                    <div style={{ marginTop: '8px' }} data-testid="aap-oauth-token-acquisition">
+                      {oauthLink?.url ? (
+                        <a
+                          href={oauthLink.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          data-testid="get-aap-oauth-token"
+                        >
+                          {oauthLink.label}
+                        </a>
+                      ) : (
+                        <span style={{ color: mutedTextColor, fontSize: '12px' }}>
+                          Enter the AAP hostname above to open token management.
+                        </span>
+                      )}
+                      {oauthLink?.instruction ? (
+                        <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
+                          {oauthLink.instruction}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })()}
               </FormGroup>
               {authMissing && tokenPreferredRequired && (
                 <div className="ado-field-error" role="alert">{aapControllerAuthMissingLabel()} is required.</div>
@@ -10661,7 +10697,11 @@ function App() {
   }, [initStep, focusedGate.needsVerify, focusedRequestKeyNow, focusedReview.key]);
 
   const reviewFocusedRunAgain = () => {
+    // Clear the spent/expired review immediately so Run is never left as a dead control while
+    // Step 5 loads a fresh authoritative preview. Never auto-starts Bootstrap.
     setFocusedRunNote('');
+    setFocusedAcceptedRunId(null);
+    setFocusedReview((prev) => reduceReview(prev, { type: 'reset' }));
     setFocusedReviewNonce((n) => n + 1);
     if (initStep !== 'review') goInit('review');
   };
@@ -30071,8 +30111,8 @@ ${vaultYaml}
                         </div>
                         <FormGroup
                           label="Hub / Galaxy API token"
-                          isRequired={data.aap.galaxy_setup_enabled === true && !String(data.aap.galaxy_hub_token || '').trim()}
-                          helperText="Required when Galaxy setup is on, unless each enabled Galaxy credential has its own token. Separate from Contoller OAuth."
+                          isRequired={galaxyApiTokenRequired(data.aap)}
+                          helperText="Required only when Galaxy credential setup is enabled and no per-credential token is set. Not required for Hub EE push or Controller OAuth-only operations. Separate from Contoller OAuth."
                           style={{ marginBottom: '14px' }}
                         >
                           <div style={{ display: 'flex', gap: '8px' }}>
@@ -30080,12 +30120,44 @@ ${vaultYaml}
                               type={showAapGalaxyHubToken ? 'text' : 'password'}
                               value={data.aap.galaxy_hub_token}
                               onChange={(_, v) => set('aap.galaxy_hub_token', v)}
-                              placeholder="Hub API token (separate from Controller OAuth)"
+                              placeholder="Enter Galaxy API token"
                             />
                             <Button variant="secondary" onClick={() => toggleSecretRevealed('aapGalaxy', setShowAapGalaxyHubToken, showAapGalaxyHubToken)}>
                               {showAapGalaxyHubToken ? 'Hide' : 'Show'}
                             </Button>
                           </div>
+                          {(() => {
+                            const galaxyLink = buildGalaxyApiTokenUrl({
+                              hubHostname: data.aap?.hub_hostname || galaxyHubHostnameForCredentials(data.aap),
+                              aapHostname: data.aap?.hostname,
+                              version: data.aap?.version
+                            });
+                            return (
+                              <div style={{ marginTop: '8px' }} data-testid="galaxy-api-token-acquisition">
+                                {galaxyLink?.url ? (
+                                  <a
+                                    href={galaxyLink.url}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    data-testid="get-galaxy-api-token"
+                                  >
+                                    {galaxyLink.label}
+                                  </a>
+                                ) : (
+                                  <span style={{ color: mutedTextColor, fontSize: '12px' }}>
+                                    {galaxyLink?.kind === 'community-galaxy'
+                                      ? 'No Hub API token required for community Galaxy anonymous pulls.'
+                                      : 'Enter Hub or AAP hostname to open Galaxy API token management.'}
+                                  </span>
+                                )}
+                                {galaxyLink?.instruction ? (
+                                  <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
+                                    {galaxyLink.instruction}
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          })()}
                         </FormGroup>
                         <FormGroup label="Galaxy / Hub credentials">
                           <p style={{ color: mutedTextColor, marginTop: 0, marginBottom: '8px' }}>
@@ -32557,24 +32629,40 @@ ${vaultYaml}
                       data,
                       preferredOperation
                     });
+                    // Spent review: keep Run AAP Bootstrap enabled; click starts a fresh review.
+                    const runNeedsFreshReview = focusedKind !== 'legacy'
+                      && focusedRunInitiatesFreshReview({ gate: focusedGate, phase: focusedPhase });
                     // A focused scope can only run Bootstrap itself, with a current server review.
                     let focusedPrimaryBlock = null;
                     if (focusedKind !== 'legacy' && primary.phase !== STEP6_PRIMARY.running) {
-                      if (primary.phase === STEP6_PRIMARY.run_bootstrap) {
-                        focusedPrimaryBlock = focusedGate.canRun ? null : focusedGate.message;
+                      if (primary.phase === STEP6_PRIMARY.run_bootstrap || runNeedsFreshReview) {
+                        focusedPrimaryBlock = (focusedGate.canRun || runNeedsFreshReview)
+                          ? null
+                          : focusedGate.message;
                       } else if (primary.phase === STEP6_PRIMARY.run_simulation) {
                         focusedPrimaryBlock = SIMULATION_FOCUSED_MESSAGE;
-                      } else {
+                      } else if (!runNeedsFreshReview) {
                         focusedPrimaryBlock = COMPONENT_RUN_FOCUSED_MESSAGE;
                       }
                     }
                     const chartPrimaryBlock = (
                       primary.phase === STEP6_PRIMARY.run_bootstrap
                       || primary.phase === STEP6_PRIMARY.run_simulation
+                      || runNeedsFreshReview
                     ) && nfsChartGateActive
                       ? nfsChartBlocking[0]
                       : null;
+                    // After a focused success, Step 6 may offer Launch Workflow — keep Run AAP
+                    // Bootstrap when a fresh review is required so retry never needs a refresh.
+                    const primaryLabel = runNeedsFreshReview
+                      ? (resolveBootstrapOperationLabels({ data, preferredOperation }).bootstrapButtonLabel
+                        || 'Run AAP Bootstrap')
+                      : primary.label;
                     const onPrimary = () => {
+                      if (runNeedsFreshReview) {
+                        reviewFocusedRunAgain();
+                        return;
+                      }
                       if (
                         primary.phase === STEP6_PRIMARY.run_playbooks
                         || primary.phase === STEP6_PRIMARY.run_playbooks_again
@@ -32597,29 +32685,39 @@ ${vaultYaml}
                         );
                       });
                     };
+                    const primaryDisabled = primary.phase === STEP6_PRIMARY.running
+                      || (
+                        !runNeedsFreshReview && (
+                          primary.disabled
+                          || Boolean(focusedPrimaryBlock)
+                          || Boolean(chartPrimaryBlock)
+                        )
+                      )
+                      || Boolean(runNeedsFreshReview && chartPrimaryBlock)
+                      || legacyRunHistory
+                      || bootstrapSubmitBusy
+                      || aapInstallDiscovery.busy === true;
+                    const recoveryHint = runNeedsFreshReview
+                      ? (focusedReviewRecoveryAction({ gate: focusedGate, phase: focusedPhase })?.guidance
+                        || 'Your configuration has been preserved. Run starts a fresh review before the next execution.')
+                      : '';
                     return (
                       <Button
                         id="assistant-run-bootstrap"
                         variant="primary"
+                        data-testid="assistant-run-bootstrap"
                         onClick={onPrimary}
-                        isDisabled={
-                          primary.disabled
-                          || Boolean(focusedPrimaryBlock)
-                          || Boolean(chartPrimaryBlock)
-                          || legacyRunHistory
-                          || bootstrapSubmitBusy
-                          || aapInstallDiscovery.busy === true
-                        }
+                        isDisabled={primaryDisabled}
                         title={
                           legacyRunHistory
                             ? 'You are viewing a previous run. Go back to the current configuration to run it.'
                             : (bootstrapSubmitBusy || aapInstallDiscovery.busy
                               ? 'Discovery or admission is in progress. Wait before clicking Run again.'
-                              : (chartPrimaryBlock || focusedPrimaryBlock || primary.title))
+                              : (recoveryHint || chartPrimaryBlock || focusedPrimaryBlock || primary.title))
                         }
                         style={{ borderRadius: '18px', fontWeight: 600 }}
                       >
-                        {primary.label}
+                        {primaryLabel}
                       </Button>
                     );
                   })()}
