@@ -84,17 +84,28 @@ test('Galaxy token is not required for Hub publish when OAuth is set', () => {
   assert.equal(result.missing.some((m) => /galaxy/i.test(m.label)), false);
 });
 
-test('EE push ready with inherited Hub host and source image', () => {
+test('EE push ready with inherited Hub host, source image, and admin credentials', () => {
   const result = evaluateConfigureAapHubReadiness(form({
-    hub_push_ee: true
+    hub_push_ee: true,
+    admin_password: 'admin-secret'
   }));
   assert.equal(result.applicable, true);
   assert.equal(result.ready, true);
 });
 
+test('EE push incomplete when administrator credentials unavailable for registry auth', () => {
+  const result = evaluateConfigureAapHubReadiness(form({
+    hub_push_ee: true,
+    admin_password: ''
+  }));
+  assert.equal(result.ready, false);
+  assert.ok(result.missing.some((m) => /container registry authentication/i.test(m.label)));
+});
+
 test('EE push incomplete when source image missing', () => {
   const result = evaluateConfigureAapHubReadiness(form({
     hub_push_ee: true,
+    admin_password: 'admin-secret',
     hub_ee_source_image: ''
   }));
   assert.equal(result.ready, false);

@@ -13135,16 +13135,13 @@ async function runScaffoldingRequest(req, res, options = {}) {
       selection: 'strict'
     });
     const includedOperationIds = (admissionPlan.included || []).map((op) => op.id);
-    const registryAck = body?.registry_credential_acknowledged === true;
-    const registryAckFingerprint = String(body?.registry_credential_ack_fingerprint || '').trim();
+    // Acknowledgment fields are accepted for older clients but ignored — registry
+    // auth is resolved as admin reuse vs custom credentials.
     const registryAdmission = evaluateRegistryCredentialAdmission(data?.aap || {}, {
-      acknowledged: registryAck,
-      ackFingerprint: registryAckFingerprint,
       includedOperationIds
     });
     data = preparePayloadForExecution(data);
     stripUnusedRegistryCredentialForExecution(data, {
-      allowSuspicious: registryAck && registryAckFingerprint === registryAdmission.fingerprint,
       includedOperationIds
     });
     if (!simulationRequested) {
@@ -13190,13 +13187,13 @@ async function runScaffoldingRequest(req, res, options = {}) {
       }
 
       if (registryAdmission.block) {
-        event('Bootstrap failed: ambiguous registry credential matches OAuth/Galaxy token');
+        event(`Bootstrap failed: registry authentication unsatisfied (${registryAdmission.code || 'unsatisfied'})`);
         return res.status(400).json({
           status: 'failed',
           exitCode: 2,
-          code: registryAdmission.code || 'registry-credential-ambiguous',
+          code: registryAdmission.code || 'registry-credential-unsatisfied',
           error: registryAdmission.message,
-          // Non-secret fingerprint so the UI can bind acknowledgment to this payload.
+          registry_auth_mode: registryAdmission.mode || '',
           registry_credential_ack_fingerprint: registryAdmission.fingerprint
         });
       }

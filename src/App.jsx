@@ -227,15 +227,16 @@ import {
   galaxyApiTokenRequired
 } from './aapTokenAcquisition.mjs';
 import {
-  detectSuspiciousRegistryPassword,
   evaluateRegistryCredentialAdmission,
   galaxyCompatibilityFingerprint,
   galaxyTokenSatisfied,
   isGalaxyInheritEligible,
-  REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL,
+  REGISTRY_AUTH_MODE,
+  REGISTRY_CREDENTIAL_GAP_LABEL,
   registryAuthenticationRequiredForExecution,
   registryCredentialAdmissionGap,
-  registryCredentialAckFingerprint as computeRegistryCredentialAckFingerprint,
+  resolveRegistryAuthMode,
+  resolveRegistryAuthentication,
   resolveEffectiveGalaxyToken
 } from './aapSharedToken.mjs';
 import { evaluateConfigureAapHubReadiness } from './configureAapHubReadiness.mjs';
@@ -1953,6 +1954,7 @@ const buildDefaultContainerRegistryCredential = (org = 'ADO', hostname = '') => 
     enabled: true,
     name: `${prefix}-EE`,
     credential_type: 'Container Registry',
+    auth_mode: REGISTRY_AUTH_MODE.ADMIN,
     host: base || '',
     username: '',
     password: '',
@@ -2158,13 +2160,11 @@ function wizardRequirements(source, readinessHelpers = {}) {
       ? []
       : (aap.hub_push_ee === true ? ['aap.hub_push_ee'] : []);
     const registryAdmission = evaluateRegistryCredentialAdmission(aap, {
-      includedOperationIds: registryConsumingIds,
-      acknowledged: readinessHelpers.registryCredentialAcknowledged === true,
-      ackFingerprint: readinessHelpers.registryCredentialAckFingerprint || ''
+      includedOperationIds: registryConsumingIds
     });
     if (registryAdmission.block) {
       const gap = registryCredentialAdmissionGap(registryAdmission, aap);
-      pushPlatform(gap?.label || REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL);
+      pushPlatform(gap?.label || REGISTRY_CREDENTIAL_GAP_LABEL);
     }
   }
   // Configure AAP / Install OpenShift do not require OpenShift API from saved platforms.
@@ -3467,8 +3467,6 @@ function App() {
   const [eeCheckBusy, setEeCheckBusy] = useState(false);
   /** @type {[{ok?:boolean,code?:string,message?:string,image?:string,available?:object[],fingerprint?:string}|null, Function]} */
   const [eeCheckResult, setEeCheckResult] = useState(null);
-  const [registryCredentialAcknowledged, setRegistryCredentialAcknowledged] = useState(false);
-  const [registryCredentialAckFingerprint, setRegistryCredentialAckFingerprint] = useState('');
   const [aapOauthAcquireBusy, setAapOauthAcquireBusy] = useState(false);
   const [aapOauthAcquireMessage, setAapOauthAcquireMessage] = useState('');
   const [galaxyInheritCompat, setGalaxyInheritCompat] = useState(null); // { fingerprint, ok, message } — UI only
@@ -4003,12 +4001,9 @@ function App() {
       || authMode === 'configure-aap';
     const connStatus = aapConnectionStatusLabel();
     const aapMissingRaw = wizardRequirements(data, {
-      preferredOperation: authMode === 'configure-aap' ? 'configure-aap' : preferredOperation,
-      registryCredentialAcknowledged,
-      registryCredentialAckFingerprint
+      preferredOperation: authMode === 'configure-aap' ? 'configure-aap' : preferredOperation
     }).aap || [];
-    // Registry password ambiguity is Contoller-vs-registry auth — not a General missing field.
-    // Surface it beside registry credential fields (Hub EE / Galaxy), not here.
+    // Registry authentication gaps belong beside Hub EE / Galaxy registry fields, not General.
     const aapMissing = aapMissingRaw.filter(
       (label) => !/container registry/i.test(String(label || ''))
     );
@@ -8245,13 +8240,12 @@ function App() {
         }
         const registry = payload.aap.container_registry_credential;
         if (registry && typeof registry === 'object' && registry.enabled !== false) {
-          const generalUser = String(payload.aap.admin_username || 'admin').trim() || 'admin';
-          const adminPassword = String(payload.aap.admin_password || '').trim();
-          if (!String(registry.username || '').trim()) registry.username = generalUser;
-          if (!String(registry.password || '').trim() && adminPassword) {
-            registry.password = adminPassword;
-          }
-          if (!String(registry.host || '').trim()) {
+          const registryAuth = resolveRegistryAuthentication(payload.aap);
+          if (registryAuth.satisfied) {
+            registry.username = registryAuth.username;
+            registry.password = registryAuth.password;
+            if (registryAuth.host) registry.host = registryAuth.host;
+          } else if (!String(registry.host || '').trim()) {
             registry.host = hubHost
               || String(payload.aap.hostname || '').replace(/^https?:\/\//, '').replace(/\/+$/, '');
           }
@@ -12265,24 +12259,13 @@ function App() {
       // The Vault password goes to the server for this run only; it uses a temporary file outside Git.
       let bootstrapBody;
       try {
-        const withRegistryAck = (payload) => {
-          const fp = computeRegistryCredentialAckFingerprint(payload?.aap || data?.aap || {});
-          const ackBound = registryCredentialAcknowledged === true
-            && registryCredentialAckFingerprint
-            && registryCredentialAckFingerprint === fp;
-          return {
-            ...payload,
-            registry_credential_acknowledged: ackBound,
-            registry_credential_ack_fingerprint: ackBound ? fp : ''
-          };
-        };
         bootstrapBody = runComponents
           ? { ...selectedRun, vault_password: String(data?.aap?.vault_password || '').trim() }
           : (simulationMode
-            ? { ...withRegistryAck(preparePayloadForExecution(buildPreflightPayload())), simulation: true }
+            ? { ...preparePayloadForExecution(buildPreflightPayload()), simulation: true }
             : (generateOnly
-              ? { ...withRegistryAck(preparePayloadForExecution(buildPreflightPayload())), generate_only: true }
-              : withRegistryAck(preparePayloadForExecution(buildPreflightPayload()))));
+              ? { ...preparePayloadForExecution(buildPreflightPayload()), generate_only: true }
+              : preparePayloadForExecution(buildPreflightPayload())));
       } catch (err) {
         finishRun(
           `ERROR:\n${String(err?.message || err)}\n`,
@@ -12899,87 +12882,91 @@ function App() {
     );
   };
 
-  /** Ambiguous registry password alert — Contoller OAuth ≠ registry login. */
-  const renderRegistryCredentialAmbiguousAlert = (idPrefix = 'registry') => {
-    const registryRequired = registryAuthenticationRequiredForExecution(data.aap, {
+  /** Hub EE / Galaxy registry authentication: admin reuse (default) or custom override. */
+  const setRegistryAuthMode = (mode) => {
+    setData((prev) => {
+      const copy = JSON.parse(JSON.stringify(prev));
+      if (!copy.aap) copy.aap = {};
+      if (!copy.aap.container_registry_credential) {
+        copy.aap.container_registry_credential = buildDefaultContainerRegistryCredential(
+          copy.aap.organization || 'ADO',
+          galaxyHubHostnameForCredentials(copy.aap) || copy.aap.hostname || ''
+        );
+      }
+      copy.aap.container_registry_credential.auth_mode = mode === REGISTRY_AUTH_MODE.CUSTOM
+        ? REGISTRY_AUTH_MODE.CUSTOM
+        : REGISTRY_AUTH_MODE.ADMIN;
+      return copy;
+    });
+  };
+
+  const renderRegistryAuthenticationControls = (idPrefix = 'registry') => {
+    const mode = resolveRegistryAuthMode(data.aap || {});
+    const resolved = resolveRegistryAuthentication(data.aap || {});
+    const required = registryAuthenticationRequiredForExecution(data.aap, {
       includedOperationIds: data.aap?.hub_push_ee === true ? ['aap.hub_push_ee'] : []
     });
-    if (!registryRequired) return null;
-    const suspicious = detectSuspiciousRegistryPassword(data.aap);
-    if (!suspicious.suspicious) return null;
-    const currentFp = computeRegistryCredentialAckFingerprint(data.aap);
-    const ackBound = registryCredentialAcknowledged === true
-      && registryCredentialAckFingerprint === currentFp;
-    const adminPassword = String(data.aap?.admin_password || '').trim();
+    const showValidation = required && !resolved.satisfied;
     return (
-      <div
-        role="alert"
-        data-testid="registry-credential-suspicious"
-        style={{
-          color: '#795600',
-          background: 'rgba(240,171,0,0.12)',
-          border: '1px solid #f0ab00',
-          borderRadius: '8px',
-          padding: '10px 12px',
-          fontSize: '13px'
-        }}
-      >
-        <div style={{ fontWeight: 600, marginBottom: '4px' }}>
-          Registry authentication needs attention (not Contoller OAuth)
-        </div>
-        {suspicious.message}
-        <div style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
-          <Button
-            variant="secondary"
-            size="sm"
-            data-testid={`${idPrefix}-replace-admin-password`}
-            isDisabled={!adminPassword}
-            onClick={() => {
-              setData((prev) => {
-                const copy = JSON.parse(JSON.stringify(prev));
-                if (!copy.aap) copy.aap = {};
-                if (!copy.aap.container_registry_credential) {
-                  copy.aap.container_registry_credential = buildDefaultContainerRegistryCredential(
-                    copy.aap.organization || 'ADO',
-                    galaxyHubHostnameForCredentials(copy.aap) || copy.aap.hostname || ''
-                  );
-                }
-                const registry = copy.aap.container_registry_credential;
-                registry.password = String(copy.aap.admin_password || '').trim();
-                if (!String(registry.username || '').trim()) {
-                  registry.username = String(copy.aap.admin_username || 'admin').trim() || 'admin';
-                }
-                return copy;
-              });
-              setRegistryCredentialAcknowledged(false);
-              setRegistryCredentialAckFingerprint('');
-            }}
+      <div data-testid={`${idPrefix}-auth-controls`}>
+        <div style={{ fontWeight: 600, marginBottom: '6px' }}>Registry authentication</div>
+        <Radio
+          id={`${idPrefix}-auth-admin`}
+          name={`${idPrefix}-auth-mode`}
+          label="Use configured AAP administrator credentials (default)"
+          description="Uses administrator credentials from General AAP Settings for the same AAP instance."
+          isChecked={mode === REGISTRY_AUTH_MODE.ADMIN}
+          onChange={() => setRegistryAuthMode(REGISTRY_AUTH_MODE.ADMIN)}
+          data-testid="registry-auth-mode-admin"
+        />
+        <Radio
+          id={`${idPrefix}-auth-custom`}
+          name={`${idPrefix}-auth-mode`}
+          label="Use custom registry credentials"
+          isChecked={mode === REGISTRY_AUTH_MODE.CUSTOM}
+          onChange={() => setRegistryAuthMode(REGISTRY_AUTH_MODE.CUSTOM)}
+          data-testid="registry-auth-mode-custom"
+        />
+        <span id="field-aap-registry-auth-mode" style={{ display: 'none' }} aria-hidden="true" />
+        {mode === REGISTRY_AUTH_MODE.CUSTOM ? (
+          <Grid hasGutter style={{ marginTop: '8px' }}>
+            <GridItem span={4}>
+              <FormGroup label="Username">
+                <TextInput
+                  id="field-aap-registry-username"
+                  value={data.aap.container_registry_credential?.username || ''}
+                  onChange={(_, v) => set('aap.container_registry_credential.username', v)}
+                  placeholder={data.aap.admin_username || 'admin'}
+                  data-testid="hub-ee-registry-username"
+                />
+              </FormGroup>
+            </GridItem>
+            <GridItem span={6}>
+              <FormGroup label="Password">
+                {renderSecretTextInput(
+                  'aap.container_registry_credential.password',
+                  data.aap.container_registry_credential?.password || '',
+                  (_, v) => set('aap.container_registry_credential.password', v),
+                  {
+                    id: 'field-aap-registry-password',
+                    'data-field-path': 'aap.container_registry_credential.password',
+                    'data-testid': 'hub-ee-registry-password'
+                  }
+                )}
+              </FormGroup>
+            </GridItem>
+          </Grid>
+        ) : null}
+        {showValidation ? (
+          <div
+            role="alert"
+            data-testid="registry-auth-validation"
+            className="ado-field-error"
+            style={{ marginTop: '8px', fontSize: '13px' }}
           >
-            Replace with AAP admin password
-          </Button>
-          {!adminPassword ? (
-            <span style={{ color: mutedTextColor, fontSize: '12px' }}>
-              Set General → Admin password first, or type a Hub registry password below.
-            </span>
-          ) : null}
-        </div>
-        <div style={{ marginTop: '8px' }}>
-          <Checkbox
-            id={`${idPrefix}-credential-ack`}
-            label="I confirm this registry password is intentional (not a leftover OAuth/Galaxy token)"
-            isChecked={ackBound}
-            onChange={(_, v) => {
-              if (v === true) {
-                setRegistryCredentialAcknowledged(true);
-                setRegistryCredentialAckFingerprint(currentFp);
-              } else {
-                setRegistryCredentialAcknowledged(false);
-                setRegistryCredentialAckFingerprint('');
-              }
-            }}
-            data-testid="registry-credential-ack"
-          />
-        </div>
+            {resolved.message}
+          </div>
+        ) : null}
       </div>
     );
   };
@@ -30343,10 +30330,7 @@ ${vaultYaml}
                           (Hub, Galaxy, Authentication, Onboard) without OpenShift/RHEL component playbooks.
                         </div>
                         {(() => {
-                          const hubReadiness = evaluateConfigureAapHubReadiness(data, {
-                            registryCredentialAcknowledged,
-                            registryCredentialAckFingerprint
-                          });
+                          const hubReadiness = evaluateConfigureAapHubReadiness(data);
                           if (!hubReadiness.applicable || hubReadiness.ready) return null;
                           return (
                             <div
@@ -30714,10 +30698,6 @@ ${vaultYaml}
                                     aapHelp.containerRegistryCredential
                                   )}
                                 >
-                                  <div style={{ color: mutedTextColor, fontSize: '13px', marginBottom: '8px' }}>
-                                    Contoller OAuth on General authenticates the AAP API. Registry push/pull uses
-                                    these credentials separately (typically Hub host + admin username/password).
-                                  </div>
                                   <Grid hasGutter>
                                     <GridItem span={8}>
                                       <FormGroup label="Registry host">
@@ -30734,36 +30714,8 @@ ${vaultYaml}
                                         />
                                       </FormGroup>
                                     </GridItem>
-                                    <GridItem span={4}>
-                                      <FormGroup label="Username">
-                                        <TextInput
-                                          id="field-aap-registry-username"
-                                          value={data.aap.container_registry_credential?.username || ''}
-                                          onChange={(_, v) => set('aap.container_registry_credential.username', v)}
-                                          placeholder={data.aap.admin_username || 'admin'}
-                                        />
-                                      </FormGroup>
-                                    </GridItem>
-                                    <GridItem span={6}>
-                                      <FormGroup label="Password">
-                                        {renderSecretTextInput(
-                                          'aap.container_registry_credential.password',
-                                          data.aap.container_registry_credential?.password || '',
-                                          (_, v) => {
-                                            setRegistryCredentialAcknowledged(false);
-                                            setRegistryCredentialAckFingerprint('');
-                                            set('aap.container_registry_credential.password', v);
-                                          },
-                                          {
-                                            id: 'field-aap-registry-password',
-                                            'data-field-path': 'aap.container_registry_credential.password',
-                                            'data-testid': 'hub-ee-registry-password'
-                                          }
-                                        )}
-                                      </FormGroup>
-                                    </GridItem>
                                     <GridItem span={12}>
-                                      {renderRegistryCredentialAmbiguousAlert('hub-ee-registry')}
+                                      {renderRegistryAuthenticationControls('hub-ee-registry')}
                                     </GridItem>
                                   </Grid>
                                 </FormGroup>
@@ -30771,7 +30723,7 @@ ${vaultYaml}
                               <GridItem span={12}>
                                 <Checkbox
                                   id="aap-hub-ee-create-ee"
-                                  label="Create Contoller execution environment after push"
+                                  label="Create or update Controller execution environment after push"
                                   isChecked={data.aap.hub_ee_create_execution_environment !== false}
                                   onChange={(_, v) => set('aap.hub_ee_create_execution_environment', v)}
                                 />
@@ -31382,31 +31334,6 @@ ${vaultYaml}
                                               </FormGroup>
                                             </GridItem>
                                             <GridItem span={4}>
-                                              <FormGroup label="Username">
-                                                <TextInput
-                                                  value={data.aap.container_registry_credential.username}
-                                                  onChange={(_, v) => set('aap.container_registry_credential.username', v)}
-                                                />
-                                              </FormGroup>
-                                            </GridItem>
-                                            <GridItem span={4}>
-                                              <FormGroup label="Password / token">
-                                                {renderSecretTextInput(
-                                                  'aap.container_registry_credential.password',
-                                                  data.aap.container_registry_credential.password,
-                                                  (_, v) => {
-                                                    setRegistryCredentialAcknowledged(false);
-                                                    setRegistryCredentialAckFingerprint('');
-                                                    set('aap.container_registry_credential.password', v);
-                                                  },
-                                                  {
-                                                    id: 'field-aap-registry-password',
-                                                    'data-field-path': 'aap.container_registry_credential.password'
-                                                  }
-                                                )}
-                                              </FormGroup>
-                                            </GridItem>
-                                            <GridItem span={4}>
                                               <FormGroup label="TLS">
                                                 <Checkbox
                                                   id="aap-galaxy-ee-verify-ssl"
@@ -31417,7 +31344,7 @@ ${vaultYaml}
                                               </FormGroup>
                                             </GridItem>
                                             <GridItem span={12}>
-                                              {renderRegistryCredentialAmbiguousAlert('galaxy-registry')}
+                                              {renderRegistryAuthenticationControls('galaxy-registry')}
                                             </GridItem>
                                           </>
                                         )}
@@ -32238,9 +32165,7 @@ ${vaultYaml}
               scopeRequirementsToRun(
                 wizardRequirements(requirementsData, {
                   ...nfsReadinessHelpers,
-                  preferredOperation,
-                  registryCredentialAcknowledged,
-                  registryCredentialAckFingerprint
+                  preferredOperation
                 }),
                 { carriesComponents: reviewCarriesComponents }
               ) || {}

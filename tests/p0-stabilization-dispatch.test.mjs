@@ -206,7 +206,7 @@ test('16. Switching Configure AAP vs normal wizard does not leak admin-as-auth i
 test('server admission source requires OAuth for normal wizard and Controller Git TLS extra-var', () => {
   const serverSrc = readFileSync(path.join(root, '../server.js'), 'utf8');
   assert.match(serverSrc, /AAP OAuth token is required for the normal wizard when Using AAP/);
-  assert.match(serverSrc, /registry-credential-ambiguous/);
+  assert.match(serverSrc, /registry-credential-unsatisfied/);
   assert.match(serverSrc, /bootstrap_controller_git_skip_tls_verify=/);
   assert.match(serverSrc, /require_oauth/);
   // Ensure Contoller apply still listed for wizard paths that need it.

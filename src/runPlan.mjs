@@ -62,6 +62,7 @@ import { componentRequirementMessages, openshiftConnectionMissing } from './comp
 import { wizardPlatformConfigGaps } from './wizardArchitecture.mjs';
 import {
   evaluateRegistryCredentialAdmission,
+  REGISTRY_CREDENTIAL_GAP_LABEL,
   REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL,
   registryCredentialAdmissionGap
 } from './aapSharedToken.mjs';
@@ -748,10 +749,15 @@ const GAP_EDIT = Object.freeze({
     tab: 'hub',
     field: 'aap.container_registry_credential.password'
   },
+  [REGISTRY_CREDENTIAL_GAP_LABEL]: {
+    workspace: 'configure-aap',
+    tab: 'hub',
+    field: 'aap.container_registry_credential.auth_mode'
+  },
   [REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL]: {
     workspace: 'configure-aap',
     tab: 'hub',
-    field: 'aap.container_registry_credential.password'
+    field: 'aap.container_registry_credential.auth_mode'
   },
   'OpenShift API URL': { workspace: 'platform', tab: 'openshift', field: 'openshift.api_host' },
   'OpenShift API Token': { workspace: 'platform', tab: 'openshift', field: 'openshift.token' }
@@ -844,38 +850,41 @@ function buildDependencies({
   }
   // Same registry admission resolver as server.js — required only when this plan
   // includes a credential-consuming operation (Hub EE push), not field presence.
+  void registryAck;
   const registryAdmission = evaluateRegistryCredentialAdmission(effective?.aap || {}, {
-    includedOperationIds: ids,
-    acknowledged: registryAck?.acknowledged === true,
-    ackFingerprint: String(registryAck?.ackFingerprint || '').trim()
+    includedOperationIds: ids
   });
   if (registryAdmission.required) {
     const gap = registryCredentialAdmissionGap(registryAdmission, effective?.aap || {});
     dependencies.push({
       id: 'dependency:registry-credential',
-      label: gap?.label || 'Container registry credential',
+      label: gap?.label || REGISTRY_CREDENTIAL_GAP_LABEL,
       requiredBy: ids.filter((id) => id === ACTION_IDS.hubPushEe),
       satisfied: !registryAdmission.block,
       missing: registryAdmission.block
-        ? [gap?.label || REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL]
+        ? [gap?.label || REGISTRY_CREDENTIAL_GAP_LABEL]
         : []
     });
   }
   if (registryAdmission.block) {
     const gap = registryCredentialAdmissionGap(registryAdmission, effective?.aap || {});
+    const editField = registryAdmission.mode === 'custom'
+      || registryAdmission.code === 'registry-credential-host-mismatch'
+      ? 'aap.container_registry_credential.password'
+      : 'aap.admin_password';
     issues.push({
-      id: 'registry-credential-ambiguous',
-      code: 'registry-credential-ambiguous',
+      id: 'registry-credential-unsatisfied',
+      code: registryAdmission.code || 'registry-credential-unsatisfied',
       severity: 'error',
       message: gap?.message || registryAdmission.message,
       requiredBy: [ACTION_IDS.hubPushEe],
       edit: {
         workspace: 'configure-aap',
         tab: 'hub',
-        field: 'aap.container_registry_credential.password'
+        field: editField
       },
       fingerprint: registryAdmission.fingerprint,
-      kind: 'ambiguous'
+      kind: gap?.kind || 'unsatisfied'
     });
   }
   if (openshiftOps.length > 0) {

@@ -132,15 +132,18 @@ test('DISPATCH: normal wizard Without AAP — Contoller OAuth not required', asy
   assert.ok([200, 202, 400, 409].includes(status), `unexpected status ${status}: ${err}`);
 });
 
-test('DISPATCH: suspicious registry password blocks Hub EE until fingerprint-bound ack', async () => {
+test('DISPATCH: Hub EE with OAuth leftover uses admin credentials; ack no longer required', async () => {
   const {
     detectSuspiciousRegistryPassword,
-    registryCredentialAckFingerprint
+    resolveRegistryAuthentication
   } = await import('../src/aapSharedToken.mjs');
   const token = 'CANARY-shared-token';
   const body = wizardPayload({
     aap: {
+      hostname: 'https://hub.example.test',
       oauth_token: token,
+      admin_password: 'CANARY-admin-pw',
+      admin_username: 'admin',
       hub_push_ee: true,
       container_registry_credential: {
         enabled: true,
@@ -152,30 +155,32 @@ test('DISPATCH: suspicious registry password blocks Hub EE until fingerprint-bou
     }
   });
   assert.equal(detectSuspiciousRegistryPassword(body.aap).suspicious, true);
-  const blocked = await postBootstrap(body);
+  assert.equal(resolveRegistryAuthentication(body.aap).source, 'admin');
+  const admitted = await postBootstrap(body);
+  assert.notEqual(admitted.json.code, 'registry-credential-ambiguous');
+  assert.notEqual(admitted.json.code, 'registry-credential-unsatisfied');
+  assert.equal(JSON.stringify(admitted.json).includes(token), false);
+  assert.equal(/AAP OAuth token is required for the normal wizard/i.test(String(admitted.json.error || '')), false);
+
+  // Without admin password, leftover OAuth alone cannot satisfy registry auth.
+  const blocked = await postBootstrap(wizardPayload({
+    aap: {
+      hostname: 'https://hub.example.test',
+      oauth_token: token,
+      admin_password: '',
+      hub_push_ee: true,
+      container_registry_credential: {
+        enabled: true,
+        name: 'DEV-EE',
+        host: 'hub.example.test',
+        username: 'admin',
+        password: token
+      }
+    }
+  }));
   assert.equal(blocked.status, 400);
-  assert.equal(blocked.json.code, 'registry-credential-ambiguous');
+  assert.equal(blocked.json.code, 'registry-credential-unsatisfied');
   assert.equal(JSON.stringify(blocked.json).includes(token), false);
-  const fp = registryCredentialAckFingerprint(body.aap);
-  assert.equal(blocked.json.registry_credential_ack_fingerprint, fp);
-
-  // Stale acknowledgment fingerprint must not unlock admission.
-  const stale = await postBootstrap({
-    ...body,
-    registry_credential_acknowledged: true,
-    registry_credential_ack_fingerprint: 'stale-fingerprint'
-  });
-  assert.equal(stale.status, 400);
-  assert.equal(stale.json.code, 'registry-credential-ambiguous');
-
-  const acknowledged = await postBootstrap({
-    ...body,
-    registry_credential_acknowledged: true,
-    registry_credential_ack_fingerprint: fp
-  });
-  const ackErr = String(acknowledged.json.error || acknowledged.json.code || '');
-  assert.equal(ackErr.includes('registry-credential-ambiguous'), false);
-  assert.equal(/AAP OAuth token is required for the normal wizard/i.test(ackErr), false);
 });
 
 test('DISPATCH: live-shaped leftover registry (host+name+oauth match) does not block cert-manager', async () => {

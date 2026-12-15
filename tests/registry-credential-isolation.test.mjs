@@ -1,5 +1,5 @@
 /**
- * P0-C2: Registry credential isolation + legacy import safeguards.
+ * Registry credential isolation + administrator vs custom auth.
  *
  * Requirement for registry auth is driven by effective executable operations
  * (includedOperationIds), not by populated host/name/password alone.
@@ -10,10 +10,11 @@ import {
   detectSuspiciousRegistryPassword,
   evaluateRegistryCredentialAdmission,
   registryAuthenticationRequiredForExecution,
-  registryCredentialAckFingerprint,
   registryCredentialInUse,
+  resolveRegistryAuthentication,
   resolveRegistryPassword,
-  stripUnusedRegistryCredentialForExecution
+  stripUnusedRegistryCredentialForExecution,
+  REGISTRY_AUTH_MODE
 } from '../src/aapSharedToken.mjs';
 import { ACTION_IDS, resolveRunPlan } from '../src/runPlan.mjs';
 
@@ -41,8 +42,7 @@ test('detects OAuth/Galaxy copied into registry password without exposing secret
   assert.equal(result.suspicious, true);
   assert.equal(result.reason, 'matches-oauth');
   assert.equal(JSON.stringify(result).includes(oauth), false, 'must not serialize the secret');
-  assert.match(result.message, /matches your General OAuth token/);
-  assert.match(result.message, /separate from container registry/i);
+  assert.match(result.message, /legacy leftover/i);
 });
 
 test('detects Galaxy token copied into registry password', () => {
@@ -66,7 +66,6 @@ test('unused live-shaped registry secrets are stripped and disabled for executio
       container_registry_credential: liveShapedRegistry(oauth)
     }
   };
-  // Field presence alone is "in use" for diagnostics, but not required for this plan.
   assert.equal(registryCredentialInUse(data.aap), true);
   const planIds = [];
   assert.equal(
@@ -79,93 +78,71 @@ test('unused live-shaped registry secrets are stripped and disabled for executio
   assert.equal(data.aap.container_registry_credential.enabled, false);
 });
 
-test('suspicious Hub EE registry password is cleared unless acknowledged', () => {
+test('Hub EE execution resolves admin password over OAuth leftover', () => {
   const oauth = 'oauth-token';
   const data = {
     aap: {
+      hostname: 'https://aap-chad-aap-chad.apps.ocp.prod.rhlab',
       hub_push_ee: true,
       oauth_token: oauth,
+      admin_username: 'admin',
+      admin_password: 'admin-pass',
       container_registry_credential: liveShapedRegistry(oauth)
     }
   };
   const eeIds = [ACTION_IDS.hubPushEe];
-  assert.equal(
-    registryAuthenticationRequiredForExecution(data.aap, { includedOperationIds: eeIds }),
-    true
-  );
-  stripUnusedRegistryCredentialForExecution(data, {
-    allowSuspicious: false,
-    includedOperationIds: eeIds
-  });
-  assert.equal(data.aap.container_registry_credential.password, '');
-
-  data.aap.container_registry_credential.password = oauth;
-  stripUnusedRegistryCredentialForExecution(data, {
-    allowSuspicious: true,
-    includedOperationIds: eeIds
-  });
-  assert.equal(data.aap.container_registry_credential.password, oauth);
+  stripUnusedRegistryCredentialForExecution(data, { includedOperationIds: eeIds });
+  assert.equal(data.aap.container_registry_credential.password, 'admin-pass');
+  assert.equal(data.aap.container_registry_credential.password === oauth, false);
 });
 
 test('registry password never falls back to OAuth', () => {
   assert.equal(
     resolveRegistryPassword({
+      hostname: 'https://aap.example.com',
       oauth_token: 'oauth',
       galaxy_hub_token: 'galaxy',
       admin_password: 'admin-pass',
-      container_registry_credential: { password: '' }
+      container_registry_credential: { password: '', host: 'aap.example.com' }
     }),
     'admin-pass'
   );
   assert.equal(
     resolveRegistryPassword({
+      hostname: 'https://aap.example.com',
       oauth_token: 'oauth',
       admin_password: '',
-      container_registry_credential: { password: '' }
+      container_registry_credential: { password: '', host: 'aap.example.com' }
     }),
     ''
   );
 });
 
-test('admission blocks Hub EE when ambiguous unless fingerprint-bound ack', () => {
+test('admission uses administrator credentials for same-instance Hub EE; ignores leftover OAuth', () => {
   const oauth = 'oauth-token-KEEP';
   const aap = {
+    hostname: 'https://aap-chad-aap-chad.apps.ocp.prod.rhlab',
     hub_push_ee: true,
     oauth_token: oauth,
+    admin_password: 'admin-pass',
+    admin_username: 'admin',
     container_registry_credential: liveShapedRegistry(oauth)
   };
   const eeIds = [ACTION_IDS.hubPushEe];
-  assert.equal(
-    registryAuthenticationRequiredForExecution(aap, { includedOperationIds: eeIds }),
-    true
-  );
-  const blocked = evaluateRegistryCredentialAdmission(aap, { includedOperationIds: eeIds });
-  assert.equal(blocked.block, true);
-  assert.equal(blocked.code, 'registry-credential-ambiguous');
-  assert.equal(JSON.stringify(blocked).includes(oauth), false);
-
-  const fp = registryCredentialAckFingerprint(aap);
-  const stale = evaluateRegistryCredentialAdmission(aap, {
-    acknowledged: true,
-    ackFingerprint: 'wrong',
-    includedOperationIds: eeIds
-  });
-  assert.equal(stale.block, true);
-
-  const ok = evaluateRegistryCredentialAdmission(aap, {
-    acknowledged: true,
-    ackFingerprint: fp,
-    includedOperationIds: eeIds
-  });
+  const ok = evaluateRegistryCredentialAdmission(aap, { includedOperationIds: eeIds });
   assert.equal(ok.block, false);
+  assert.equal(ok.mode, REGISTRY_AUTH_MODE.ADMIN);
+  assert.equal(ok.source, 'admin');
+  assert.equal(ok.leftoverIgnored, true);
+  assert.equal(JSON.stringify(ok).includes(oauth), false);
 
-  aap.container_registry_credential.password = `${oauth}-changed`;
-  const changed = evaluateRegistryCredentialAdmission(aap, {
-    acknowledged: true,
-    ackFingerprint: fp,
-    includedOperationIds: eeIds
-  });
-  assert.equal(changed.block, false);
+  // Without admin password, leftover OAuth alone does not satisfy.
+  const blocked = evaluateRegistryCredentialAdmission(
+    { ...aap, admin_password: '' },
+    { includedOperationIds: eeIds }
+  );
+  assert.equal(blocked.block, true);
+  assert.equal(blocked.code, 'registry-credential-unsatisfied');
 });
 
 test('live-shaped leftover registry does not block without Hub EE in the plan', () => {
@@ -175,14 +152,12 @@ test('live-shaped leftover registry does not block without Hub EE in the plan', 
     oauth_token: oauth,
     container_registry_credential: liveShapedRegistry(oauth)
   };
-  // Without a plan list, only hub_push_ee counts — still not field presence.
   assert.equal(registryAuthenticationRequiredForExecution(aap), false);
   const emptyPlan = evaluateRegistryCredentialAdmission(aap, { includedOperationIds: [] });
   assert.equal(emptyPlan.block, false);
   assert.equal(emptyPlan.required, false);
   assert.equal(emptyPlan.suspicious, true);
 
-  // Cert-manager / Contoller apply alone must not require registry.
   const nonEe = evaluateRegistryCredentialAdmission(aap, {
     includedOperationIds: [ACTION_IDS.controllerApply, 'component:cert_manager']
   });
@@ -202,8 +177,9 @@ test('Review and server share the same ops-based registry requirement', () => {
       organization: 'DEV',
       vault_password: 'vault',
       oauth_token: oauth,
+      admin_password: 'admin-pass',
       hub_push_ee: false,
-      container_registry_credential: liveShapedRegistry(oauth)
+      container_registry_credential: liveShapedRegistry(oauth, { host: 'aap.example.test' })
     }
   };
   const certPlan = resolveRunPlan({
@@ -218,7 +194,7 @@ test('Review and server share the same ops-based registry requirement', () => {
     false
   );
   assert.equal(
-    (certPlan.issues || []).some((i) => i.code === 'registry-credential-ambiguous'),
+    (certPlan.issues || []).some((i) => String(i.code || '').startsWith('registry-credential')),
     false
   );
 
@@ -228,7 +204,8 @@ test('Review and server share the same ops-based registry requirement', () => {
       ...certManagerData.aap,
       hub_push_ee: true,
       standalone_run: true,
-      hub_update_collection_only: true
+      hub_update_collection_only: true,
+      admin_password: ''
     }
   };
   const eePlan = resolveRunPlan({
@@ -243,7 +220,23 @@ test('Review and server share the same ops-based registry requirement', () => {
     true
   );
   assert.equal(
-    (eePlan.issues || []).some((i) => i.code === 'registry-credential-ambiguous'),
+    (eePlan.issues || []).some((i) => String(i.code || '').startsWith('registry-credential')),
     true
   );
+});
+
+test('explicit custom registry credentials survive inference', () => {
+  const resolved = resolveRegistryAuthentication({
+    hostname: 'https://aap.example.com',
+    admin_password: 'admin-pass',
+    admin_username: 'admin',
+    container_registry_credential: {
+      host: 'aap.example.com',
+      username: 'skopeo',
+      password: 'custom-registry-pw'
+    }
+  });
+  assert.equal(resolved.mode, REGISTRY_AUTH_MODE.CUSTOM);
+  assert.equal(resolved.password, 'custom-registry-pw');
+  assert.equal(resolved.satisfied, true);
 });

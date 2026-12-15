@@ -89,23 +89,32 @@ export const PLATFORM_FIELD_META = {
     hubSubTab: 'execution_environment',
     error: 'Container registry credential needs attention.'
   },
-  'Container registry password (confirm or replace)': {
+  'Container registry authentication': {
     key: 'aap.container_registry_credential',
-    path: 'aap.container_registry_credential.password',
-    focusId: 'field-aap-registry-password',
+    path: 'aap.container_registry_credential.auth_mode',
+    focusId: 'field-aap-registry-auth-mode',
     aapConfigTab: 'hub',
     hubSubTab: 'execution_environment',
     error:
-      'Contoller OAuth is separate from registry login. Confirm or replace the saved registry password.'
+      'Choose AAP administrator credentials for this Hub instance, or enter custom registry credentials.'
+  },
+  'Container registry password (confirm or replace)': {
+    key: 'aap.container_registry_credential',
+    path: 'aap.container_registry_credential.auth_mode',
+    focusId: 'field-aap-registry-auth-mode',
+    aapConfigTab: 'hub',
+    hubSubTab: 'execution_environment',
+    error:
+      'Choose AAP administrator credentials for this Hub instance, or enter custom registry credentials.'
   },
   'Container registry credential (confirm or replace ambiguous password)': {
     key: 'aap.container_registry_credential',
-    path: 'aap.container_registry_credential.password',
-    focusId: 'field-aap-registry-password',
+    path: 'aap.container_registry_credential.auth_mode',
+    focusId: 'field-aap-registry-auth-mode',
     aapConfigTab: 'hub',
     hubSubTab: 'execution_environment',
     error:
-      'Contoller OAuth is separate from registry login. Confirm or replace the saved registry password.'
+      'Choose AAP administrator credentials for this Hub instance, or enter custom registry credentials.'
   },
   'Vault password': {
     key: 'aap.vault_password',

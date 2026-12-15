@@ -11,8 +11,8 @@
  * - Clearing the override restores inheritance.
  * - Community Galaxy may be anonymous; Red Hat Automation Hub / external Hub
  *   never inherit General credentials.
- * - Container registry authentication stays independent (admin/registry password;
- *   never OAuth).
+ * - Container registry authentication is independent (admin reuse or custom
+ *   registry password; never OAuth/Galaxy tokens).
  * - The server must not trust a client-supplied compatibility flag alone; it
  *   re-evaluates same-instance eligibility from hostname + token fields.
  */
@@ -190,18 +190,6 @@ export function galaxyCompatibilityFingerprint(aap = {}) {
 }
 
 /**
- * Registry password for Hub EE pulls — never OAuth / Galaxy Hub token.
- */
-export function resolveRegistryPassword(aap = {}) {
-  const registry = aap?.container_registry_credential && typeof aap.container_registry_credential === 'object'
-    ? aap.container_registry_credential
-    : {};
-  const explicit = String(registry.password || '').trim();
-  if (explicit) return explicit;
-  return String(aap?.admin_password || '').trim();
-}
-
-/**
  * Contoller / Hub operations that actually consume a Container Registry
  * credential (pull EE images). Presence of saved registry fields alone is not
  * enough — the effective plan must include one of these.
@@ -210,6 +198,232 @@ export function resolveRegistryPassword(aap = {}) {
 export const REGISTRY_CREDENTIAL_CONSUMING_OPERATION_IDS = Object.freeze([
   'aap.hub_push_ee'
 ]);
+
+/** Registry authentication modes (Hub EE / Contoller registry credential). */
+export const REGISTRY_AUTH_MODE = Object.freeze({
+  ADMIN: 'admin',
+  CUSTOM: 'custom'
+});
+
+/** Operator-facing gap when selected registry auth cannot satisfy Hub EE. */
+export const REGISTRY_CREDENTIAL_GAP_LABEL = 'Container registry authentication';
+
+/** @deprecated Use REGISTRY_CREDENTIAL_GAP_LABEL — kept for older field-focus keys. */
+export const REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL = REGISTRY_CREDENTIAL_GAP_LABEL;
+
+function configuredSecret(value) {
+  const text = String(value || '').trim();
+  return Boolean(text) && text !== '[redacted]';
+}
+
+function passwordMatchesApiToken(password, aap = {}) {
+  const pw = String(password || '').trim();
+  if (!pw) return '';
+  const oauth = String(aap?.oauth_token || '').trim();
+  const galaxy = String(aap?.galaxy_hub_token || '').trim();
+  if (oauth && pw === oauth) return 'matches-oauth';
+  if (galaxy && pw === galaxy) return 'matches-galaxy';
+  return '';
+}
+
+/**
+ * Effective registry host for auth (explicit registry host, Hub EE registry,
+ * Hub hostname, then Contoller hostname). Never invents a remote host.
+ */
+export function effectiveRegistryHost(aap = {}) {
+  const registry = aap?.container_registry_credential && typeof aap.container_registry_credential === 'object'
+    ? aap.container_registry_credential
+    : {};
+  return hostKey(
+    registry.host
+    || aap?.hub_ee_registry
+    || aap?.hub_hostname
+    || aap?.hostname
+    || ''
+  );
+}
+
+/**
+ * True when General AAP administrator credentials may authenticate this registry.
+ * Requires the registry host to be empty (will default to Hub/Controller) or
+ * identical to the Contoller or Hub hostname for this AAP instance.
+ * Never treats a different registry hostname as same-instance.
+ */
+export function isRegistryAdminAuthEligible(aap = {}) {
+  const controller = hostKey(aap?.hostname || '');
+  const hub = hostKey(aap?.hub_hostname || '') || controller;
+  if (!controller && !hub) return false;
+  const kind = classifyGalaxyTargetHost(aap?.hub_hostname || aap?.hostname || '');
+  if (kind === 'community-galaxy' || kind === 'redhat-console') return false;
+  const registryHost = effectiveRegistryHost(aap);
+  if (!registryHost) return Boolean(controller || hub);
+  return registryHost === controller || registryHost === hub;
+}
+
+/**
+ * Resolve auth mode: explicit `auth_mode` wins; otherwise infer from imports.
+ * Legacy OAuth/Galaxy leftovers default to administrator mode (ignored).
+ * Distinct non-token registry passwords preserve custom mode.
+ */
+export function resolveRegistryAuthMode(aap = {}) {
+  const registry = aap?.container_registry_credential && typeof aap.container_registry_credential === 'object'
+    ? aap.container_registry_credential
+    : {};
+  const explicit = String(registry.auth_mode || '').trim().toLowerCase();
+  if (explicit === REGISTRY_AUTH_MODE.CUSTOM || explicit === REGISTRY_AUTH_MODE.ADMIN) {
+    return explicit;
+  }
+
+  const password = String(registry.password || '').trim();
+  const username = String(registry.username || '').trim();
+  if (!configuredSecret(password)) {
+    return REGISTRY_AUTH_MODE.ADMIN;
+  }
+  if (passwordMatchesApiToken(password, aap)) {
+    // Stale legacy copy of OAuth/Galaxy into registry password — ignore.
+    return REGISTRY_AUTH_MODE.ADMIN;
+  }
+
+  const adminPassword = String(aap?.admin_password || '').trim();
+  const adminUser = String(aap?.admin_username || 'admin').trim() || 'admin';
+  if (configuredSecret(password) && password !== adminPassword) {
+    return REGISTRY_AUTH_MODE.CUSTOM;
+  }
+  if (username && username !== adminUser) {
+    return REGISTRY_AUTH_MODE.CUSTOM;
+  }
+  return REGISTRY_AUTH_MODE.ADMIN;
+}
+
+/**
+ * Authoritative registry authentication resolver for UI readiness, Step 5,
+ * server admission, Vault, Skopeo push, and Contoller registry credentials.
+ *
+ * Modes:
+ * - admin (default): reuse General AAP administrator credentials for the same
+ *   AAP/Hub instance; ignore stale legacy registry password leftovers.
+ * - custom: use explicit registry username/password; never OAuth/Galaxy tokens.
+ *
+ * Never copies OAuth or Galaxy tokens into registry passwords.
+ *
+ * @returns {{
+ *   mode: 'admin'|'custom',
+ *   host: string,
+ *   username: string,
+ *   password: string,
+ *   source: 'admin'|'custom'|'none',
+ *   satisfied: boolean,
+ *   adminEligible: boolean,
+ *   message: string,
+ *   code: string,
+ *   leftoverIgnored: boolean
+ * }}
+ */
+export function resolveRegistryAuthentication(aap = {}) {
+  const mode = resolveRegistryAuthMode(aap);
+  const registry = aap?.container_registry_credential && typeof aap.container_registry_credential === 'object'
+    ? aap.container_registry_credential
+    : {};
+  const host = effectiveRegistryHost(aap);
+  const adminEligible = isRegistryAdminAuthEligible(aap);
+  const adminUser = String(aap?.admin_username || 'admin').trim() || 'admin';
+  const adminPassword = String(aap?.admin_password || '').trim();
+  const customUser = String(registry.username || '').trim();
+  const customPassword = String(registry.password || '').trim();
+  const leftoverReason = passwordMatchesApiToken(customPassword, aap);
+  const leftoverIgnored = mode === REGISTRY_AUTH_MODE.ADMIN && Boolean(leftoverReason);
+
+  if (mode === REGISTRY_AUTH_MODE.CUSTOM) {
+    const tokenReason = passwordMatchesApiToken(customPassword, aap);
+    const passwordOk = configuredSecret(customPassword) && !tokenReason;
+    const usernameOk = Boolean(customUser);
+    if (passwordOk && usernameOk) {
+      return {
+        mode: REGISTRY_AUTH_MODE.CUSTOM,
+        host,
+        username: customUser,
+        password: customPassword,
+        source: 'custom',
+        satisfied: true,
+        adminEligible,
+        message: '',
+        code: '',
+        leftoverIgnored: false
+      };
+    }
+    return {
+      mode: REGISTRY_AUTH_MODE.CUSTOM,
+      host,
+      username: customUser,
+      password: '',
+      source: 'none',
+      satisfied: false,
+      adminEligible,
+      message: tokenReason
+        ? 'Custom registry password cannot be the Contoller OAuth or Galaxy token. Enter the Hub registry password.'
+        : 'Enter custom registry username and password, or switch to AAP administrator credentials.',
+      code: 'registry-credential-unsatisfied',
+      leftoverIgnored: false
+    };
+  }
+
+  // Administrator mode (default).
+  if (!adminEligible) {
+    return {
+      mode: REGISTRY_AUTH_MODE.ADMIN,
+      host,
+      username: '',
+      password: '',
+      source: 'none',
+      satisfied: false,
+      adminEligible: false,
+      message:
+        'Registry host differs from this AAP/Hub instance. '
+        + 'Use custom registry credentials for that host. '
+        + 'Administrator credentials are never sent to a different registry hostname.',
+      code: 'registry-credential-host-mismatch',
+      leftoverIgnored
+    };
+  }
+
+  if (configuredSecret(adminPassword)) {
+    return {
+      mode: REGISTRY_AUTH_MODE.ADMIN,
+      host,
+      username: adminUser,
+      password: adminPassword,
+      source: 'admin',
+      satisfied: true,
+      adminEligible: true,
+      message: '',
+      code: '',
+      leftoverIgnored
+    };
+  }
+
+  return {
+    mode: REGISTRY_AUTH_MODE.ADMIN,
+    host,
+    username: adminUser,
+    password: '',
+    source: 'none',
+    satisfied: false,
+    adminEligible: true,
+    message:
+      'Set General → Admin password to reuse it for Hub registry login, '
+      + 'or choose custom registry credentials.',
+    code: 'registry-credential-unsatisfied',
+    leftoverIgnored
+  };
+}
+
+/**
+ * Registry password for Hub EE pulls — never OAuth / Galaxy Hub token.
+ * Uses the authoritative resolver (admin reuse or custom override).
+ */
+export function resolveRegistryPassword(aap = {}) {
+  return resolveRegistryAuthentication(aap).password || '';
+}
 
 /**
  * Whether saved registry material is populated (host + name + secret).
@@ -246,18 +460,12 @@ export function registryAuthenticationRequiredForExecution(aap = {}, options = {
 }
 
 /**
- * Non-secret fingerprint binding an operator acknowledgment to the current
- * registry + token context. Changing host, name, username, password, OAuth,
- * Galaxy token, or hub_push_ee invalidates a prior acknowledgment.
+ * Non-secret fingerprint of the resolved registry auth context (diagnostics).
+ * Acknowledgment is no longer part of the product workflow.
  * Never returns secret values.
  */
 export function registryCredentialAckFingerprint(aap = {}) {
-  const registry = aap?.container_registry_credential && typeof aap.container_registry_credential === 'object'
-    ? aap.container_registry_credential
-    : {};
-  const password = String(registry.password || '').trim();
-  const oauth = String(aap?.oauth_token || '').trim();
-  const galaxy = String(aap?.galaxy_hub_token || '').trim();
+  const resolved = resolveRegistryAuthentication(aap);
   const secretPart = (label, value) => (
     value
       ? `${label}:${value.length}:${value.slice(0, 2)}:${value.slice(-2)}`
@@ -265,104 +473,71 @@ export function registryCredentialAckFingerprint(aap = {}) {
   );
   return [
     aap?.hub_push_ee === true ? 'ee:1' : 'ee:0',
-    `host:${hostKey(registry.host || '')}`,
-    `name:${String(registry.name || '').trim()}`,
-    `user:${String(registry.username || '').trim()}`,
-    secretPart('pw', password),
-    secretPart('oauth', oauth),
-    secretPart('galaxy', galaxy)
+    `mode:${resolved.mode}`,
+    `src:${resolved.source}`,
+    `host:${resolved.host || ''}`,
+    `user:${resolved.username || ''}`,
+    secretPart('pw', resolved.password)
   ].join('::');
 }
 
 /**
  * Detect legacy Preflight exports that copied OAuth/Galaxy tokens into the
- * registry password. Never returns or logs the matching secret value.
- *
- * @returns {{
- *   suspicious: boolean,
- *   reason: 'matches-oauth'|'matches-galaxy'|'',
- *   message: string
- * }}
+ * registry password field. Informational only — administrator mode ignores
+ * these leftovers. Never returns or logs the matching secret value.
  */
 export function detectSuspiciousRegistryPassword(aap = {}) {
   const registry = aap?.container_registry_credential;
   if (!registry || typeof registry !== 'object') {
     return { suspicious: false, reason: '', message: '' };
   }
-  const password = String(registry.password || '').trim();
-  if (!password || password === '[redacted]') {
+  const reason = passwordMatchesApiToken(registry.password, aap);
+  if (!reason) {
     return { suspicious: false, reason: '', message: '' };
   }
-  const oauth = String(aap?.oauth_token || '').trim();
-  const galaxy = String(aap?.galaxy_hub_token || '').trim();
-  if (oauth && password === oauth) {
-    return {
-      suspicious: true,
-      reason: 'matches-oauth',
-      message:
-        'Contoller API authentication (General OAuth) is valid and separate from container registry login. '
-        + 'The saved registry password matches your General OAuth token — a leftover from older Preflight versions that incorrectly copied tokens into registry credentials. '
-        + 'Replace the registry password with the Hub registry password (often the AAP admin password), or confirm only if this match is intentional. '
-        + 'Do not use Contoller OAuth as a registry password. Unused registry credentials do not block other workflows.'
-    };
-  }
-  if (galaxy && password === galaxy) {
-    return {
-      suspicious: true,
-      reason: 'matches-galaxy',
-      message:
-        'Contoller / Galaxy API tokens are not container registry passwords. '
-        + 'The saved registry password matches the Galaxy API token — a leftover from older Preflight versions. '
-        + 'Replace it with the Hub registry password (often the AAP admin password), or confirm only if intentional. '
-        + 'Unused registry credentials do not block other workflows.'
-    };
-  }
-  return { suspicious: false, reason: '', message: '' };
-}
-
-/** Operator-facing gap label when registry admission blocks (ambiguous ≠ missing). */
-export const REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL = 'Container registry password (confirm or replace)';
-
-/**
- * Gap descriptor for UI / wizardRequirements / run-plan issues.
- * @returns {null|{ label: string, kind: 'ambiguous', code: string, message: string, reason: string }}
- */
-export function registryCredentialAdmissionGap(admission = {}, aap = {}) {
-  if (!admission || admission.block !== true) return null;
-  const suspicious = detectSuspiciousRegistryPassword(aap);
   return {
-    label: REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL,
-    kind: 'ambiguous',
-    code: admission.code || 'registry-credential-ambiguous',
-    message: admission.message || suspicious.message || '',
-    reason: suspicious.reason || ''
+    suspicious: true,
+    reason,
+    message:
+      reason === 'matches-oauth'
+        ? 'Saved registry password matches Contoller OAuth (legacy leftover). '
+          + 'Administrator authentication mode ignores it and reuses General admin credentials.'
+        : 'Saved registry password matches the Galaxy API token (legacy leftover). '
+          + 'Administrator authentication mode ignores it and reuses General admin credentials.'
   };
 }
 
 /**
- * Authoritative registry admission before execution-payload stripping.
- * Blocks only when registry auth is required and the password is ambiguous
- * (matches OAuth/Galaxy) without a fingerprint-bound acknowledgment.
- *
- * @returns {{
- *   block: boolean,
- *   code: string,
- *   message: string,
- *   fingerprint: string,
- *   suspicious: boolean,
- *   required: boolean
- * }}
+ * Gap descriptor for UI / wizardRequirements / run-plan issues.
+ * @returns {null|{ label: string, kind: string, code: string, message: string, reason: string }}
+ */
+export function registryCredentialAdmissionGap(admission = {}, _aap = {}) {
+  if (!admission || admission.block !== true) return null;
+  return {
+    label: REGISTRY_CREDENTIAL_GAP_LABEL,
+    kind: admission.code === 'registry-credential-host-mismatch' ? 'host-mismatch' : 'unsatisfied',
+    code: admission.code || 'registry-credential-unsatisfied',
+    message: admission.message || '',
+    reason: admission.reason || ''
+  };
+}
+
+/**
+ * Authoritative registry admission before execution-payload application.
+ * Blocks only when Hub EE (or other consuming ops) requires registry auth and
+ * the selected mode cannot satisfy it. Unused leftovers never block.
+ * Acknowledgment options are accepted for API compatibility but ignored.
  */
 export function evaluateRegistryCredentialAdmission(aap = {}, options = {}) {
-  const acknowledged = options.acknowledged === true;
-  const ackFingerprint = String(options.ackFingerprint || '').trim();
+  void options.acknowledged;
+  void options.ackFingerprint;
+  const resolved = resolveRegistryAuthentication(aap);
   const fingerprint = registryCredentialAckFingerprint(aap);
   const suspicious = detectSuspiciousRegistryPassword(aap);
   const required = registryAuthenticationRequiredForExecution(aap, {
     includedOperationIds: options.includedOperationIds
   });
-  const ackOk = acknowledged && ackFingerprint === fingerprint;
-  // Unused leftover credentials: never block, never require acknowledgment.
+
   if (!required) {
     return {
       block: false,
@@ -370,44 +545,45 @@ export function evaluateRegistryCredentialAdmission(aap = {}, options = {}) {
       message: '',
       fingerprint,
       suspicious: suspicious.suspicious,
-      required: false
+      required: false,
+      mode: resolved.mode,
+      source: resolved.source,
+      leftoverIgnored: resolved.leftoverIgnored
     };
   }
-  if (!suspicious.suspicious) {
+
+  if (resolved.satisfied) {
     return {
       block: false,
       code: '',
       message: '',
       fingerprint,
-      suspicious: false,
-      required: true
+      suspicious: suspicious.suspicious,
+      required: true,
+      mode: resolved.mode,
+      source: resolved.source,
+      leftoverIgnored: resolved.leftoverIgnored
     };
   }
-  if (ackOk) {
-    return {
-      block: false,
-      code: '',
-      message: '',
-      fingerprint,
-      suspicious: true,
-      required: true
-    };
-  }
+
   return {
     block: true,
-    code: 'registry-credential-ambiguous',
-    message: suspicious.message,
+    code: resolved.code || 'registry-credential-unsatisfied',
+    message: resolved.message,
     fingerprint,
-    suspicious: true,
-    reason: suspicious.reason,
-    required: true
+    suspicious: suspicious.suspicious,
+    reason: suspicious.reason || '',
+    required: true,
+    mode: resolved.mode,
+    source: resolved.source,
+    leftoverIgnored: resolved.leftoverIgnored
   };
 }
 
 /**
- * Execution-only registry fallbacks for Hub EE / Galaxy setup.
- * Never copies OAuth or Galaxy tokens into the registry password.
- * Empty registry password may inherit the AAP admin password when present.
+ * Apply resolved registry username/password/host onto an execution payload.
+ * Never copies OAuth or Galaxy tokens. Admin mode overwrites leftover registry
+ * passwords with the General administrator password when eligible.
  */
 export function applyRegistryCredentialFallbacksForExecution(data = {}) {
   if (!data || typeof data !== 'object' || !data.aap) return data;
@@ -417,51 +593,45 @@ export function applyRegistryCredentialFallbacksForExecution(data = {}) {
   const needsRegistry = aap.hub_push_ee === true || aap.galaxy_setup_enabled === true;
   if (!needsRegistry) return data;
 
-  const adminUser = String(aap.admin_username || 'admin').trim() || 'admin';
-  const adminPassword = String(aap.admin_password || '').trim();
-  const oauth = String(aap.oauth_token || '').trim();
-  const galaxy = String(aap.galaxy_hub_token || '').trim();
-  const password = String(registry.password || '').trim();
-
-  if (!String(registry.username || '').trim()) {
-    registry.username = adminUser;
+  const resolved = resolveRegistryAuthentication(aap);
+  if (resolved.host && !String(registry.host || '').trim()) {
+    registry.host = resolved.host;
   }
-  if (!password && adminPassword) {
-    registry.password = adminPassword;
-  } else if (password && ((oauth && password === oauth) || (galaxy && password === galaxy))) {
-    // Leave ambiguous password for admission / stripUnused — never "fix" by copying another token.
+  if (!resolved.satisfied) {
+    // Leave form leftovers for diagnostics; admission blocks separately.
+    return data;
   }
-  if (!String(registry.host || '').trim()) {
-    registry.host = effectiveGalaxyHubHostname(aap) || hostKey(aap.hostname || '');
-  }
+  registry.username = resolved.username;
+  registry.password = resolved.password;
+  if (resolved.host) registry.host = resolved.host;
   return data;
 }
 
 /**
  * Clear registry secrets from an execution payload when this run does not
- * consume them (or when ambiguous and unacknowledged). Does not mutate form
- * state — callers must pass an execution copy.
- *
- * When registry auth is not required by included operations, also disable the
- * credential on the execution copy so Contoller generation cannot create or
- * update an unused Container Registry credential from leftover form fields.
+ * consume them. When Hub EE is included, apply the resolved authentication.
+ * Does not mutate form state — callers must pass an execution copy.
  */
 export function stripUnusedRegistryCredentialForExecution(data, options = {}) {
   if (!data || typeof data !== 'object' || !data.aap) return data;
-  const allowSuspicious = options.allowSuspicious === true;
+  void options.allowSuspicious;
   const includedOperationIds = options.includedOperationIds;
   const aap = data.aap;
   const registry = aap.container_registry_credential;
   if (!registry || typeof registry !== 'object') return data;
   const required = registryAuthenticationRequiredForExecution(aap, { includedOperationIds });
-  const suspicious = detectSuspiciousRegistryPassword(aap);
   if (!required) {
     registry.password = '';
     registry.username = '';
     registry.enabled = false;
     return data;
   }
-  if (suspicious.suspicious && !allowSuspicious) {
+  const resolved = resolveRegistryAuthentication(aap);
+  if (resolved.satisfied) {
+    registry.username = resolved.username;
+    registry.password = resolved.password;
+    if (resolved.host) registry.host = resolved.host;
+  } else {
     registry.password = '';
   }
   return data;
@@ -472,9 +642,10 @@ export function stripUnusedRegistryCredentialForExecution(data, options = {}) {
  * Mutates `data.aap` in place (same pattern as normalizePreflightPayload).
  *
  * - Injects inherited General OAuth into `galaxy_hub_token` when eligible and empty.
- * - Fills empty registry username/password from admin credentials only (never OAuth).
+ * - Applies authoritative registry authentication (admin reuse or custom).
  * - Does not clear an explicit Galaxy override.
  * - Never inherits into external Hub / Red Hat Automation Hub / community targets.
+ * - Never copies OAuth/Galaxy into registry passwords.
  */
 export function applyEffectiveGalaxyAuthForExecution(data) {
   if (!data || typeof data !== 'object') return data;
@@ -489,13 +660,11 @@ export function applyEffectiveGalaxyAuthForExecution(data) {
 
   const registry = aap.container_registry_credential;
   if (registry && typeof registry === 'object' && registry.enabled !== false) {
-    const generalUser = String(aap.admin_username || 'admin').trim() || 'admin';
-    if (!String(registry.username || '').trim()) {
-      registry.username = generalUser;
-    }
-    if (!String(registry.password || '').trim()) {
-      const adminPassword = String(aap.admin_password || '').trim();
-      if (adminPassword) registry.password = adminPassword;
+    const registryAuth = resolveRegistryAuthentication(aap);
+    if (registryAuth.satisfied) {
+      registry.username = registryAuth.username;
+      registry.password = registryAuth.password;
+      if (registryAuth.host) registry.host = registryAuth.host;
     }
   }
 

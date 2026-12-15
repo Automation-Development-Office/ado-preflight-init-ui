@@ -15,7 +15,7 @@ import { wizardPlatformConfigGaps } from './wizardArchitecture.mjs';
 import {
   evaluateRegistryCredentialAdmission,
   hostKey,
-  REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL,
+  REGISTRY_CREDENTIAL_GAP_LABEL,
   registryCredentialAdmissionGap
 } from './aapSharedToken.mjs';
 
@@ -41,9 +41,9 @@ export const HUB_READINESS_EDIT = Object.freeze({
     field: 'aap.container_registry_credential.password',
     hubSubTab: 'execution_environment'
   },
-  [REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL]: {
+  [REGISTRY_CREDENTIAL_GAP_LABEL]: {
     tab: 'hub',
-    field: 'aap.container_registry_credential.password',
+    field: 'aap.container_registry_credential.auth_mode',
     hubSubTab: 'execution_environment'
   }
 });
@@ -100,8 +100,6 @@ function pushMissing(list, seen, label, detail = '') {
  *
  * @param {object} data  wizard payload
  * @param {{
- *   registryCredentialAcknowledged?: boolean,
- *   registryCredentialAckFingerprint?: string,
  *   hasConfiguredSecret?: (value: unknown) => boolean
  * }} [options]
  * @returns {{
@@ -167,16 +165,14 @@ export function evaluateConfigureAapHubReadiness(data = {}, options = {}) {
     }
     const includedOperationIds = [ACTION_IDS.hubPushEe];
     const registryAdmission = evaluateRegistryCredentialAdmission(aap, {
-      includedOperationIds,
-      acknowledged: options.registryCredentialAcknowledged === true,
-      ackFingerprint: String(options.registryCredentialAckFingerprint || '').trim()
+      includedOperationIds
     });
     if (registryAdmission.block) {
       const gap = registryCredentialAdmissionGap(registryAdmission, aap);
       pushMissing(
         missing,
         seen,
-        gap?.label || REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL,
+        gap?.label || REGISTRY_CREDENTIAL_GAP_LABEL,
         gap?.message || registryAdmission.message || ''
       );
     }
