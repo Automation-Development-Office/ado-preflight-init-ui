@@ -29,10 +29,11 @@ const normalizeSelection = (copy) => serverFns.pruneInactiveComponentApps(copy);
 
 const GALAXY_TOKEN = 'CANARY-c2-galaxy-token-7f3a';
 const ADMIN_PASSWORD = 'CANARY-c2-admin-pw-91bc';
+const OAUTH_TOKEN = 'CANARY-c2-oauth-token-3f91';
 const VAULT_PASSWORD = 'CANARY-c2-vault-pw-22de';
 const OCP_TOKEN = 'CANARY-c2-ocp-token-5a60';
 const GIT_TOKEN = 'CANARY-c2-git-token-b3c4';
-const CANARIES = [GALAXY_TOKEN, ADMIN_PASSWORD, VAULT_PASSWORD, OCP_TOKEN, GIT_TOKEN];
+const CANARIES = [GALAXY_TOKEN, ADMIN_PASSWORD, OAUTH_TOKEN, VAULT_PASSWORD, OCP_TOKEN, GIT_TOKEN];
 
 function form({ aapHost = 'https://aap.example', ocpHost = 'https://api.ocp.example:6443', mutate } = {}) {
   const value = {
@@ -41,6 +42,7 @@ function form({ aapHost = 'https://aap.example', ocpHost = 'https://api.ocp.exam
       enabled: true,
       hostname: aapHost,
       organization: 'DEV',
+      oauth_token: OAUTH_TOKEN,
       admin_password: ADMIN_PASSWORD,
       vault_password: VAULT_PASSWORD,
       galaxy_setup_enabled: true,

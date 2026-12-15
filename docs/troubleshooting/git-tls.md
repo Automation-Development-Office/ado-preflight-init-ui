@@ -19,18 +19,28 @@ Bootstrap Git clone, fetch, or push fails against a Git host that uses a self-si
 
 ## Root cause
 
-Git TLS is controlled only by `git.skip_tls_verify` (Advanced Git Settings → Skip TLS certificate verification). Contoller/AAP TLS is a separate flag (`aap.skip_tls_verify`). An imported preflight file that omitted `git.skip_tls_verify` still skips Git TLS until the operator unchecks the box and saves an explicit `false`.
+Four TLS controls are independent:
+
+| Control | Field | Scope |
+|---------|-------|-------|
+| Preflight Git TLS | `git.skip_tls_verify` | Preflight clone/push only (lab default: on) |
+| Controller Git TLS | `git.controller_skip_tls_verify` | Contoller `AWX_TASK_ENV.GIT_SSL_NO_VERIFY` (default: off; opt-in) |
+| AAP API TLS | `aap.skip_tls_verify` | Contoller API calls from Preflight/bootstrap |
+| Galaxy TLS | `aap.ignore_galaxy_cert` | Collection retrieval |
+
+Preflight Git skip TLS never authorizes Controller-wide bypass. An imported file that omitted `git.skip_tls_verify` still skips Preflight Git TLS until the operator saves an explicit `false`. Legacy imports always leave `git.controller_skip_tls_verify` false.
 
 ## Resolution
 
-1. Open wizard **Step 2 → Advanced Git Settings**.
-2. For a lab Git host with a homemade certificate, leave **Skip TLS certificate verification** checked so clone/push use `http.sslVerify=false` / `GIT_SSL_NO_VERIFY=true`.
-3. For production, uncheck Skip TLS, trust the Git CA on the pod/EE, regenerate, and re-run bootstrap.
-4. Do not confuse this with Contoller API TLS or Keycloak TLS checkboxes.
+1. Open wizard **Step 2 → Advanced Git Settings → Connection Security**.
+2. For Preflight clone/push against a lab Git host with a homemade certificate, leave **Skip Preflight Git TLS** checked.
+3. If Contoller project sync fails with `SSL certificate problem: self-signed certificate in certificate chain` while Preflight clone succeeded: prefer trusting the Git CA on Contoller (`bundle_cacert_secret`). Lab-only: enable **Allow Controller-wide Git TLS bypass** (review shows Contoller-wide `AWX_TASK_ENV`), then re-run.
+4. Do not raise `aap.project_sync_timeout` for certificate errors.
+5. Do not confuse these with Contoller API TLS or Keycloak TLS checkboxes.
 
 ## Simpler
 
-Git certificate trust is one checkbox on Advanced Git Settings. Contoller and Keycloak have their own TLS switches.
+Preflight Git TLS and Contoller project-sync Git TLS are separate checkboxes. Contoller bypass is opt-in, Contoller-wide, and defaults off.
 
 ## Discovery
 

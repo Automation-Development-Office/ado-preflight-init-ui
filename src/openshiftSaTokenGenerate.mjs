@@ -13,6 +13,11 @@ import {
   inspectKubeconfig,
   kubeconfigMatchesApiHost
 } from './openshiftKubeconfigParse.mjs';
+import {
+  authenticateOpenShiftPassword,
+  buildEphemeralKubeconfigFromToken,
+  revokeTemporaryUserOAuthToken
+} from './openshiftPasswordAuth.mjs';
 
 export const DEFAULT_SA_NAME = 'ansible-sa';
 export const DEFAULT_SA_NAMESPACE = 'kube-system';
@@ -72,8 +77,10 @@ export function buildReviewedTarget({
   clusterRole = DEFAULT_CLUSTER_ROLE,
   durationSeconds = DEFAULT_TOKEN_DURATION_SECONDS,
   skipTls = false,
-  confirmClusterRole = false
+  confirmClusterRole = false,
+  authMethod = 'kubeconfig'
 } = {}) {
+  const method = String(authMethod || 'kubeconfig').trim() === 'password' ? 'password' : 'kubeconfig';
   return {
     apiHost: safeApiHost(apiHost),
     contextName: normText(contextName),
@@ -82,7 +89,8 @@ export function buildReviewedTarget({
     clusterRole: normText(clusterRole) || DEFAULT_CLUSTER_ROLE,
     durationSeconds: parseDurationSeconds(durationSeconds),
     skipTls: normBool(skipTls),
-    confirmClusterRole: normBool(confirmClusterRole)
+    confirmClusterRole: normBool(confirmClusterRole),
+    authMethod: method
   };
 }
 
@@ -193,9 +201,66 @@ function resolveTlsPolicy({
   return { ok: true, skipTls: false, certificateAuthorityData: '' };
 }
 
+/**
+ * Resolve kubeconfig text from either an uploaded kubeconfig or username/password.
+ * Password mode authenticates via challenging-client and builds an ephemeral kubeconfig.
+ */
+async function resolveKubeconfigMaterial(options = {}) {
+  const authMethod = String(options.authMethod || 'kubeconfig').trim() === 'password'
+    ? 'password'
+    : 'kubeconfig';
+  if (authMethod === 'kubeconfig') {
+    const kubeconfig = String(options.kubeconfig || '');
+    if (!kubeconfig.trim()) {
+      return fail('missing-kubeconfig', 'Kubeconfig is required.');
+    }
+    return {
+      ok: true,
+      authMethod,
+      kubeconfig,
+      temporaryUserToken: '',
+      passwordAuth: null
+    };
+  }
+
+  const apiHost = safeApiHost(options.apiHost);
+  if (!apiHost) {
+    return fail('api-host-required', 'Set the OpenShift API URL before using username and password.');
+  }
+  const authed = await authenticateOpenShiftPassword({
+    apiHost,
+    username: options.username,
+    password: options.password,
+    skipTls: options.skipTls === true,
+    confirmInsecureTls: options.confirmInsecureTls === true,
+    requestImpl: options.passwordRequestImpl || null
+  });
+  if (!authed.ok) return authed;
+
+  const kubeconfig = buildEphemeralKubeconfigFromToken({
+    apiHost,
+    token: authed.token,
+    skipTls: options.skipTls === true,
+    contextName: 'preflight-password-auth'
+  });
+  if (!kubeconfig) {
+    return fail('password-auth-failed', 'Could not build a temporary kubeconfig from the OAuth token.');
+  }
+  return {
+    ok: true,
+    authMethod,
+    kubeconfig,
+    temporaryUserToken: authed.token,
+    passwordAuth: {
+      expiresIn: authed.expiresIn,
+      authHost: authed.authHost || ''
+    }
+  };
+}
+
 async function prepareContext(options) {
   const {
-    kubeconfig,
+    kubeconfig: kubeconfigInput,
     contextName = '',
     apiHost = '',
     populateApiHost = false,
@@ -210,13 +275,20 @@ async function prepareContext(options) {
     reviewed = null,
     requireReviewed = true,
     createTransport = createOpenshiftTransport,
-    allowMutating = false
+    allowMutating = false,
+    authMethod: authMethodInput = 'kubeconfig',
+    username = '',
+    password = '',
+    passwordRequestImpl = null
   } = options;
 
   const saName = String(serviceAccount || DEFAULT_SA_NAME).trim();
   const ns = String(namespace || DEFAULT_SA_NAMESPACE).trim();
   const role = String(clusterRole || DEFAULT_CLUSTER_ROLE).trim();
   const seconds = parseDurationSeconds(duration);
+  const authMethod = String(authMethodInput || 'kubeconfig').trim() === 'password'
+    ? 'password'
+    : 'kubeconfig';
 
   if (!DNS1123.test(saName) || !DNS1123.test(ns) || !DNS1123.test(role)) {
     return fail('invalid-names', 'Service account, namespace, and cluster role must be valid DNS-1123 names.');
@@ -228,7 +300,22 @@ async function prepareContext(options) {
     );
   }
 
-  const inspected = inspectKubeconfig(kubeconfig, { contextName });
+  const material = await resolveKubeconfigMaterial({
+    authMethod,
+    kubeconfig: kubeconfigInput,
+    apiHost,
+    username,
+    password,
+    skipTls,
+    confirmInsecureTls,
+    passwordRequestImpl
+  });
+  if (!material.ok) return material;
+  const kubeconfig = material.kubeconfig;
+
+  const inspected = inspectKubeconfig(kubeconfig, {
+    contextName: authMethod === 'password' ? 'preflight-password-auth' : contextName
+  });
   if (!inspected.ok) return fail(inspected.code, inspected.error);
 
   const formHost = safeApiHost(apiHost);
@@ -279,7 +366,8 @@ async function prepareContext(options) {
     clusterRole: role,
     durationSeconds: seconds,
     skipTls: tls.skipTls,
-    confirmClusterRole
+    confirmClusterRole,
+    authMethod
   });
 
   if (requireReviewed) {
@@ -321,7 +409,10 @@ async function prepareContext(options) {
     tls,
     transport,
     expectedReviewed,
-    populatedApiHost: !formHost && populateApiHost === true
+    populatedApiHost: !formHost && populateApiHost === true,
+    authMethod,
+    temporaryUserToken: material.temporaryUserToken || '',
+    passwordAuth: material.passwordAuth || null
   };
 }
 
@@ -357,6 +448,15 @@ export async function previewOpenShiftSaTokenPlan(options = {}) {
   const plan = classifyRbacPlan({ saGet, crbGet, saName, namespace: ns, clusterRole: role, crbName });
   if (!plan.ok) return plan;
 
+  // Discard temporary password-auth materials from the preview result (never return them).
+  if (prepared.temporaryUserToken) {
+    await revokeTemporaryUserOAuthToken({
+      apiHost: resolvedHost,
+      token: prepared.temporaryUserToken,
+      skipTls: tls.skipTls
+    }).catch(() => ({ discarded: true }));
+  }
+
   return {
     ok: true,
     apiHost: resolvedHost,
@@ -368,6 +468,7 @@ export async function previewOpenShiftSaTokenPlan(options = {}) {
     skipTls: tls.skipTls,
     insecureSkipTlsSuggested: inspected.insecureSkipTlsSuggested === true,
     hasCertificateAuthorityData: Boolean(inspected.certificateAuthorityData),
+    authMethod: prepared.authMethod || 'kubeconfig',
     reviewed: expectedReviewed,
     plan: {
       serviceAccount: plan.saAction,
@@ -397,133 +498,152 @@ export async function generateOpenShiftSaToken(options = {}) {
     resolvedHost,
     inspected,
     seconds,
-    populatedApiHost
+    populatedApiHost,
+    temporaryUserToken,
+    authMethod,
+    tls
   } = prepared;
   const created = emptyCreated();
   const crbName = bindingName(saName, role);
 
-  const nsGet = await transport.get(`/api/v1/namespaces/${encodeURIComponent(ns)}`);
-  if (!nsGet.ok) {
-    if (nsGet.kind === ERROR_KIND.NOT_FOUND) {
-      return fail('namespace-missing', `Namespace "${ns}" was not found on the cluster.`);
-    }
-    if (nsGet.kind === ERROR_KIND.FORBIDDEN || nsGet.kind === ERROR_KIND.UNAUTHORIZED) {
-      return fail('insufficient-permissions', nsGet.message || 'Insufficient permissions to read namespaces.');
-    }
-    return fail('cluster-error', nsGet.message || 'Could not read the namespace.');
-  }
+  const discardTempUserToken = async () => {
+    if (!temporaryUserToken) return;
+    await revokeTemporaryUserOAuthToken({
+      apiHost: resolvedHost,
+      token: temporaryUserToken,
+      skipTls: tls?.skipTls === true
+    }).catch(() => ({ discarded: true }));
+  };
 
-  const saPath = `/api/v1/namespaces/${encodeURIComponent(ns)}/serviceaccounts/${encodeURIComponent(saName)}`;
-  const crbPath = `/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/${encodeURIComponent(crbName)}`;
-  const [saGet, crbGet] = await Promise.all([transport.get(saPath), transport.get(crbPath)]);
-  const plan = classifyRbacPlan({ saGet, crbGet, saName, namespace: ns, clusterRole: role, crbName });
-  if (!plan.ok) return plan;
+  try {
+    const nsGet = await transport.get(`/api/v1/namespaces/${encodeURIComponent(ns)}`);
+    if (!nsGet.ok) {
+      if (nsGet.kind === ERROR_KIND.NOT_FOUND) {
+        return fail('namespace-missing', `Namespace "${ns}" was not found on the cluster.`);
+      }
+      if (nsGet.kind === ERROR_KIND.FORBIDDEN || nsGet.kind === ERROR_KIND.UNAUTHORIZED) {
+        return fail('insufficient-permissions', nsGet.message || 'Insufficient permissions to read namespaces.');
+      }
+      return fail('cluster-error', nsGet.message || 'Could not read the namespace.');
+    }
 
-  if (plan.saAction === 'create') {
-    const saBody = {
-      apiVersion: 'v1',
-      kind: 'ServiceAccount',
-      metadata: { name: saName, namespace: ns }
-    };
-    const saCreate = await transport.post(
-      `/api/v1/namespaces/${encodeURIComponent(ns)}/serviceaccounts`,
-      saBody
-    );
-    if (!saCreate.ok) {
-      if (saCreate.kind === ERROR_KIND.FORBIDDEN || saCreate.kind === ERROR_KIND.UNAUTHORIZED) {
+    const saPath = `/api/v1/namespaces/${encodeURIComponent(ns)}/serviceaccounts/${encodeURIComponent(saName)}`;
+    const crbPath = `/apis/rbac.authorization.k8s.io/v1/clusterrolebindings/${encodeURIComponent(crbName)}`;
+    const [saGet, crbGet] = await Promise.all([transport.get(saPath), transport.get(crbPath)]);
+    const plan = classifyRbacPlan({ saGet, crbGet, saName, namespace: ns, clusterRole: role, crbName });
+    if (!plan.ok) return plan;
+
+    if (plan.saAction === 'create') {
+      const saBody = {
+        apiVersion: 'v1',
+        kind: 'ServiceAccount',
+        metadata: { name: saName, namespace: ns }
+      };
+      const saCreate = await transport.post(
+        `/api/v1/namespaces/${encodeURIComponent(ns)}/serviceaccounts`,
+        saBody
+      );
+      if (!saCreate.ok) {
+        if (saCreate.kind === ERROR_KIND.FORBIDDEN || saCreate.kind === ERROR_KIND.UNAUTHORIZED) {
+          return fail(
+            'insufficient-permissions',
+            'Insufficient permissions to create the service account.',
+            { created, failedStage: 'serviceaccount' }
+          );
+        }
         return fail(
-          'insufficient-permissions',
-          'Insufficient permissions to create the service account.',
+          'sa-create-failed',
+          saCreate.message || 'Could not create the service account.',
           { created, failedStage: 'serviceaccount' }
         );
       }
-      return fail(
-        'sa-create-failed',
-        saCreate.message || 'Could not create the service account.',
-        { created, failedStage: 'serviceaccount' }
-      );
+      created.sa = true;
     }
-    created.sa = true;
-  }
 
-  if (plan.bindingAction === 'create') {
-    const crbBody = {
-      apiVersion: 'rbac.authorization.k8s.io/v1',
-      kind: 'ClusterRoleBinding',
-      metadata: { name: crbName },
-      roleRef: {
-        apiGroup: 'rbac.authorization.k8s.io',
-        kind: 'ClusterRole',
-        name: role
-      },
-      subjects: [{ kind: 'ServiceAccount', name: saName, namespace: ns }]
-    };
-    const crbCreate = await transport.post('/apis/rbac.authorization.k8s.io/v1/clusterrolebindings', crbBody);
-    if (!crbCreate.ok) {
-      if (crbCreate.kind === ERROR_KIND.FORBIDDEN || crbCreate.kind === ERROR_KIND.UNAUTHORIZED) {
+    if (plan.bindingAction === 'create') {
+      const crbBody = {
+        apiVersion: 'rbac.authorization.k8s.io/v1',
+        kind: 'ClusterRoleBinding',
+        metadata: { name: crbName },
+        roleRef: {
+          apiGroup: 'rbac.authorization.k8s.io',
+          kind: 'ClusterRole',
+          name: role
+        },
+        subjects: [{ kind: 'ServiceAccount', name: saName, namespace: ns }]
+      };
+      const crbCreate = await transport.post('/apis/rbac.authorization.k8s.io/v1/clusterrolebindings', crbBody);
+      if (!crbCreate.ok) {
+        if (crbCreate.kind === ERROR_KIND.FORBIDDEN || crbCreate.kind === ERROR_KIND.UNAUTHORIZED) {
+          return fail(
+            'insufficient-permissions',
+            'Insufficient permissions to create the ClusterRoleBinding.',
+            { created, failedStage: 'clusterrolebinding' }
+          );
+        }
         return fail(
-          'insufficient-permissions',
-          'Insufficient permissions to create the ClusterRoleBinding.',
+          'binding-create-failed',
+          crbCreate.message || 'Could not create the ClusterRoleBinding.',
           { created, failedStage: 'clusterrolebinding' }
         );
       }
-      return fail(
-        'binding-create-failed',
-        crbCreate.message || 'Could not create the ClusterRoleBinding.',
-        { created, failedStage: 'clusterrolebinding' }
-      );
+      created.binding = true;
     }
-    created.binding = true;
-  }
 
-  const tokenBody = {
-    apiVersion: 'authentication.k8s.io/v1',
-    kind: 'TokenRequest',
-    spec: {
-      audiences: ['https://kubernetes.default.svc'],
-      expirationSeconds: seconds
-    }
-  };
-  const tokenRes = await transport.post(`${saPath}/token`, tokenBody);
-  if (!tokenRes.ok) {
-    if (tokenRes.kind === ERROR_KIND.FORBIDDEN || tokenRes.kind === ERROR_KIND.UNAUTHORIZED) {
+    const tokenBody = {
+      apiVersion: 'authentication.k8s.io/v1',
+      kind: 'TokenRequest',
+      spec: {
+        audiences: ['https://kubernetes.default.svc'],
+        expirationSeconds: seconds
+      }
+    };
+    const tokenRes = await transport.post(`${saPath}/token`, tokenBody);
+    if (!tokenRes.ok) {
+      if (tokenRes.kind === ERROR_KIND.FORBIDDEN || tokenRes.kind === ERROR_KIND.UNAUTHORIZED) {
+        return fail(
+          'insufficient-permissions',
+          'Insufficient permissions to create a service account token.',
+          { created, failedStage: 'token' }
+        );
+      }
       return fail(
-        'insufficient-permissions',
-        'Insufficient permissions to create a service account token.',
+        'token-failed',
+        tokenRes.message || 'Could not create a service account token.',
         { created, failedStage: 'token' }
       );
     }
-    return fail(
-      'token-failed',
-      tokenRes.message || 'Could not create a service account token.',
-      { created, failedStage: 'token' }
-    );
-  }
 
-  const token = String(tokenRes.body?.status?.token || '').trim();
-  if (!token) {
-    return fail('token-empty', 'The API did not return a token.', { created, failedStage: 'token' });
-  }
-  const expirationTimestamp = String(tokenRes.body?.status?.expirationTimestamp || '').trim() || null;
+    const token = String(tokenRes.body?.status?.token || '').trim();
+    if (!token) {
+      return fail('token-empty', 'The API did not return a token.', { created, failedStage: 'token' });
+    }
+    const expirationTimestamp = String(tokenRes.body?.status?.expirationTimestamp || '').trim() || null;
 
-  return {
-    ok: true,
-    token,
-    expirationTimestamp,
-    apiHost: resolvedHost,
-    populatedApiHost,
-    serviceAccount: saName,
-    namespace: ns,
-    clusterRole: role,
-    contextName: inspected.contextName,
-    durationSeconds: seconds,
-    created,
-    plan: {
-      serviceAccount: plan.saAction,
-      clusterRoleBinding: plan.bindingAction,
-      bindingName: crbName,
-      tokenRequest: 'create'
-    },
-    warnings: []
-  };
+    return {
+      ok: true,
+      token,
+      expirationTimestamp,
+      apiHost: resolvedHost,
+      populatedApiHost,
+      serviceAccount: saName,
+      namespace: ns,
+      clusterRole: role,
+      contextName: inspected.contextName,
+      durationSeconds: seconds,
+      authMethod: authMethod || 'kubeconfig',
+      created,
+      plan: {
+        serviceAccount: plan.saAction,
+        clusterRoleBinding: plan.bindingAction,
+        bindingName: crbName,
+        tokenRequest: 'create'
+      },
+      warnings: []
+    };
+  } finally {
+    // Always discard temporary user OAuth material. Revoke when the API allows;
+    // local discard alone does not guarantee the cluster revoked the token.
+    await discardTempUserToken();
+  }
 }

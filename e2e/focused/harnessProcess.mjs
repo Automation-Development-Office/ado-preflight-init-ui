@@ -274,7 +274,13 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       hubPublishAdo: replayed?.aap?.hub_publish_ado_collection === true,
       standaloneFlag: replayed?.aap?.standalone_run === true,
       aapGalaxy: plan.included.some((op) => op.id === 'aap.galaxy_setup'),
-      components: plan.included.filter((op) => op.kind === 'component' || op.kind === 'component-option').map((op) => op.id).sort()
+      components: plan.included.filter((op) => op.kind === 'component' || op.kind === 'component-option').map((op) => op.id).sort(),
+      // Normal-wizard regression observability (never secrets):
+      deploymentMode: String(replayed?.deployment_mode || ''),
+      aapEnabled: replayed?.aap?.enabled !== false,
+      aapVersion: String(replayed?.aap?.version || ''),
+      controllerGitSkipTls: replayed?.git?.controller_skip_tls_verify === true,
+      certManagerMode: String(replayed?.component_config?.cert_manager?.mode || '')
     });
     return sendJson(res, 202, { status: 'started', runId: engine.runId, startedAt: Date.now(), mode: 'bootstrap', fingerprintDigest: engine.fingerprintDigest });
   }

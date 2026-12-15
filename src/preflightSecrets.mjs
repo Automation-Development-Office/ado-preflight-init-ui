@@ -373,8 +373,14 @@ export function credentialReviewStatuses(payload = {}, { preferredOperation = nu
       && (payload.components.includes('openshift') || payload.components.includes('all'))
     );
 
+  // Install AAP requires admin password. Configure AAP may use admin when OAuth
+  // is absent. Normal wizard Using AAP requires OAuth only — saved admin
+  // credentials never satisfy that path.
+  const configureAap = op === 'configure-aap';
+  const normalAap = day2Aap && !configureAap;
   const adminRequired = installAap
-    || (day2Aap && !hasConfiguredSecret(aap.oauth_token));
+    || (configureAap && !hasConfiguredSecret(aap.oauth_token));
+  const oauthRequired = normalAap || (configureAap && !hasConfiguredSecret(aap.admin_password));
 
   const publishing = gitPublishingReviewStatus(payload);
 
@@ -392,6 +398,12 @@ export function credentialReviewStatuses(payload = {}, { preferredOperation = nu
       label: 'OpenShift API Token',
       status: statusFor(ocp.token, ocpTokenRequired),
       required: ocpTokenRequired
+    },
+    {
+      id: 'aap.oauth_token',
+      label: 'AAP OAuth Token',
+      status: statusFor(aap.oauth_token, oauthRequired),
+      required: oauthRequired
     },
     {
       id: 'aap.admin_password',
@@ -444,17 +456,27 @@ export function listRequiredSecretGaps(payload, options = {}) {
     missingLabel('aap.vault_password', aap.vault_password, 'Vault password')
   );
   // Install / Configure OpenShift shortcuts are not Contoller auth paths.
+  // Normal wizard Using AAP: OAuth required (admin credentials never satisfy).
+  // Configure AAP: OAuth or admin password for compatible Contoller operations.
   if (
     aap.enabled !== false
     && preferredOperation !== 'install-aap'
     && preferredOperation !== 'install-openshift'
     && preferredOperation !== 'configure-openshift'
   ) {
-    need(
-      !hasConfiguredSecret(aap.admin_password) && !hasConfiguredSecret(aap.oauth_token),
-      'aap.oauth_token',
-      'AAP admin password or OAuth token'
-    );
+    if (preferredOperation === 'configure-aap') {
+      need(
+        !hasConfiguredSecret(aap.admin_password) && !hasConfiguredSecret(aap.oauth_token),
+        'aap.oauth_token',
+        'AAP admin password or OAuth token'
+      );
+    } else {
+      need(
+        !hasConfiguredSecret(aap.oauth_token),
+        'aap.oauth_token',
+        missingLabel('aap.oauth_token', aap.oauth_token, 'AAP OAuth token')
+      );
+    }
   }
   if (preferredOperation === 'install-aap') {
     need(

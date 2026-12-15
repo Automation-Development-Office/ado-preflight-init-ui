@@ -74,6 +74,22 @@ const {
   formatAapInstallReadinessFailure
 } = require('./src/aapInstallReadiness.mjs');
 const {
+  applyEffectiveGalaxyAuthForExecution,
+  evaluateRegistryCredentialAdmission,
+  resolveEffectiveGalaxyToken,
+  stripUnusedRegistryCredentialForExecution
+} = require('./src/aapSharedToken.mjs');
+const { ACTION_IDS, resolveRunPlan } = require('./src/runPlan.mjs');
+const {
+  AAP_AUTH_WORKFLOW,
+  aapControllerAuthConfigured,
+  resolveAapAuthWorkflow
+} = require('./src/aapControllerAuth.mjs');
+const {
+  acquireAapOauthToken,
+  verifyGalaxyOauthCompatibility
+} = require('./src/aapOauthAcquire.mjs');
+const {
   isOpenShiftInstallAapPayload,
   assessInstallAapBootstrapAdmission,
   installAapAdmissionBlockedBody
@@ -2530,10 +2546,15 @@ async function pingAapController(data) {
   if (!base) {
     throw new Error('AAP Hostname URL is required');
   }
+  const requireOauth = data?.aap?.require_oauth === true;
   const token = String(data?.aap?.oauth_token || '').trim();
-  const username = String(data?.aap?.admin_username || '').trim();
-  const password = String(data?.aap?.admin_password || '').trim();
-  if (!token && !(username && password)) {
+  const username = requireOauth ? '' : String(data?.aap?.admin_username || '').trim();
+  const password = requireOauth ? '' : String(data?.aap?.admin_password || '').trim();
+  if (requireOauth) {
+    if (!token) {
+      throw new Error('AAP OAuth token is required');
+    }
+  } else if (!token && !(username && password)) {
     throw new Error('AAP OAuth token or admin username/password is required');
   }
   const skipTls = data?.aap?.skip_tls_verify === true;
@@ -2797,6 +2818,9 @@ function normalizePreflightPayload(input) {
   }
   // Missing key keeps the historical skip. Explicit true or false is kept.
   data.git.skip_tls_verify = resolveGitSkipTls(data.git.skip_tls_verify, { omittedSkips: true });
+  // Controller Git TLS bypass is never inherited from Preflight Git skip TLS.
+  // Legacy / omitted keys → false. Only explicit true authorizes Contoller-wide AWX_TASK_ENV.
+  data.git.controller_skip_tls_verify = data.git.controller_skip_tls_verify === true;
   if (data.git.overwrite_generated === undefined) data.git.overwrite_generated = false;
   if (data.git.vars_only === undefined) data.git.vars_only = false;
   normalizeGitOverrides(data.git);
@@ -3039,10 +3063,15 @@ function normalizePreflightPayload(input) {
   if (data.aap.skip_tls_verify === true && data.aap.container_registry_credential.verify_ssl === true) {
     data.aap.container_registry_credential.verify_ssl = false;
   }
-  // Hub/Galaxy API token is separate from Controller OAuth — only propagate shared Hub token.
+  // Effective Galaxy token: explicit override, else inherited General OAuth for same-instance Hub.
+  // Server re-resolves eligibility from hostnames — never trusts a client compatibility flag alone.
+  // Registry password falls back to administrator password only (never OAuth / Hub token).
   if (data.aap.galaxy_setup_enabled === true) {
-    const sharedHubToken = String(data.aap.galaxy_hub_token || '').trim();
+    applyEffectiveGalaxyAuthForExecution(data);
+    const sharedHubToken = String(data.aap.galaxy_hub_token || '').trim()
+      || resolveEffectiveGalaxyToken(data.aap).token;
     const generalUser = String(data.aap.admin_username || 'admin').trim() || 'admin';
+    const adminPassword = String(data.aap.admin_password || '').trim();
     const hubHost = galaxyHubHostnameForCredentials(data.aap);
     if (Array.isArray(data.aap.galaxy_credentials)) {
       data.aap.galaxy_credentials = data.aap.galaxy_credentials.map((credential) => {
@@ -3068,8 +3097,8 @@ function normalizePreflightPayload(input) {
     const registry = data.aap.container_registry_credential;
     if (registry && typeof registry === 'object' && registry.enabled !== false) {
       if (!String(registry.username || '').trim()) registry.username = generalUser;
-      if (!String(registry.password || '').trim() && sharedHubToken) {
-        registry.password = sharedHubToken;
+      if (!String(registry.password || '').trim() && adminPassword) {
+        registry.password = adminPassword;
       }
       if (!String(registry.host || '').trim()) {
         registry.host = hubHost || hostnameFromUrl(data.aap.hostname);
@@ -5959,7 +5988,8 @@ function buildBootstrapRecap(data, repoDir, selectedComponentApps, runtimeMs, ge
         ]
       : []),
     `AAP Galaxy credentials setup: ${data?.aap?.galaxy_setup_enabled ? 'yes' : 'no (optional; default off)'}`,
-    `Git SSL verify: ${data?.git?.skip_tls_verify === false ? 'enabled' : 'disabled (default)'}`
+    `Git SSL verify (Preflight clone/push): ${data?.git?.skip_tls_verify === false ? 'enabled' : 'disabled (default)'}`,
+    `Controller Git TLS bypass (AWX_TASK_ENV): ${data?.git?.controller_skip_tls_verify === true ? 'requested' : 'off (default)'}`
   ];
 
   // Hub-only / standalone / Not using AAP: do not list leftover JT/WF YAML
@@ -7389,19 +7419,45 @@ function sanitizeCreated(created) {
   };
 }
 
-/**
- * Read-only preview: plan create/reuse actions and reviewed snapshot. No mutations.
- */
-app.post('/api/openshift/generate-sa-token/preview', async (req, res) => {
-  res.setHeader('Cache-Control', 'no-store');
-  const body = req.body || {};
-  const kubeconfig = String(body.kubeconfig || '');
-  if (!kubeconfig.trim()) {
-    return res.status(400).json({ ok: false, code: 'missing-kubeconfig', error: 'Kubeconfig is required.' });
+function clearOpenShiftTokenSecrets(req) {
+  if (!req?.body || typeof req.body !== 'object') return;
+  req.body.kubeconfig = '';
+  req.body.password = '';
+  req.body.username = req.body.username ? String(req.body.username).slice(0, 256) : '';
+}
+
+function openshiftSaTokenAuthFromBody(body = {}) {
+  const authMethod = String(body.auth_mode || body.authMethod || 'kubeconfig').trim() === 'password'
+    ? 'password'
+    : 'kubeconfig';
+  // Password auth is only offered in Configure OpenShift UI. Reject unless the
+  // client declares that scope (defense in depth; Install AAP never sends this).
+  if (authMethod === 'password' && body.feature_scope !== 'configure-openshift') {
+    return {
+      ok: false,
+      code: 'password-auth-scope',
+      error: 'Username/password token generation is only available for Configure OpenShift.'
+    };
   }
-  try {
-    const result = await previewOpenShiftSaTokenPlan({
-      kubeconfig,
+  if (authMethod === 'kubeconfig' && !String(body.kubeconfig || '').trim()) {
+    return { ok: false, code: 'missing-kubeconfig', error: 'Kubeconfig is required.' };
+  }
+  if (authMethod === 'password') {
+    if (!String(body.api_host || body.host || '').trim()) {
+      return { ok: false, code: 'api-host-required', error: 'OpenShift API URL is required for username/password authentication.' };
+    }
+    if (!String(body.username || '').trim() || !String(body.password || '')) {
+      return { ok: false, code: 'missing-credentials', error: 'Username and password are required.' };
+    }
+  }
+  return {
+    ok: true,
+    authMethod,
+    options: {
+      authMethod,
+      kubeconfig: String(body.kubeconfig || ''),
+      username: String(body.username || '').trim(),
+      password: String(body.password || ''),
       contextName: String(body.context || body.contextName || '').trim(),
       apiHost: String(body.api_host || body.host || '').trim(),
       populateApiHost: body.populate_api_host === true,
@@ -7412,8 +7468,25 @@ app.post('/api/openshift/generate-sa-token/preview', async (req, res) => {
       duration: body.duration,
       clusterRole: String(body.cluster_role || '').trim(),
       confirmClusterRole: body.confirm_cluster_role === true
-    });
-    if (req.body) req.body.kubeconfig = '';
+    }
+  };
+}
+
+/**
+ * Read-only preview: plan create/reuse actions and reviewed snapshot. No mutations.
+ * Supports kubeconfig or Configure OpenShift username/password (challenging-client).
+ */
+app.post('/api/openshift/generate-sa-token/preview', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const body = req.body || {};
+  const auth = openshiftSaTokenAuthFromBody(body);
+  if (!auth.ok) {
+    clearOpenShiftTokenSecrets(req);
+    return res.status(400).json({ ok: false, code: auth.code, error: auth.error });
+  }
+  try {
+    const result = await previewOpenShiftSaTokenPlan(auth.options);
+    clearOpenShiftTokenSecrets(req);
     if (!result.ok) {
       event(`OpenShift SA token preview: ${result.code || 'failed'}`);
       return res.status(openshiftSaTokenFailureStatus(result.code)).json({
@@ -7438,11 +7511,12 @@ app.post('/api/openshift/generate-sa-token/preview', async (req, res) => {
       skipTls: result.skipTls === true,
       insecureSkipTlsSuggested: result.insecureSkipTlsSuggested === true,
       hasCertificateAuthorityData: result.hasCertificateAuthorityData === true,
+      authMethod: result.authMethod || auth.authMethod,
       reviewed: result.reviewed,
       plan: result.plan
     });
   } catch (err) {
-    if (req.body) req.body.kubeconfig = '';
+    clearOpenShiftTokenSecrets(req);
     const message = String(err?.message || 'Preview failed.').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
     event(`OpenShift SA token preview failed: ${message}`);
     return res.status(502).json({ ok: false, code: 'internal-error', error: message });
@@ -7451,39 +7525,31 @@ app.post('/api/openshift/generate-sa-token/preview', async (req, res) => {
 
 /**
  * Mutating: create/reuse SA + optional ClusterRoleBinding, mint TokenRequest.
- * Kubeconfig is processed in memory only and never logged or returned.
+ * Kubeconfig / password / temporary user OAuth tokens are processed in memory only
+ * and never logged or returned.
  */
 app.post('/api/openshift/generate-sa-token', async (req, res) => {
   res.setHeader('Cache-Control', 'no-store');
   const body = req.body || {};
-  const kubeconfig = String(body.kubeconfig || '');
-  if (!kubeconfig.trim()) {
-    return res.status(400).json({ ok: false, code: 'missing-kubeconfig', error: 'Kubeconfig is required.' });
+  const auth = openshiftSaTokenAuthFromBody(body);
+  if (!auth.ok) {
+    clearOpenShiftTokenSecrets(req);
+    return res.status(400).json({ ok: false, code: auth.code, error: auth.error });
   }
   try {
     const result = await generateOpenShiftSaToken({
-      kubeconfig,
-      contextName: String(body.context || body.contextName || '').trim(),
-      apiHost: String(body.api_host || body.host || '').trim(),
-      populateApiHost: body.populate_api_host === true,
-      skipTls: body.skip_tls_verify === true,
-      confirmInsecureTls: body.confirm_insecure_tls === true,
-      serviceAccount: String(body.service_account || '').trim(),
-      namespace: String(body.namespace || '').trim(),
-      duration: body.duration,
-      clusterRole: String(body.cluster_role || '').trim(),
-      confirmClusterRole: body.confirm_cluster_role === true,
+      ...auth.options,
       confirmMutations: body.confirm_mutations === true,
       reviewed: body.reviewed && typeof body.reviewed === 'object' ? body.reviewed : null,
       requireReviewed: true
     });
-    // Drop kubeconfig from memory references ASAP (req.body retained by Express until GC).
-    if (req.body) req.body.kubeconfig = '';
+    clearOpenShiftTokenSecrets(req);
     if (!result.ok) {
       event(
         `OpenShift SA token generate: ${result.code || 'failed'}`
         + ` created_sa=${result.created?.sa === true} created_binding=${result.created?.binding === true}`
         + ` stage=${result.failedStage || 'validation'}`
+        + ` auth=${auth.authMethod}`
       );
       return res.status(openshiftSaTokenFailureStatus(result.code)).json({
         ok: false,
@@ -7499,7 +7565,8 @@ app.post('/api/openshift/generate-sa-token', async (req, res) => {
     event(
       `OpenShift SA token generate ok @ ${result.apiHost} `
       + `sa=${result.namespace}/${result.serviceAccount} `
-      + `created_sa=${result.created?.sa === true} created_binding=${result.created?.binding === true}`
+      + `created_sa=${result.created?.sa === true} created_binding=${result.created?.binding === true} `
+      + `auth=${result.authMethod || auth.authMethod}`
     );
     return res.status(200).json({
       ok: true,
@@ -7512,12 +7579,13 @@ app.post('/api/openshift/generate-sa-token', async (req, res) => {
       clusterRole: result.clusterRole,
       contextName: result.contextName,
       durationSeconds: result.durationSeconds,
+      authMethod: result.authMethod || auth.authMethod,
       created: sanitizeCreated(result.created),
       plan: result.plan,
       warnings: result.warnings || []
     });
   } catch (err) {
-    if (req.body) req.body.kubeconfig = '';
+    clearOpenShiftTokenSecrets(req);
     const message = String(err?.message || 'Token generation failed.').replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
     event(`OpenShift SA token generate failed: ${message}`);
     return res.status(502).json({
@@ -10670,6 +10738,88 @@ app.post('/api/aap-ping', async (req, res) => {
 });
 
 /**
+ * Automated AAP OAuth token acquisition (explicit user approval required in UI).
+ * Reuses a valid existing token; mints via gateway (2.5+) or Contoller (2.4) APIs;
+ * validates against Contoller. Never called from form load or ordinary ping.
+ */
+app.post('/api/aap/oauth-token', async (req, res) => {
+  try {
+    const aap = req.body?.aap && typeof req.body.aap === 'object' ? req.body.aap : (req.body || {});
+    const result = await acquireAapOauthToken({
+      hostname: aap.hostname,
+      username: aap.admin_username,
+      password: aap.admin_password,
+      skipTls: aap.skip_tls_verify === true,
+      version: aap.version || '',
+      existingToken: aap.oauth_token || ''
+    });
+    if (!result.ok) {
+      return res.status(400).json({
+        ok: false,
+        error: result.error || 'OAuth token acquisition failed',
+        preserveExisting: true
+      });
+    }
+    // Never log the token value.
+    event(`AAP OAuth token ${result.reused ? 'revalidated' : 'minted'} for ${String(aap.hostname || '').replace(/\/+$/, '')}`);
+    return res.status(200).json({
+      ok: true,
+      token: result.token,
+      reused: result.reused === true,
+      minted: result.minted === true,
+      validated: result.validated === true,
+      message: result.message || ''
+    });
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      error: err.message || 'OAuth token acquisition failed',
+      preserveExisting: true
+    });
+  }
+});
+
+/**
+ * Verify General OAuth against a protected Galaxy endpoint for same-instance Hub.
+ * UI-only hint; execution re-resolves inheritance from hostnames and does not trust
+ * a client-supplied compatibility flag alone.
+ */
+app.post('/api/aap/galaxy-token-compat', async (req, res) => {
+  try {
+    const aap = req.body?.aap && typeof req.body.aap === 'object' ? req.body.aap : (req.body || {});
+    const result = await verifyGalaxyOauthCompatibility({
+      hostname: aap.hostname,
+      hubHostname: aap.hub_hostname || '',
+      token: aap.oauth_token || '',
+      skipTls: aap.skip_tls_verify === true || aap.ignore_galaxy_cert === true,
+      aap
+    });
+    if (!result.ok) {
+      return res.status(400).json({
+        ok: false,
+        compatible: false,
+        inheritEligible: result.inheritEligible === true,
+        error: result.error || 'Galaxy compatibility check failed'
+      });
+    }
+    return res.status(200).json({
+      ok: true,
+      compatible: true,
+      inheritEligible: true,
+      message: `Galaxy accepted the General OAuth token (${result.scheme}) at ${result.url}`,
+      scheme: result.scheme,
+      url: result.url
+    });
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      compatible: false,
+      error: err.message || 'Galaxy compatibility check failed'
+    });
+  }
+});
+
+/**
  * Keycloak discovery for the AAP Keycloak OIDC authenticator. Read only.
  *
  * Basic discovery sends no credentials. Extended discovery signs in with an administrator
@@ -12841,10 +12991,27 @@ async function runScaffoldingRequest(req, res, options = {}) {
       inferPreferredOperation,
       hasConfiguredSecret
     } = await import('./src/preflightSecrets.mjs');
-    const preferredOperation = inferPreferredOperation(data);
+    const runScope = body?.run_scope && typeof body.run_scope === 'object' ? body.run_scope : null;
+    const preferredOperation = runScope?.entry || inferPreferredOperation(data);
+    const authWorkflow = resolveAapAuthWorkflow({
+      data,
+      preferredOperation,
+      runScope
+    });
     const placeholders = listPlaceholderSecretPaths(data);
     const gapsBeforeStrip = listRequiredSecretGaps(data, { preferredOperation });
+    // Evaluate suspicious registry credentials BEFORE destructive strip/normalize
+    // so Hub EE admission cannot be skipped by clearing the ambiguous password first.
+    const registryAck = body?.registry_credential_acknowledged === true;
+    const registryAckFingerprint = String(body?.registry_credential_ack_fingerprint || '').trim();
+    const registryAdmission = evaluateRegistryCredentialAdmission(data?.aap || {}, {
+      acknowledged: registryAck,
+      ackFingerprint: registryAckFingerprint
+    });
     data = preparePayloadForExecution(data);
+    stripUnusedRegistryCredentialForExecution(data, {
+      allowSuspicious: registryAck && registryAckFingerprint === registryAdmission.fingerprint
+    });
     if (!simulationRequested) {
       // Same operation-aware rules as client Review / Bootstrap preflight.
       // Unused [redacted] Git PAT must not block when auto_push is off
@@ -12869,6 +13036,74 @@ async function runScaffoldingRequest(req, res, options = {}) {
             + 'Redacted placeholders like [redacted] are not valid credentials.'
         });
       }
+
+      // Authoritative Contoller auth by workflow — hidden admin credentials never
+      // satisfy normal wizard Using AAP.
+      if (
+        authWorkflow === AAP_AUTH_WORKFLOW.NORMAL_AAP
+        && !aapControllerAuthConfigured(data?.aap || {}, { workflow: authWorkflow })
+      ) {
+        event('Bootstrap failed: AAP OAuth token required for normal wizard Using AAP');
+        return res.status(400).json({
+          status: 'failed',
+          exitCode: 2,
+          error:
+            'AAP OAuth token is required for the normal wizard when Using AAP. '
+            + 'Administrator username/password alone cannot authenticate Contoller API access. '
+            + 'Generate or paste an OAuth token on Platform Configuration → AAP.'
+        });
+      }
+
+      if (registryAdmission.block) {
+        event('Bootstrap failed: ambiguous registry credential matches OAuth/Galaxy token');
+        return res.status(400).json({
+          status: 'failed',
+          exitCode: 2,
+          code: registryAdmission.code || 'registry-credential-ambiguous',
+          error: registryAdmission.message,
+          // Non-secret fingerprint so the UI can bind acknowledgment to this payload.
+          registry_credential_ack_fingerprint: registryAdmission.fingerprint
+        });
+      }
+
+      // Contoller target is independent of OpenShift-only API auth: any plan that
+      // includes controller_apply requires a Contoller hostname (and auth for that op).
+      const admissionPlan = resolveRunPlan({
+        data,
+        scope: runScope || { mode: 'wizard', entry: null },
+        selection: 'strict'
+      });
+      const includesControllerApply = (admissionPlan.included || [])
+        .some((op) => op.id === ACTION_IDS.controllerApply);
+      if (includesControllerApply && !String(data?.aap?.hostname || '').trim()) {
+        event('Bootstrap failed: Contoller hostname required for Controller apply');
+        return res.status(400).json({
+          status: 'failed',
+          exitCode: 2,
+          code: 'controller-hostname-required',
+          error:
+            'Controller apply is part of this run, but AAP Hostname URL is missing. '
+            + 'Set Platform Configuration → AAP → Hostname URL. '
+            + 'Configure OpenShift alone (without Using AAP / Controller apply) does not require Contoller.'
+        });
+      }
+      if (
+        includesControllerApply
+        && authWorkflow === AAP_AUTH_WORKFLOW.OPENSHIFT_ONLY
+        && !aapControllerAuthConfigured(data?.aap || {}, { workflow: AAP_AUTH_WORKFLOW.CONFIGURE_AAP })
+      ) {
+        event('Bootstrap failed: Contoller auth required for Controller apply');
+        return res.status(400).json({
+          status: 'failed',
+          exitCode: 2,
+          code: 'controller-auth-required',
+          error:
+            'Controller apply is part of this run. Provide an AAP OAuth token or '
+            + 'administrator username/password for Contoller API access. '
+            + 'OpenShift API authentication alone is not enough when Contoller templates are applied.'
+        });
+      }
+
       if (hardGaps.length) {
         event(`Bootstrap failed: unresolved credential placeholders (${hardGaps.length})`);
         return res.status(400).json({
@@ -14083,6 +14318,7 @@ for generated_file in ('MANIFEST.json', 'FILES.json'):
     git_override_group_vars_env: overrideGroupVarsEnv,
     git_override_job_workflow_templates: overrideJtWf,
     git_skip_tls_verify: gitSkipTlsVerify,
+    git_controller_skip_tls_verify: data?.git?.controller_skip_tls_verify === true,
     git_vars_only: varsOnly,
     scm_tool: scmTool,
     git_auth_mode: gitUsesBearerAuth ? 'bearer' : 'basic',
@@ -14244,6 +14480,7 @@ ansible-playbook \\
   -e bootstrap_generate_playbook_repo_git_url=${JSON.stringify(repoUrl)} \\
   -e generate_playbook_repo_git_ssl_verify=${gitSkipTlsVerify ? 'false' : 'true'} \\
   -e bootstrap_generate_playbook_repo_git_ssl_verify=${gitSkipTlsVerify ? 'false' : 'true'} \\
+  -e bootstrap_controller_git_skip_tls_verify=${data?.git?.controller_skip_tls_verify === true ? 'true' : 'false'} \\
   -e generate_playbook_repo_git_branch="${data.aap.git_branch}" \\
   -e bootstrap_generate_playbook_repo_git_branch="${data.aap.git_branch}" \\
   -e generate_playbook_repo_git_commit_message="Generate ADO bootstrap content for ${envName}" \\

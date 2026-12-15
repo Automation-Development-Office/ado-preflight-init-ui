@@ -71,24 +71,35 @@ test('Galaxy API token is required only when Galaxy setup needs a token', () => 
   assert.equal(galaxyApiTokenRequired({ galaxy_setup_enabled: false }), false);
   assert.equal(galaxyApiTokenRequired({
     galaxy_setup_enabled: true,
+    hostname: 'https://aap.example.com',
     galaxy_hub_token: '',
     galaxy_credentials: []
   }), true);
   assert.equal(galaxyApiTokenRequired({
     galaxy_setup_enabled: true,
+    hostname: 'https://aap.example.com',
     galaxy_hub_token: 'tok',
     galaxy_credentials: []
   }), false);
   assert.equal(galaxyApiTokenRequired({
     galaxy_setup_enabled: true,
+    hostname: 'https://aap.example.com',
     galaxy_hub_token: '',
     galaxy_credentials: [{ enabled: true, token: 'per-cred' }]
   }), false);
+  assert.equal(galaxyApiTokenRequired({
+    galaxy_setup_enabled: true,
+    hostname: 'https://aap.example.com',
+    oauth_token: 'inherited-oauth',
+    galaxy_hub_token: '',
+    galaxy_credentials: []
+  }), false);
 });
 
-test('App wires Get AAP OAuth token and Get Galaxy API token links without new wizard steps', () => {
+test('App wires Get AAP OAuth token and Get Galaxy API token without new wizard steps', () => {
   assert.match(app, /get-aap-oauth-token/);
   assert.match(app, /get-galaxy-api-token/);
+  assert.match(app, /manage-aap-oauth-tokens/);
   assert.match(app, /buildAapOauthTokenUrl/);
   assert.match(app, /buildGalaxyApiTokenUrl/);
   assert.match(app, /galaxyApiTokenRequired/);

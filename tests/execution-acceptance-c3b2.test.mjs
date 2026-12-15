@@ -40,10 +40,11 @@ const normalizePayload = (copy) => serverFns.normalizePreflightPayload(copy);
 
 const GALAXY_TOKEN = 'CANARY-c3b2-galaxy-token-71aa';
 const ADMIN_PASSWORD = 'CANARY-c3b2-admin-pw-02be';
+const OAUTH_TOKEN = 'CANARY-c3b2-oauth-token-9f31';
 const VAULT_PASSWORD = 'CANARY-c3b2-vault-pw-c9d4';
 const OCP_TOKEN = 'CANARY-c3b2-ocp-token-6e10';
 const GIT_TOKEN = 'CANARY-c3b2-git-token-b385';
-const CANARIES = [GALAXY_TOKEN, ADMIN_PASSWORD, VAULT_PASSWORD, OCP_TOKEN, GIT_TOKEN];
+const CANARIES = [GALAXY_TOKEN, ADMIN_PASSWORD, OAUTH_TOKEN, VAULT_PASSWORD, OCP_TOKEN, GIT_TOKEN];
 
 const GALAXY = ACTION_IDS.galaxySetup;
 const ids = (items) => items.map((o) => o.id);
@@ -62,6 +63,8 @@ function form({ openshiftOptions = ['nfs_csi'], selected = ['provision'], mutate
       enabled: true,
       hostname: 'https://aap.example',
       organization: 'DEV',
+      // Normal wizard Using AAP requires OAuth. Admin password remains for Configure AAP.
+      oauth_token: OAUTH_TOKEN,
       admin_password: ADMIN_PASSWORD,
       vault_password: VAULT_PASSWORD,
       galaxy_setup_enabled: true,

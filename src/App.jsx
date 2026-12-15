@@ -119,9 +119,18 @@ import {
 } from '../git-tls.js';
 import { gitProviderSelectOptions } from '../git-providers.js';
 import {
+  AAP_AUTH_WORKFLOW,
+  aapAdminAuthAlternativeAllowed,
   aapAdminCredentialsPresent,
-  aapControllerAuthMissingLabel
+  aapControllerAuthConfigured,
+  aapControllerAuthMissingLabel,
+  aapPingRequiresOauthToken,
+  resolveAapAuthWorkflow
 } from './aapControllerAuth.mjs';
+import {
+  aapVersionMismatch,
+  detectAapVersionFromPing
+} from './aapVersionDetect.mjs';
 import {
   applyQuickDraft,
   diffQuickDraft,
@@ -207,6 +216,16 @@ import {
   buildGalaxyApiTokenUrl,
   galaxyApiTokenRequired
 } from './aapTokenAcquisition.mjs';
+import {
+  detectSuspiciousRegistryPassword,
+  galaxyCompatibilityFingerprint,
+  galaxyTokenSatisfied,
+  isGalaxyInheritEligible,
+  registryCredentialAckFingerprint as computeRegistryCredentialAckFingerprint,
+  registryCredentialInUse,
+  resolveEffectiveGalaxyToken,
+  stripUnusedRegistryCredentialForExecution
+} from './aapSharedToken.mjs';
 import ShellCommandBlock from './ShellCommandBlock.jsx';
 import OpenShiftGenerateTokenModal from './OpenShiftGenerateTokenModal.jsx';
 import {
@@ -2082,11 +2101,11 @@ function disablePublicGalaxyCredential(aap) {
 
 function galaxySetupTokenError(aap) {
   if (!aap || aap.galaxy_setup_enabled !== true) return '';
-  if (hasConfiguredSecret(aap.galaxy_hub_token)) return '';
-  const enabled = (Array.isArray(aap.galaxy_credentials) ? aap.galaxy_credentials : [])
-    .filter(credential => credential && credential.enabled !== false);
-  const missing = enabled.filter(credential => !hasConfiguredSecret(credential.token));
-  if (enabled.length > 0 && missing.length === 0) return '';
+  if (galaxyTokenSatisfied(aap, { hasConfiguredSecret })) return '';
+  const resolved = resolveEffectiveGalaxyToken(aap);
+  if (resolved.inheritEligible) {
+    return 'Galaxy setup needs a Contoller OAuth token (inherited from General) or a Galaxy API token override. Per-credential tokens also work.';
+  }
   return 'Galaxy setup needs an API token. Set Galaxy → Hub / Galaxy API token, or put a token on each enabled Galaxy credential. One of those is enough.';
 }
 
@@ -2129,8 +2148,12 @@ function wizardRequirements(source, readinessHelpers = {}) {
   if (aap.enabled !== false) {
     if (!String(aap.hostname || '').trim()) pushPlatform('AAP Hostname URL');
     if (!String(aap.organization || '').trim()) pushPlatform('Organization Name');
-    if (!hasConfiguredSecret(aap.admin_password) && !hasConfiguredSecret(aap.oauth_token)) {
-      pushPlatform(aapControllerAuthMissingLabel());
+    const authWorkflow = resolveAapAuthWorkflow({
+      data: source,
+      preferredOperation: preferred
+    });
+    if (!aapControllerAuthConfigured(aap, { workflow: authWorkflow })) {
+      pushPlatform(aapControllerAuthMissingLabel(authWorkflow));
     }
     if (aap.galaxy_setup_enabled === true && galaxySetupTokenError(aap)) {
       pushPlatform('Galaxy API token');
@@ -2193,6 +2216,9 @@ const defaults = {
     // New blank forms skip Git TLS (lab CA escape hatch). Import keeps
     // explicit false; omitted key still normalizes to true (legacy).
     skip_tls_verify: GIT_FORM_DEFAULTS.skip_tls_verify,
+    // Controller-wide Git TLS bypass is always opt-in (default false).
+    // Never inherited from skip_tls_verify — including legacy imports.
+    controller_skip_tls_verify: GIT_FORM_DEFAULTS.controller_skip_tls_verify === true,
     // Legacy boolean; kept in sync with git.overrides.all for imported JSON.
     overwrite_generated: false,
     overrides: {
@@ -3427,6 +3453,12 @@ function App() {
   const [aapPingBusy, setAapPingBusy] = useState(false);
   const [aapPingMessage, setAapPingMessage] = useState('');
   const [aapPingStatus, setAapPingStatus] = useState(''); // '' | success | error — from real /api/aap-ping
+  const [aapDetectedVersion, setAapDetectedVersion] = useState(null); // { detected, controllerVersion } | null
+  const [registryCredentialAcknowledged, setRegistryCredentialAcknowledged] = useState(false);
+  const [registryCredentialAckFingerprint, setRegistryCredentialAckFingerprint] = useState('');
+  const [aapOauthAcquireBusy, setAapOauthAcquireBusy] = useState(false);
+  const [aapOauthAcquireMessage, setAapOauthAcquireMessage] = useState('');
+  const [galaxyInheritCompat, setGalaxyInheritCompat] = useState(null); // { fingerprint, ok, message } — UI only
   // Optional admin fields; hiding does not clear aap.admin_* (token stays primary).
   const [showAapAdminCredentials, setShowAapAdminCredentials] = useState(false);
   const [showIdmSecrets, setShowIdmSecrets] = useState(false);
@@ -3938,14 +3970,38 @@ function App() {
     data.openshift?.skip_tls_verify
   ]);
 
-  const renderAapGeneralConfiguration = () => {
+  const renderAapGeneralConfiguration = ({ authMode = 'platform' } = {}) => {
+    const authWorkflow = authMode === 'configure-aap'
+      ? AAP_AUTH_WORKFLOW.CONFIGURE_AAP
+      : resolveAapAuthWorkflow({
+        data,
+        preferredOperation: preferredOperation === 'configure-aap'
+          ? 'configure-aap'
+          : (preferredOperation === 'install-aap' ? 'install-aap' : null)
+      });
+    const allowAdminAuthAlternative = aapAdminAuthAlternativeAllowed(authWorkflow)
+      || authMode === 'configure-aap';
     const connStatus = aapConnectionStatusLabel();
-    const aapMissing = wizardRequirements(data).aap || [];
+    const aapMissing = wizardRequirements(data, {
+      preferredOperation: authMode === 'configure-aap' ? 'configure-aap' : preferredOperation
+    }).aap || [];
     const hostnameMissing = aapMissing.includes('AAP Hostname URL');
     const orgMissing = aapMissing.includes('Organization Name');
-    const authMissing = aapMissing.includes(aapControllerAuthMissingLabel());
-    const adminVisible = showAapAdminCredentials;
-    const tokenPreferredRequired = !hasConfiguredSecret(data.aap?.admin_password);
+    const authMissingLabel = aapControllerAuthMissingLabel(
+      allowAdminAuthAlternative ? AAP_AUTH_WORKFLOW.CONFIGURE_AAP : AAP_AUTH_WORKFLOW.NORMAL_AAP
+    );
+    const authMissing = aapMissing.includes(authMissingLabel)
+      || aapMissing.includes('AAP OAuth token')
+      || aapMissing.includes('Admin password or OAuth token');
+    const adminVisible = allowAdminAuthAlternative && showAapAdminCredentials;
+    // Normal wizard: OAuth always required. Configure AAP: OAuth required unless admin password set.
+    const oauthRequired = allowAdminAuthAlternative
+      ? !hasConfiguredSecret(data.aap?.admin_password)
+      : true;
+    const versionMismatch = aapVersionMismatch(
+      data.aap?.version,
+      aapDetectedVersion?.detected || null
+    );
     return (
       <>
         <div className="ado-git-section-title" style={{ marginBottom: '14px' }}>General AAP Settings</div>
@@ -3986,6 +4042,7 @@ function App() {
                     value={data.aap.hostname}
                     onChange={(_, v) => {
                       clearAapPingStatus();
+                      setAapDetectedVersion(null);
                       setAapHostname(v);
                     }}
                     placeholder="aap.example.com"
@@ -4002,14 +4059,58 @@ function App() {
                 <div className="ado-field-error" role="alert">AAP hostname is required.</div>
               )}
             </GridItem>
+            <GridItem span={6}>
+              <FormGroup
+                label={labelWithHelp(
+                  'AAP Version',
+                  'Product version of the existing AAP target. Used for Contoller API routing and default EE image paths. Install AAP uses a separate deployment version when installing.'
+                )}
+              >
+                <select
+                  id="field-aap-version"
+                  value={aapCompactVersion(data.aap?.version)}
+                  onChange={(e) => setAapVersion(e.target.value)}
+                  style={{ width: '100%', height: '36px', padding: '8px' }}
+                  data-field-path="aap.version"
+                  data-testid="aap-version-select"
+                >
+                  {AAP_VERSION_OPTIONS.map((option) => (
+                    <option key={option.value} value={option.value}>{option.label}</option>
+                  ))}
+                </select>
+              </FormGroup>
+              {versionMismatch.mismatch && (
+                <div
+                  className="ado-field-error"
+                  role="status"
+                  data-testid="aap-version-mismatch"
+                  style={{ marginTop: '6px' }}
+                >
+                  {versionMismatch.message}
+                  {versionMismatch.detected ? (
+                    <>
+                      {' '}
+                      <Button
+                        variant="link"
+                        isInline
+                        onClick={() => setAapVersion(versionMismatch.detected)}
+                        data-testid="aap-version-adopt-detected"
+                      >
+                        Adopt detected {aapDottedVersion(versionMismatch.detected)}
+                      </Button>
+                    </>
+                  ) : null}
+                </div>
+              )}
+            </GridItem>
             <GridItem span={12}>
               <div className="ado-git-section-title" style={{ marginBottom: '8px', fontSize: '14px' }}>
                 Contoller API authentication
               </div>
               <FormGroup
                 label={labelWithHelp('OAuth token', aapHelp.oauthToken, 'aap.oauth_token')}
-                isRequired={tokenPreferredRequired}
-                validated={authMissing && tokenPreferredRequired ? 'error' : 'default'}
+                isRequired={oauthRequired}
+                validated={authMissing && oauthRequired ? 'error' : 'default'}
               >
                 <div style={{ display: 'flex', gap: '8px' }}>
                   <TextInput
@@ -4018,12 +4119,18 @@ function App() {
                     value={data.aap.oauth_token}
                     onChange={(_, v) => {
                       clearAapPingStatus();
+                      setGalaxyInheritCompat(null);
+                      setAapOauthAcquireMessage('');
                       set('aap.oauth_token', v);
                     }}
-                    validated={authMissing && tokenPreferredRequired ? 'error' : 'default'}
-                    aria-invalid={authMissing && tokenPreferredRequired}
-                    className={authMissing && tokenPreferredRequired ? 'ado-input-error' : undefined}
-                    placeholder="Preferred for Contoller API access"
+                    validated={authMissing && oauthRequired ? 'error' : 'default'}
+                    aria-invalid={authMissing && oauthRequired}
+                    className={authMissing && oauthRequired ? 'ado-input-error' : undefined}
+                    placeholder={
+                      allowAdminAuthAlternative
+                        ? 'Preferred for Contoller API access'
+                        : 'Required for Contoller API access'
+                    }
                     data-field-path="aap.oauth_token"
                   />
                   <Button
@@ -4034,8 +4141,9 @@ function App() {
                   </Button>
                 </div>
                 <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '6px' }}>
-                  Preferred for Contoller API access. Admin credentials alone still work for
-                  supported Contoller operations on an existing AAP.
+                  {allowAdminAuthAlternative
+                    ? 'Preferred for Contoller API access. Administrator credentials may authenticate compatible Configure AAP operations and OAuth acquisition.'
+                    : 'Required for the normal wizard when Using AAP. Administrator credentials alone cannot authenticate Platform Configuration, Components & Profiles, or normal Bootstrap.'}
                 </div>
                 {(() => {
                   const oauthLink = buildAapOauthTokenUrl({
@@ -4044,49 +4152,80 @@ function App() {
                   });
                   return (
                     <div style={{ marginTop: '8px' }} data-testid="aap-oauth-token-acquisition">
-                      {oauthLink?.url ? (
-                        <a
-                          href={oauthLink.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
+                      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                        <Button
+                          variant="secondary"
+                          onClick={acquireAapOauthToken}
+                          isDisabled={aapOauthAcquireBusy || !String(data.aap?.hostname || '').trim()}
                           data-testid="get-aap-oauth-token"
                         >
-                          {oauthLink.label}
-                        </a>
-                      ) : (
-                        <span style={{ color: mutedTextColor, fontSize: '12px' }}>
-                          Enter the AAP hostname above to open token management.
-                        </span>
-                      )}
+                          {aapOauthAcquireBusy ? 'Generating…' : 'Get AAP OAuth token'}
+                        </Button>
+                        {oauthLink?.url ? (
+                          <a
+                            href={oauthLink.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            data-testid="manage-aap-oauth-tokens"
+                          >
+                            Open token management
+                          </a>
+                        ) : (
+                          <span style={{ color: mutedTextColor, fontSize: '12px' }}>
+                            Enter the AAP hostname above for token management.
+                          </span>
+                        )}
+                      </div>
+                      <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
+                        Generates and validates a token with administrator credentials after you confirm.
+                        Manual paste and token management remain available. Tokens are not created during
+                        form load or Test Connection.
+                      </div>
                       {oauthLink?.instruction ? (
                         <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
                           {oauthLink.instruction}
+                        </div>
+                      ) : null}
+                      {aapOauthAcquireMessage ? (
+                        <div
+                          style={{
+                            marginTop: '6px',
+                            fontSize: '12px',
+                            fontWeight: 600,
+                            color: /failed/i.test(aapOauthAcquireMessage) ? '#c9190b' : mutedTextColor
+                          }}
+                          data-testid="aap-oauth-acquire-message"
+                          role="status"
+                        >
+                          {aapOauthAcquireMessage}
                         </div>
                       ) : null}
                     </div>
                   );
                 })()}
               </FormGroup>
-              {authMissing && tokenPreferredRequired && (
-                <div className="ado-field-error" role="alert">{aapControllerAuthMissingLabel()} is required.</div>
+              {authMissing && oauthRequired && (
+                <div className="ado-field-error" role="alert">{authMissingLabel} is required.</div>
               )}
             </GridItem>
-            <GridItem span={12}>
-              <Checkbox
-                id="aap-also-admin-credentials"
-                label={labelWithHelp(
-                  'Also configure administrator login credentials',
-                  'Administrator credentials are optional and can support Contoller authentication '
-                  + 'where permitted. They do not automatically authenticate Automation Hub, Galaxy, '
-                  + 'or other AAP services. Configure those on their respective tabs.'
-                )}
-                isChecked={adminVisible}
-                onChange={(_, checked) => {
-                  // Hide only — do not clear aap.admin_username / admin_password.
-                  setShowAapAdminCredentials(checked === true);
-                }}
-              />
-            </GridItem>
+            {allowAdminAuthAlternative && (
+              <GridItem span={12}>
+                <Checkbox
+                  id="aap-also-admin-credentials"
+                  label={labelWithHelp(
+                    'Also configure administrator login credentials',
+                    'Administrator credentials support Contoller authentication for Configure AAP '
+                    + 'compatible operations and OAuth token acquisition. They do not authenticate '
+                    + 'the normal wizard when Using AAP, Automation Hub, Galaxy, or other AAP services.'
+                  )}
+                  isChecked={showAapAdminCredentials}
+                  onChange={(_, checked) => {
+                    // Hide only — do not clear aap.admin_username / admin_password.
+                    setShowAapAdminCredentials(checked === true);
+                  }}
+                />
+              </GridItem>
+            )}
             {adminVisible && (
               <>
                 <GridItem span={6}>
@@ -4131,10 +4270,18 @@ function App() {
                     </div>
                   </FormGroup>
                   {authMissing && !hasConfiguredSecret(data.aap?.oauth_token) && (
-                    <div className="ado-field-error" role="alert">{aapControllerAuthMissingLabel()} is required.</div>
+                    <div className="ado-field-error" role="alert">{authMissingLabel} is required.</div>
                   )}
                 </GridItem>
               </>
+            )}
+            {!allowAdminAuthAlternative && aapAdminCredentialsPresent(data.aap) && (
+              <GridItem span={12}>
+                <p style={{ color: mutedTextColor, fontSize: '12px', margin: 0 }} data-testid="aap-admin-preserved-note">
+                  Saved administrator credentials are kept for Install AAP and Configure AAP.
+                  They are not an authentication option in the normal wizard when Using AAP.
+                </p>
+              </GridItem>
             )}
             <GridItem span={12}>
               <FormGroup label="TLS certificate verification">
@@ -5988,6 +6135,18 @@ function App() {
     setAapPingMessage('');
     setAapPingStatus('');
     try {
+      const authWorkflow = resolveAapAuthWorkflow({
+        data,
+        preferredOperation: preferredOperation === 'configure-aap'
+          ? 'configure-aap'
+          : (preferredOperation === 'install-aap' ? 'install-aap' : null)
+      });
+      const oauthOnly = aapPingRequiresOauthToken(authWorkflow)
+        && preferredOperation !== 'configure-aap'
+        && preferredOperation !== 'install-aap';
+      if (oauthOnly && !hasConfiguredSecret(data.aap?.oauth_token)) {
+        throw new Error('AAP OAuth token is required to test the Contoller connection in the normal wizard.');
+      }
       const response = await fetch('/api/aap-ping', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -5995,9 +6154,12 @@ function App() {
           aap: {
             hostname: data.aap?.hostname || '',
             oauth_token: data.aap?.oauth_token || '',
-            admin_username: data.aap?.admin_username || '',
-            admin_password: data.aap?.admin_password || '',
-            skip_tls_verify: data.aap?.skip_tls_verify === true
+            // Normal wizard Using AAP: never authenticate Test Connection with
+            // hidden saved administrator credentials.
+            admin_username: oauthOnly ? '' : (data.aap?.admin_username || ''),
+            admin_password: oauthOnly ? '' : (data.aap?.admin_password || ''),
+            skip_tls_verify: data.aap?.skip_tls_verify === true,
+            require_oauth: oauthOnly === true
           }
         })
       });
@@ -6005,15 +6167,138 @@ function App() {
       if (!response.ok) {
         throw new Error(payload.error || `HTTP ${response.status}`);
       }
+      const detected = detectAapVersionFromPing(payload.ping || {});
+      setAapDetectedVersion(
+        detected.detected
+          ? { detected: detected.detected, controllerVersion: detected.controllerVersion }
+          : null
+      );
+      const mismatch = aapVersionMismatch(data.aap?.version, detected.detected);
       setAapPingStatus('success');
       setAapPingMessage(
         `Successful — connected to ${payload.url || data.aap?.hostname}`
+        + (detected.detected
+          ? ` (detected AAP ${aapDottedVersion(detected.detected)}${mismatch.mismatch ? '; differs from configured' : ''})`
+          : '')
       );
     } catch (err) {
       setAapPingStatus('error');
       setAapPingMessage(`Failed: ${err.message}`);
     } finally {
       setAapPingBusy(false);
+    }
+  };
+
+  const verifyGalaxyInheritCompatibility = async (tokenOverride = '') => {
+    const token = String(tokenOverride || data.aap?.oauth_token || '').trim();
+    const fingerprint = galaxyCompatibilityFingerprint({
+      ...data.aap,
+      oauth_token: token
+    });
+    if (!token || !isGalaxyInheritEligible(data.aap)) {
+      setGalaxyInheritCompat(null);
+      return null;
+    }
+    try {
+      const response = await fetch('/api/aap/galaxy-token-compat', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          aap: {
+            hostname: data.aap?.hostname || '',
+            hub_hostname: data.aap?.hub_hostname || '',
+            oauth_token: token,
+            skip_tls_verify: data.aap?.skip_tls_verify === true,
+            ignore_galaxy_cert: data.aap?.ignore_galaxy_cert === true,
+            galaxy_credentials: data.aap?.galaxy_credentials || []
+          }
+        })
+      });
+      const payload = await response.json().catch(() => ({}));
+      const next = {
+        fingerprint,
+        ok: response.ok && payload.compatible === true,
+        message: payload.message || payload.error || ''
+      };
+      setGalaxyInheritCompat(next);
+      return next;
+    } catch (err) {
+      const next = { fingerprint, ok: false, message: err.message || String(err) };
+      setGalaxyInheritCompat(next);
+      return next;
+    }
+  };
+
+  const acquireAapOauthToken = async () => {
+    const hostname = String(data.aap?.hostname || '').trim();
+    if (!hostname) {
+      setAapOauthAcquireMessage('Enter the AAP hostname before generating a token.');
+      return;
+    }
+    const adminVisibleNow = showAapAdminCredentials
+      || !hasConfiguredSecret(data.aap?.oauth_token);
+    if (!String(data.aap?.admin_username || '').trim() || !hasConfiguredSecret(data.aap?.admin_password)) {
+      if (!adminVisibleNow) setShowAapAdminCredentials(true);
+      setAapOauthAcquireMessage(
+        'Administrator username and password are required to generate an OAuth token. Enter them under administrator login credentials.'
+      );
+      return;
+    }
+    const confirmed = await askConfirm({
+      title: 'Generate AAP OAuth token?',
+      message:
+        'Preflight will use the configured AAP hostname and administrator credentials to create an API token, '
+        + 'validate it against Contoller, and fill the OAuth token field.\n\n'
+        + 'If a valid token is already present, it is kept and no new token is created. '
+        + 'If generation fails, any existing token is left unchanged.\n\n'
+        + 'Continue only if you approve creating a token on this AAP instance.',
+      confirmLabel: 'Generate token'
+    });
+    if (!confirmed) return;
+
+    setAapOauthAcquireBusy(true);
+    setAapOauthAcquireMessage('');
+    const previousToken = String(data.aap?.oauth_token || '');
+    try {
+      const response = await fetch('/api/aap/oauth-token', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          aap: {
+            hostname,
+            admin_username: data.aap?.admin_username || '',
+            admin_password: data.aap?.admin_password || '',
+            oauth_token: previousToken,
+            skip_tls_verify: data.aap?.skip_tls_verify === true,
+            version: data.aap?.version || ''
+          }
+        })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || !payload.ok) {
+        set('aap.oauth_token', previousToken);
+        throw new Error(payload.error || `HTTP ${response.status}`);
+      }
+      const nextToken = String(payload.token || '').trim();
+      if (!nextToken) {
+        set('aap.oauth_token', previousToken);
+        throw new Error('Server did not return an OAuth token');
+      }
+      clearAapPingStatus();
+      set('aap.oauth_token', nextToken);
+      setAapOauthAcquireMessage(
+        payload.reused
+          ? (payload.message || 'Existing OAuth token is valid; no new token was created.')
+          : (payload.message || 'OAuth token generated and validated against Contoller.')
+      );
+      if (!String(data.aap?.galaxy_hub_token || '').trim()) {
+        await verifyGalaxyInheritCompatibility(nextToken);
+      }
+    } catch (err) {
+      set('aap.oauth_token', previousToken);
+      setAapOauthAcquireMessage(`Failed: ${err.message}`);
+    } finally {
+      setAapOauthAcquireBusy(false);
     }
   };
 
@@ -7712,10 +7997,12 @@ function App() {
           description: payload.aap.hub_ee_description
         };
       }
-      // Hub/Galaxy API token is separate from Controller OAuth — only propagate the
-      // shared Hub token into empty per-credential token fields when Galaxy setup runs.
+      // Shared Hub token may be an explicit Galaxy override or inherited General OAuth.
+      // Keep galaxy_hub_token empty when inheriting so the form override semantics stay intact;
+      // server normalize injects the effective token for Vault / Contoller apply.
+      // Registry password never falls back to OAuth / Hub token — admin password only.
       if (payload.aap.galaxy_setup_enabled === true) {
-        const sharedHubToken = String(payload.aap.galaxy_hub_token || '').trim();
+        const sharedHubToken = resolveEffectiveGalaxyToken(payload.aap).token;
         const hubHost = galaxyHubHostnameForCredentials(payload.aap);
         if (Array.isArray(payload.aap.galaxy_credentials)) {
           payload.aap.galaxy_credentials = payload.aap.galaxy_credentials.map((cred) => {
@@ -7736,9 +8023,10 @@ function App() {
         const registry = payload.aap.container_registry_credential;
         if (registry && typeof registry === 'object' && registry.enabled !== false) {
           const generalUser = String(payload.aap.admin_username || 'admin').trim() || 'admin';
+          const adminPassword = String(payload.aap.admin_password || '').trim();
           if (!String(registry.username || '').trim()) registry.username = generalUser;
-          if (!String(registry.password || '').trim() && sharedHubToken) {
-            registry.password = sharedHubToken;
+          if (!String(registry.password || '').trim() && adminPassword) {
+            registry.password = adminPassword;
           }
           if (!String(registry.host || '').trim()) {
             registry.host = hubHost
@@ -8222,6 +8510,8 @@ function App() {
     }
     if (!payload.git) payload.git = {};
     payload.git.skip_tls_verify = gitTlsStage(payload.git.skip_tls_verify).skipTlsVerify;
+    // Never inherit Preflight Git skip TLS into Controller-wide bypass.
+    payload.git.controller_skip_tls_verify = payload.git.controller_skip_tls_verify === true;
 
     return payload;
   };
@@ -8455,6 +8745,7 @@ function App() {
     const hubOnly = aapStandaloneRun(data);
     const generatePlaybooks = hubOnly ? 'false' : 'true';
     const gitSkipTls = gitTlsStage(data?.git?.skip_tls_verify).sslVerify;
+    const controllerGitSkipTls = data?.git?.controller_skip_tls_verify === true ? 'true' : 'false';
     const extraArgs = effectiveAnsibleExtraArgs();
 
     const lines = [
@@ -8473,6 +8764,7 @@ function App() {
       `  -e skip_tls_verify=${skipTls} \\`,
       `  -e generate_playbook_repo_git_ssl_verify=${gitSkipTls} \\`,
       `  -e bootstrap_generate_playbook_repo_git_ssl_verify=${gitSkipTls} \\`,
+      `  -e bootstrap_controller_git_skip_tls_verify=${controllerGitSkipTls} \\`,
       `  -e generate_env_vars_encrypt_vault_files=${encryptVault} \\`,
       `  -e bootstrap_generate_env_vars_encrypt_vault_files=${encryptVault} \\`,
       '  -e bootstrap_generate_env_vars_vault_password_file="$ANSIBLE_VAULT_PASSWORD_FILE" \\'
@@ -11737,13 +12029,24 @@ function App() {
       // The Vault password goes to the server for this run only; it uses a temporary file outside Git.
       let bootstrapBody;
       try {
+        const withRegistryAck = (payload) => {
+          const fp = computeRegistryCredentialAckFingerprint(payload?.aap || data?.aap || {});
+          const ackBound = registryCredentialAcknowledged === true
+            && registryCredentialAckFingerprint
+            && registryCredentialAckFingerprint === fp;
+          return {
+            ...payload,
+            registry_credential_acknowledged: ackBound,
+            registry_credential_ack_fingerprint: ackBound ? fp : ''
+          };
+        };
         bootstrapBody = runComponents
           ? { ...selectedRun, vault_password: String(data?.aap?.vault_password || '').trim() }
           : (simulationMode
-            ? { ...preparePayloadForExecution(buildPreflightPayload()), simulation: true }
+            ? { ...withRegistryAck(preparePayloadForExecution(buildPreflightPayload())), simulation: true }
             : (generateOnly
-              ? { ...preparePayloadForExecution(buildPreflightPayload()), generate_only: true }
-              : preparePayloadForExecution(buildPreflightPayload())));
+              ? { ...withRegistryAck(preparePayloadForExecution(buildPreflightPayload())), generate_only: true }
+              : withRegistryAck(preparePayloadForExecution(buildPreflightPayload()))));
       } catch (err) {
         finishRun(
           `ERROR:\n${String(err?.message || err)}\n`,
@@ -15170,7 +15473,7 @@ replace: console=tty0`}</pre>
                     <h4 id="ado-git-connection-security" className="ado-git-advanced-title">Connection Security</h4>
                     <Checkbox
                       id="git-skip-tls-verify"
-                      label={labelWithHelp('Skip Git TLS certificate verification', gitHelp.skipTlsVerify)}
+                      label={labelWithHelp('Skip Preflight Git TLS certificate verification', gitHelp.skipTlsVerify)}
                       isChecked={skipTls}
                       onChange={(_, v) => set('git.skip_tls_verify', v === true)}
                     />
@@ -15179,9 +15482,35 @@ replace: console=tty0`}</pre>
                       className={`ado-git-advanced-note${skipTls ? ' ado-git-advanced-note-warn' : ''}`}
                     >
                       {skipTls
-                        ? 'Certificate validation is disabled for supported Git HTTPS operations. Prefer configuring the repository\'s trusted CA certificate.'
+                        ? 'Certificate validation is disabled for Preflight Git clone and push only. This does not change Contoller API TLS, Galaxy TLS, or Controller project synchronization.'
                         : gitTlsStage(data.git?.skip_tls_verify).label}
                     </p>
+                    {data.aap?.enabled !== false && (
+                      <>
+                        <Checkbox
+                          id="git-controller-skip-tls-verify"
+                          label={labelWithHelp(
+                            'Allow Controller-wide Git TLS bypass (project sync)',
+                            'When enabled and reviewed, bootstrap merges GIT_SSL_NO_VERIFY into Contoller AWX_TASK_ENV. '
+                            + 'That setting is Contoller-wide for project updates and jobs — not limited to the selected project. '
+                            + 'Default is off. Prefer trusting the Git CA via the AAP Operator bundle_cacert_secret. '
+                            + 'Independent of Preflight Git skip TLS and AAP API TLS.'
+                          )}
+                          isChecked={data.git?.controller_skip_tls_verify === true}
+                          onChange={(_, v) => set('git.controller_skip_tls_verify', v === true)}
+                          data-testid="git-controller-skip-tls-verify"
+                        />
+                        <p
+                          id="git-controller-tls-effective"
+                          className={`ado-git-advanced-note${data.git?.controller_skip_tls_verify === true ? ' ado-git-advanced-note-warn' : ''}`}
+                          data-testid="git-controller-tls-note"
+                        >
+                          {data.git?.controller_skip_tls_verify === true
+                            ? 'Controller Git TLS bypass is selected. Review will show this before run. Contoller job environment AWX_TASK_ENV will gain GIT_SSL_NO_VERIFY=true (merged; other keys preserved).'
+                            : 'Controller Git TLS verification stays enabled (default). Preflight Git skip TLS never authorizes this Contoller-wide setting.'}
+                        </p>
+                      </>
+                    )}
                   </section>
 
                   <section className="ado-git-advanced-block" aria-labelledby="ado-git-file-handling">
@@ -17771,7 +18100,7 @@ replace: console=tty0`}</pre>
   };
 
   /** Shared Test Connection + Generate Token for Configure OpenShift and Install AAP. */
-  const renderOpenShiftConnectionTestControls = () => {
+  const renderOpenShiftConnectionTestControls = ({ allowPasswordAuth = false } = {}) => {
     const canTest = Boolean(
       String(data.openshift?.api_host || '').trim()
       && usableToken(data.openshift?.token)
@@ -17807,7 +18136,7 @@ replace: console=tty0`}</pre>
             data-testid="ocp-generate-token"
             onClick={() => setOcpGenerateTokenOpen(true)}
           >
-            Generate API Token from Kubeconfig
+            {allowPasswordAuth ? 'Generate API Token' : 'Generate API Token from Kubeconfig'}
           </Button>
           <span
             className={`ado-tab-status ado-tab-status-${
@@ -17880,9 +18209,11 @@ replace: console=tty0`}</pre>
           onClose={() => setOcpGenerateTokenOpen(false)}
           apiHost={data.openshift?.api_host || ''}
           skipTls={data.openshift?.skip_tls_verify === true}
+          allowPasswordAuth={allowPasswordAuth === true}
           onSuccess={(result) => {
             if (result?.token) {
               // Keep masked; operator may use Show (30s remask). Auto-ping after commit.
+              // On failure the modal never calls onSuccess, so any existing form token stays.
               ocpDeferPingAfterGenerateRef.current = true;
               set('openshift.token', result.token);
               setShowOpenShiftToken(false);
@@ -17902,7 +18233,7 @@ replace: console=tty0`}</pre>
     );
   };
 
-  const renderOpenShiftIntegration = ({ showIntro = true } = {}) => {
+  const renderOpenShiftIntegration = ({ showIntro = true, allowPasswordAuth = false } = {}) => {
     const ocpMissing = openshiftConnectionMissing(data);
     const hostMissing = ocpMissing.includes('OpenShift API URL') || ocpMissing.includes('OpenShift API Host');
     const tokenMissing = ocpMissing.includes('OpenShift API Token');
@@ -18173,7 +18504,7 @@ replace: console=tty0`}</pre>
                 : 'OpenShift API Token is required.'}
             </div>
           )}
-          {renderOpenShiftConnectionTestControls()}
+          {renderOpenShiftConnectionTestControls({ allowPasswordAuth })}
         </GridItem>
       </Grid>
       {(data.component_apps?.openshift || []).includes('cert_manager') && (
@@ -24881,7 +25212,7 @@ replace: console=tty0`}</pre>
           <div style={{ marginTop: '16px' }}>
             <div className="ado-aap-general-section">
               <div className="ado-git-section-title" style={{ marginBottom: '10px' }}>Cluster Connection</div>
-              {renderOpenShiftIntegration({ showIntro: false })}
+              {renderOpenShiftIntegration({ showIntro: false, allowPasswordAuth: true })}
             </div>
             <div style={{ marginTop: '16px' }}>
               <div style={{ fontWeight: 700, marginBottom: '8px' }}>Configuration profile</div>
@@ -26674,7 +27005,15 @@ ${vaultYaml}
         ? ['Git URL']
         : (data.aap?.enabled === false
           ? ['Vault password']
-          : ['Vault password', 'AAP Hostname URL', 'Organization Name', 'Admin password or OAuth token', 'Galaxy API token']);
+          : [
+            'Vault password',
+            'AAP Hostname URL',
+            'Organization Name',
+            preferredOperation === 'configure-aap'
+              ? 'Admin password or OAuth token'
+              : 'AAP OAuth token',
+            'Galaxy API token'
+          ]);
     return (
       <div style={{ fontSize: '13px', marginTop: '8px' }}>
         <strong>Required: </strong>
@@ -29502,7 +29841,7 @@ ${vaultYaml}
                           <>
                             {renderWizardRequired('aap')}
                             {renderStepHelpLinks('platform.aap', { troubleshooting: 'ado-preflight-ui/docs/preflight-user-guide/troubleshooting.md' })}
-                            {renderAapGeneralConfiguration()}
+                            {renderAapGeneralConfiguration({ authMode: 'platform' })}
                             {renderWizardContinue('aap')}
                           </>
                         )}
@@ -29645,7 +29984,7 @@ ${vaultYaml}
                       </div>
                     </div>
                   )}
-                  {activeAapConfigTab === 'general' && renderAapGeneralConfiguration()}
+                  {activeAapConfigTab === 'general' && renderAapGeneralConfiguration({ authMode: 'configure-aap' })}
                   
                   {activeAapConfigTab === 'hub' && (
                     <Grid hasGutter>
@@ -30109,30 +30448,62 @@ ${vaultYaml}
                           Contoller OAuth, not the Hub API token. Hub and Galaxy can run together or
                           separately; when both are enabled and you choose Configure AAP only, both run.
                         </div>
-                        <FormGroup
-                          label="Hub / Galaxy API token"
-                          isRequired={galaxyApiTokenRequired(data.aap)}
-                          helperText="Required only when Galaxy credential setup is enabled and no per-credential token is set. Not required for Hub EE push or Controller OAuth-only operations. Separate from Contoller OAuth."
-                          style={{ marginBottom: '14px' }}
-                        >
-                          <div style={{ display: 'flex', gap: '8px' }}>
-                            <TextInput
-                              type={showAapGalaxyHubToken ? 'text' : 'password'}
-                              value={data.aap.galaxy_hub_token}
-                              onChange={(_, v) => set('aap.galaxy_hub_token', v)}
-                              placeholder="Enter Galaxy API token"
-                            />
-                            <Button variant="secondary" onClick={() => toggleSecretRevealed('aapGalaxy', setShowAapGalaxyHubToken, showAapGalaxyHubToken)}>
-                              {showAapGalaxyHubToken ? 'Hide' : 'Show'}
-                            </Button>
-                          </div>
-                          {(() => {
-                            const galaxyLink = buildGalaxyApiTokenUrl({
-                              hubHostname: data.aap?.hub_hostname || galaxyHubHostnameForCredentials(data.aap),
-                              aapHostname: data.aap?.hostname,
-                              version: data.aap?.version
-                            });
-                            return (
+                        {(() => {
+                          const galaxyResolved = resolveEffectiveGalaxyToken(data.aap);
+                          const inheriting = galaxyResolved.source === 'inherited'
+                            || (galaxyResolved.inheritEligible && !galaxyResolved.overrideActive);
+                          const compatFp = galaxyCompatibilityFingerprint(data.aap);
+                          const compatFresh = galaxyInheritCompat
+                            && galaxyInheritCompat.fingerprint === compatFp;
+                          const galaxyLink = buildGalaxyApiTokenUrl({
+                            hubHostname: data.aap?.hub_hostname || galaxyHubHostnameForCredentials(data.aap),
+                            aapHostname: data.aap?.hostname,
+                            version: data.aap?.version
+                          });
+                          return (
+                            <FormGroup
+                              label="Hub / Galaxy API token"
+                              isRequired={galaxyApiTokenRequired(data.aap)}
+                              helperText={
+                                inheriting
+                                  ? 'Inherited from General AAP settings. Enter a value only to override. Clear the field to restore inheritance.'
+                                  : 'Optional override. Required when Galaxy setup is enabled and General OAuth cannot be inherited (external Hub / Red Hat Automation Hub). Not used for container registry login.'
+                              }
+                              style={{ marginBottom: '14px' }}
+                            >
+                              <div style={{ display: 'flex', gap: '8px' }}>
+                                <TextInput
+                                  type={showAapGalaxyHubToken ? 'text' : 'password'}
+                                  value={data.aap.galaxy_hub_token}
+                                  onChange={(_, v) => set('aap.galaxy_hub_token', v)}
+                                  placeholder={inheriting ? 'Inherited from General AAP settings' : 'Enter Galaxy API token'}
+                                  data-testid="galaxy-hub-token-input"
+                                  aria-label="Hub / Galaxy API token"
+                                />
+                                <Button variant="secondary" onClick={() => toggleSecretRevealed('aapGalaxy', setShowAapGalaxyHubToken, showAapGalaxyHubToken)}>
+                                  {showAapGalaxyHubToken ? 'Hide' : 'Show'}
+                                </Button>
+                              </div>
+                              {inheriting ? (
+                                <div
+                                  style={{ color: mutedTextColor, fontSize: '12px', marginTop: '6px' }}
+                                  data-testid="galaxy-token-inherited"
+                                >
+                                  Inherited from General AAP settings.
+                                  {compatFresh ? (
+                                    galaxyInheritCompat.ok
+                                      ? ' Compatibility verified against a protected Galaxy endpoint.'
+                                      : ` Compatibility check: ${galaxyInheritCompat.message || 'not verified'}.`
+                                  ) : (
+                                    ' Compatibility is verified when you generate an OAuth token or after deployment testing; the server re-evaluates same-instance eligibility and does not trust a client flag alone.'
+                                  )}
+                                </div>
+                              ) : null}
+                              {galaxyResolved.source === 'anonymous' ? (
+                                <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '6px' }} data-testid="galaxy-token-anonymous">
+                                  Community Galaxy supports anonymous access. Leave this blank unless you need authenticated pulls.
+                                </div>
+                              ) : null}
                               <div style={{ marginTop: '8px' }} data-testid="galaxy-api-token-acquisition">
                                 {galaxyLink?.url ? (
                                   <a
@@ -30156,9 +30527,9 @@ ${vaultYaml}
                                   </div>
                                 ) : null}
                               </div>
-                            );
-                          })()}
-                        </FormGroup>
+                            </FormGroup>
+                          );
+                        })()}
                         <FormGroup label="Galaxy / Hub credentials">
                           <p style={{ color: mutedTextColor, marginTop: 0, marginBottom: '8px' }}>
                             Creates Contoller Galaxy/Hub API Token credentials, optional Container
@@ -30520,7 +30891,10 @@ ${vaultYaml}
                                                 {renderSecretTextInput(
                                                   'aap.container_registry_credential.password',
                                                   data.aap.container_registry_credential.password,
-                                                  (_, v) => set('aap.container_registry_credential.password', v)
+                                                  (_, v) => {
+                                                    setRegistryCredentialAcknowledged(false);
+                                                    set('aap.container_registry_credential.password', v);
+                                                  }
                                                 )}
                                               </FormGroup>
                                             </GridItem>
@@ -30534,6 +30908,48 @@ ${vaultYaml}
                                                 />
                                               </FormGroup>
                                             </GridItem>
+                                            {(() => {
+                                              const suspicious = detectSuspiciousRegistryPassword(data.aap);
+                                              if (!suspicious.suspicious) return null;
+                                              const currentFp = computeRegistryCredentialAckFingerprint(data.aap);
+                                              const ackBound = registryCredentialAcknowledged === true
+                                                && registryCredentialAckFingerprint === currentFp;
+                                              return (
+                                                <GridItem span={12}>
+                                                  <div
+                                                    role="alert"
+                                                    data-testid="registry-credential-suspicious"
+                                                    style={{
+                                                      color: '#795600',
+                                                      background: 'rgba(240,171,0,0.12)',
+                                                      border: '1px solid #f0ab00',
+                                                      borderRadius: '8px',
+                                                      padding: '10px 12px',
+                                                      fontSize: '13px'
+                                                    }}
+                                                  >
+                                                    {suspicious.message}
+                                                    <div style={{ marginTop: '8px' }}>
+                                                      <Checkbox
+                                                        id="registry-credential-ack"
+                                                        label="I confirm this registry password is intentional (not a leftover OAuth/Galaxy token)"
+                                                        isChecked={ackBound}
+                                                        onChange={(_, v) => {
+                                                          if (v === true) {
+                                                            setRegistryCredentialAcknowledged(true);
+                                                            setRegistryCredentialAckFingerprint(currentFp);
+                                                          } else {
+                                                            setRegistryCredentialAcknowledged(false);
+                                                            setRegistryCredentialAckFingerprint('');
+                                                          }
+                                                        }}
+                                                        data-testid="registry-credential-ack"
+                                                      />
+                                                    </div>
+                                                  </div>
+                                                </GridItem>
+                                              );
+                                            })()}
                                           </>
                                         )}
                                       </Grid>

@@ -1,10 +1,12 @@
 'use strict';
 
 /**
- * Git TLS and Controller/AAP TLS are separate.
- * controllerSkipTls follows aap.skip_tls_verify.
- * gitSkipTls follows git.skip_tls_verify.
- * Neither flag blanks a trusted CA bundle unless Controller verification is explicitly skipped.
+ * Git TLS, Controller Git TLS, AAP API TLS, and Galaxy TLS are independent.
+ * - git.skip_tls_verify → Preflight clone/push only (lab default: true)
+ * - git.controller_skip_tls_verify → Controller AWX_TASK_ENV GIT_SSL_NO_VERIFY
+ *   (default: false; never inherited from Preflight Git skip TLS)
+ * - aap.skip_tls_verify → Contoller API TLS from Preflight/bootstrap
+ * - aap.ignore_galaxy_cert → Galaxy collection TLS
  */
 
 /**
@@ -13,7 +15,9 @@
  */
 const GIT_FORM_DEFAULTS = Object.freeze({
   auto_push: true,
-  skip_tls_verify: true
+  skip_tls_verify: true,
+  // Controller-wide Git TLS bypass is always opt-in and defaults off.
+  controller_skip_tls_verify: false
 });
 
 /**
@@ -73,13 +77,46 @@ function applyImportedGitAutoPush(git, incomingGit) {
 }
 
 /**
- * Apply both Git checkbox import rules after deepMerge(defaults, imported).
+ * Controller Git TLS bypass is never inherited from Preflight Git skip TLS.
+ * Missing / legacy keys → false. Only explicit true authorizes Controller-wide
+ * AWX_TASK_ENV.GIT_SSL_NO_VERIFY.
+ */
+function resolveControllerGitSkipTls(value) {
+  return value === true;
+}
+
+function applyImportedControllerGitSkipTls(git, incomingGit) {
+  const next = git && typeof git === 'object' ? { ...git } : {};
+  const incoming = incomingGit && typeof incomingGit === 'object'
+    ? incomingGit.controller_skip_tls_verify
+    : undefined;
+  next.controller_skip_tls_verify = resolveControllerGitSkipTls(incoming);
+  return next;
+}
+
+/**
+ * Apply Git checkbox import rules after deepMerge(defaults, imported).
+ * Controller Git TLS always defaults false for legacy imports.
  */
 function applyImportedGitFlags(git, incomingGit) {
-  return applyImportedGitAutoPush(
-    applyImportedGitSkipTls(git, incomingGit),
+  return applyImportedControllerGitSkipTls(
+    applyImportedGitAutoPush(
+      applyImportedGitSkipTls(git, incomingGit),
+      incomingGit
+    ),
     incomingGit
   );
+}
+
+function controllerGitTlsStage(controllerSkipTlsVerify) {
+  const skip = resolveControllerGitSkipTls(controllerSkipTlsVerify);
+  return {
+    skipTlsVerify: skip,
+    checkboxChecked: skip,
+    label: skip
+      ? 'Controller Git TLS: bypass requested (Controller-wide AWX_TASK_ENV.GIT_SSL_NO_VERIFY)'
+      : 'Controller Git TLS: verification enabled (preferred: trust the Git CA)'
+  };
 }
 
 function gitTlsStage(skipTlsVerify) {
@@ -151,10 +188,13 @@ module.exports = {
   GIT_FORM_DEFAULTS,
   resolveGitSkipTls,
   resolveGitAutoPush,
+  resolveControllerGitSkipTls,
   applyImportedGitSkipTls,
   applyImportedGitAutoPush,
+  applyImportedControllerGitSkipTls,
   applyImportedGitFlags,
   gitTlsStage,
+  controllerGitTlsStage,
   gitHttpSslVerifyValue,
   gitCloneConfigArgs,
   buildProcessTlsEnv,

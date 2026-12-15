@@ -19,6 +19,7 @@
     "enabled": true,
     "hostname": "https://127.0.0.1:9",
     "organization": "E2E",
+    "oauth_token": "CANARY-fake-e2e-oauth-token",
     "admin_password": "CANARY-fake-e2e-admin-password",
     "vault_password": "CANARY-fake-e2e-vault-password",
     "galaxy_setup_enabled": true,

@@ -322,6 +322,7 @@ function buildSecuritySection(data = {}, flags = {}) {
   const ocpSkip = ocp.skip_tls_verify === true || ocp.verify_ssl === false;
   const aapSkip = aap.skip_tls_verify === true || aap.verify_ssl === false;
   const gitSkip = git.skip_tls_verify === true;
+  const controllerGitSkip = git.controller_skip_tls_verify === true;
   const oidc = aap.auth?.keycloak_oidc;
   const gatewayKeycloakOn = flags.aapEnabled && oidc?.enabled === true;
   const gatewaySkip = gatewayKeycloakOn && gatewayTlsIsSkipped(oidc.verify_ssl);
@@ -333,17 +334,29 @@ function buildSecuritySection(data = {}, flags = {}) {
         ? `OpenShift: ${ocpSkip ? 'skipped (lab CA)' : 'verify enabled'}`
         : null,
       flags.aapEnabled
-        ? `AAP: ${aapSkip ? 'skipped' : 'verify enabled'}`
+        ? `AAP API: ${aapSkip ? 'skipped' : 'verify enabled'}`
         : null,
       gatewayKeycloakOn
         ? `AAP Gateway → Keycloak: ${gatewaySkip
           ? (gatewayMode === GATEWAY_TLS_MODE.skip ? 'skipped' : 'skipped (not set, legacy default)')
           : 'verify enabled'}`
         : null,
-      `Git: ${gitSkip ? 'skipped' : 'verify enabled'}`
+      `Preflight Git: ${gitSkip ? 'skipped' : 'verify enabled'}`,
+      flags.aapEnabled
+        ? `Controller Git (project sync): ${controllerGitSkip ? 'bypass requested (Controller-wide AWX_TASK_ENV)' : 'verify enabled'}`
+        : null
     ].filter(Boolean).join(' · ') || 'Not configured',
-    tone: (ocpSkip || aapSkip || gitSkip || gatewaySkip) ? 'warning' : 'info'
+    tone: (ocpSkip || aapSkip || gitSkip || controllerGitSkip || gatewaySkip) ? 'warning' : 'info'
   });
+  if (flags.aapEnabled && hasText(aap.version)) {
+    rows.push({
+      label: 'AAP version',
+      value: String(aap.version).includes('.')
+        ? String(aap.version)
+        : ({ 24: '2.4', 25: '2.5', 26: '2.6', 27: '2.7' }[String(aap.version)] || String(aap.version)),
+      tone: 'info'
+    });
+  }
 
   if (!vaultSet) {
     warnings.push('Vault password is required before Bootstrap can encrypt generated vault files.');

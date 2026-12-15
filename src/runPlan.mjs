@@ -734,27 +734,52 @@ const GAP_EDIT = Object.freeze({
   'Vault password': { workspace: 'platform', tab: 'aap', field: 'aap.vault_password' },
   'AAP Hostname URL': { workspace: 'platform', tab: 'aap', field: 'aap.hostname' },
   'Organization Name': { workspace: 'platform', tab: 'aap', field: 'aap.organization' },
-  'Admin password or OAuth token': { workspace: 'platform', tab: 'aap', field: 'aap.admin_password' },
+  'Admin password or OAuth token': { workspace: 'platform', tab: 'aap', field: 'aap.oauth_token' },
+  'AAP OAuth token': { workspace: 'platform', tab: 'aap', field: 'aap.oauth_token' },
+  'AAP admin password': { workspace: 'platform', tab: 'aap', field: 'aap.admin_password' },
   'Galaxy API token': { workspace: 'configure-aap', tab: 'galaxy', field: 'aap.galaxy_hub_token' },
   'OpenShift API URL': { workspace: 'platform', tab: 'openshift', field: 'openshift.api_host' },
   'OpenShift API Token': { workspace: 'platform', tab: 'openshift', field: 'openshift.token' }
 });
 
-const AAP_CONNECTION_GAPS = new Set([
-  'AAP Hostname URL', 'Organization Name', 'Admin password or OAuth token'
-]);
+function aapConnectionGapLabels(authWorkflow, { controllerApplyIncluded = false } = {}) {
+  if (authWorkflow === 'without-aap') {
+    return [];
+  }
+  // OpenShift API auth does not need Contoller credentials — unless this run
+  // also applies Contoller objects (target hostname + Contoller API auth).
+  if (authWorkflow === 'openshift-only') {
+    if (!controllerApplyIncluded) return [];
+    return ['AAP Hostname URL', 'Organization Name', 'Admin password or OAuth token'];
+  }
+  if (authWorkflow === 'configure-aap') {
+    return ['AAP Hostname URL', 'Organization Name', 'Admin password or OAuth token'];
+  }
+  if (authWorkflow === 'install-aap') {
+    return ['AAP Hostname URL', 'Organization Name', 'AAP admin password'];
+  }
+  return ['AAP Hostname URL', 'Organization Name', 'AAP OAuth token'];
+}
 
-function buildDependencies({ effective, included, engine }) {
+function buildDependencies({ effective, included, engine, authWorkflow = 'normal-aap' }) {
   const ids = included.map((op) => op.id);
   const aapOps = ids.filter((id) => id.startsWith('aap.') && id !== ACTION_IDS.install);
   const aapNeeded = aapOps.length > 0;
+  const controllerApplyIncluded = ids.includes(ACTION_IDS.controllerApply);
   const componentOps = included.filter((op) => op.kind === 'component' || op.kind === 'component-option');
   const openshiftOps = included
     .filter((o) => o.group === 'openshift' || o.id === ACTION_IDS.install)
     .map((o) => o.id);
 
   const gapSource = aapNeeded ? effective : { ...effective, aap: { ...(effective.aap || {}), enabled: false } };
-  const gaps = wizardPlatformConfigGaps(gapSource, { openshiftConnectionMissing });
+  const gaps = wizardPlatformConfigGaps(gapSource, {
+    openshiftConnectionMissing,
+    aapAuthWorkflow: authWorkflow,
+    controllerApplyIncluded,
+    preferredOperation: authWorkflow === 'configure-aap'
+      ? 'configure-aap'
+      : (authWorkflow === 'install-aap' ? 'install-aap' : null)
+  });
 
   const dependencies = [];
   const issues = [];
@@ -780,12 +805,14 @@ function buildDependencies({ effective, included, engine }) {
       requiredBy: ids
     }, ['Vault password']);
   }
-  if (aapNeeded) {
+  if (aapNeeded || controllerApplyIncluded) {
     addDependency({
       id: 'dependency:aap-connection',
       label: 'AAP connection',
-      requiredBy: aapOps
-    }, [...AAP_CONNECTION_GAPS]);
+      requiredBy: controllerApplyIncluded
+        ? [...new Set([...aapOps, ACTION_IDS.controllerApply])]
+        : aapOps
+    }, aapConnectionGapLabels(authWorkflow, { controllerApplyIncluded }));
   }
   if (ids.includes(ACTION_IDS.galaxySetup)) {
     addDependency({
@@ -1462,7 +1489,19 @@ export function resolveRunPlan({ data, scope, selection = 'live' } = {}) {
 
   // ---- Dependencies and issues -------------------------------------------
   const includedOps = sortOps([...included.values()]);
-  const deps = buildDependencies({ effective: finalData, included: includedOps, engine });
+  const authWorkflow = requested.entry === 'configure-aap'
+    ? 'configure-aap'
+    : (requested.entry === 'install-aap'
+      ? 'install-aap'
+      : (requested.entry === 'configure-openshift' || requested.entry === 'install-openshift'
+        ? 'openshift-only'
+        : (aapEnabled ? 'normal-aap' : 'without-aap')));
+  const deps = buildDependencies({
+    effective: finalData,
+    included: includedOps,
+    engine,
+    authWorkflow
+  });
   deps.issues.forEach((issue) => issues.push(issue));
 
   // ---- Side effects -------------------------------------------------------

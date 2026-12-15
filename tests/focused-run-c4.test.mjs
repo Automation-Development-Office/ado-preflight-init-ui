@@ -55,9 +55,10 @@ const json = (value) => JSON.parse(JSON.stringify(value));
 
 const GALAXY = ACTION_IDS.galaxySetup;
 const GALAXY_TOKEN = 'CANARY-c4-galaxy-token-5e11';
+const OAUTH_TOKEN = 'CANARY-c4-oauth-token-9b2e';
 const VAULT_PASSWORD = 'CANARY-c4-vault-pw-72c0';
 const ADMIN_PASSWORD = 'CANARY-c4-admin-pw-19ab';
-const CANARIES = [GALAXY_TOKEN, VAULT_PASSWORD, ADMIN_PASSWORD];
+const CANARIES = [GALAXY_TOKEN, OAUTH_TOKEN, VAULT_PASSWORD, ADMIN_PASSWORD];
 
 function form({ selected = ['provision'], mutate } = {}) {
   const value = {
@@ -66,6 +67,7 @@ function form({ selected = ['provision'], mutate } = {}) {
       enabled: true,
       hostname: 'https://aap.example',
       organization: 'DEV',
+      oauth_token: OAUTH_TOKEN,
       admin_password: ADMIN_PASSWORD,
       vault_password: VAULT_PASSWORD,
       galaxy_setup_enabled: true,

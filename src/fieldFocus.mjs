@@ -56,6 +56,22 @@ export const PLATFORM_FIELD_META = {
     wizardStep: 'platforms',
     error: 'Admin password or OAuth token is required.'
   },
+  'AAP OAuth token': {
+    key: 'aap.oauth_token',
+    path: 'aap.oauth_token',
+    focusId: 'field-aap-oauth-token',
+    platformTab: 'aap',
+    wizardStep: 'platforms',
+    error: 'AAP OAuth token is required.'
+  },
+  'AAP admin password': {
+    key: 'aap.admin_password',
+    path: 'aap.admin_password',
+    focusId: 'field-aap-admin-password',
+    platformTab: 'aap',
+    wizardStep: 'platforms',
+    error: 'AAP admin password is required.'
+  },
   'Galaxy API token': {
     key: 'aap.galaxy_token',
     path: 'aap.galaxy_hub_token',

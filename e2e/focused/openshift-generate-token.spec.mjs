@@ -86,13 +86,15 @@ function mockGenerateApis(page, { failPartial = false } = {}) {
       });
     }),
     page.route('**/api/openshift/generate-sa-token/preview', async (route) => {
+      const posted = route.request().postDataJSON?.() || {};
+      const password = posted.auth_mode === 'password';
       await route.fulfill({
         status: 200,
         contentType: 'application/json',
         body: JSON.stringify({
           ok: true,
           apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-          contextName: 'admin',
+          contextName: password ? 'preflight-password-auth' : 'admin',
           serviceAccount: 'ansible-sa',
           namespace: 'kube-system',
           clusterRole: 'cluster-admin',
@@ -100,15 +102,17 @@ function mockGenerateApis(page, { failPartial = false } = {}) {
           skipTls: true,
           insecureSkipTlsSuggested: true,
           hasCertificateAuthorityData: false,
+          authMethod: password ? 'password' : 'kubeconfig',
           reviewed: {
             apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
-            contextName: 'admin',
+            contextName: password ? 'preflight-password-auth' : 'admin',
             namespace: 'kube-system',
             serviceAccount: 'ansible-sa',
             clusterRole: 'cluster-admin',
             durationSeconds: 28800,
             skipTls: true,
-            confirmClusterRole: true
+            confirmClusterRole: true,
+            authMethod: password ? 'password' : 'kubeconfig'
           },
           plan: {
             serviceAccount: 'create',
@@ -332,4 +336,69 @@ test('Install OpenShift does not show Generate API Token', async ({ page }) => {
     timeout: 15_000
   });
   await expect(page.getByTestId('ocp-generate-token')).toHaveCount(0);
+});
+
+test('Configure OpenShift offers username/password; successful password generate populates masked token', async ({ page }) => {
+  await mockGenerateApis(page);
+  await openSharedOpenShiftForm(page);
+  // Seed an existing token that must be preserved if generation fails, and replaced on success.
+  await page.locator('#field-openshift-api-token').fill('sha256~FAKE-EXISTING-FORM-TOKEN-KEEP-ON-FAIL');
+  await page.getByTestId('ocp-generate-token').click();
+  const modal = page.getByTestId('ocp-generate-token-modal');
+  await expect(modal).toBeVisible();
+  await expect(page.getByTestId('ocp-generate-auth-method')).toBeVisible();
+  await page.getByTestId('ocp-generate-auth-password').check();
+  await expect(page.getByTestId('ocp-generate-password-inherits-general')).toBeVisible();
+  await page.getByTestId('ocp-generate-username').fill('kubeadmin');
+  await page.getByTestId('ocp-generate-password').fill('CANARY-ocp-password');
+  await page.getByTestId('ocp-generate-token-confirm-role').check();
+  await page.getByTestId('ocp-generate-token-confirm-insecure').check();
+  await page.getByTestId('ocp-generate-token-continue').click();
+  await expect(page.getByTestId('ocp-generate-token-review')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('ocp-review-auth-method')).toContainText(/Username and password/i);
+  await page.getByTestId('ocp-generate-token-submit').click();
+  await expect(page.getByTestId('ocp-generate-token-modal')).toBeHidden({ timeout: 15_000 });
+  const token = page.locator('#field-openshift-api-token');
+  await expect(token).toHaveValue('sha256~GENERATEDFAKETOKENFORUITESTONLY888');
+  await expect(token).toHaveAttribute('type', 'password');
+  await expect(page.getByTestId('ocp-generated-token-expiry')).toContainText('2099-06-01');
+});
+
+test('password generate failure preserves existing form token', async ({ page }) => {
+  await mockGenerateApis(page, { failPartial: true });
+  await openSharedOpenShiftForm(page);
+  await page.locator('#field-openshift-api-token').fill('sha256~FAKE-EXISTING-FORM-TOKEN-KEEP-ON-FAIL');
+  await page.getByTestId('ocp-generate-token').click();
+  await page.getByTestId('ocp-generate-auth-password').check();
+  await page.getByTestId('ocp-generate-username').fill('kubeadmin');
+  await page.getByTestId('ocp-generate-password').fill('CANARY-ocp-password');
+  await page.getByTestId('ocp-generate-token-confirm-role').check();
+  await page.getByTestId('ocp-generate-token-confirm-insecure').check();
+  await page.getByTestId('ocp-generate-token-continue').click();
+  await expect(page.getByTestId('ocp-generate-token-review')).toBeVisible();
+  await page.getByTestId('ocp-generate-token-submit').click();
+  await expect(page.getByTestId('ocp-generate-token-error')).toBeVisible({ timeout: 10_000 });
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(page.locator('#field-openshift-api-token')).toHaveValue('sha256~FAKE-EXISTING-FORM-TOKEN-KEEP-ON-FAIL');
+});
+
+test('Install AAP Generate Token stays kubeconfig-only (no password method)', async ({ page }) => {
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('button', { name: /^Import JSON$/i })).toBeVisible({ timeout: 30_000 });
+  await page.locator('.ado-tool-link', { hasText: 'Install AAP' }).first().click();
+  // Installer stages: Target → Configure (OpenShift connection + Generate Token).
+  const configureStage = page.getByRole('tablist', { name: /Install AAP stages/i })
+    .getByRole('button', { name: /Configure/i });
+  if (await configureStage.isVisible().catch(() => false)) {
+    await configureStage.click();
+  } else {
+    await page.getByRole('button', { name: /Configure/i }).first().click();
+  }
+  await expect(page.getByText('OpenShift connection', { exact: true })).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('ocp-generate-token')).toBeVisible({ timeout: 10_000 });
+  await expect(page.getByTestId('ocp-generate-token')).toContainText(/Kubeconfig/i);
+  await page.getByTestId('ocp-generate-token').click();
+  await expect(page.getByTestId('ocp-generate-token-modal')).toBeVisible();
+  await expect(page.getByTestId('ocp-generate-auth-method')).toHaveCount(0);
+  await expect(page.getByTestId('ocp-generate-token-upload')).toBeVisible();
 });

@@ -29,19 +29,24 @@ const DURATION_OPTIONS = [
   { label: '24 hours', value: '24h' }
 ];
 
+const SECRET_REVEAL_MS = 30000;
+
 /**
- * Compact modal: upload kubeconfig → review → generate SA token.
- * Native file input is unfiltered — contents are validated after selection.
- * Kubeconfig stays in React state only; cleared on close/success/failure/cancel.
+ * Compact modal: kubeconfig and (Configure OpenShift only) username/password
+ * → review → generate SA token.
+ * Credentials stay in React state only; cleared on close/success/failure/cancel.
  */
 export default function OpenShiftGenerateTokenModal({
   isOpen = false,
   onClose,
   apiHost = '',
   skipTls = false,
-  onSuccess
+  onSuccess,
+  /** When true (Configure OpenShift), offer username/password. Install AAP stays kubeconfig-only. */
+  allowPasswordAuth = false
 }) {
   const [step, setStep] = useState('upload'); // upload | review
+  const [authMethod, setAuthMethod] = useState('kubeconfig'); // kubeconfig | password
   const [kubeconfigText, setKubeconfigText] = useState('');
   const [fileName, setFileName] = useState('');
   const [contexts, setContexts] = useState([]);
@@ -49,6 +54,9 @@ export default function OpenShiftGenerateTokenModal({
   const [previewServer, setPreviewServer] = useState('');
   const [insecureSuggested, setInsecureSuggested] = useState(false);
   const [hasCaData, setHasCaData] = useState(false);
+  const [username, setUsername] = useState('');
+  const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [serviceAccount, setServiceAccount] = useState(DEFAULT_SA_NAME);
   const [namespace, setNamespace] = useState(DEFAULT_SA_NAMESPACE);
   const [duration, setDuration] = useState('8h');
@@ -64,6 +72,9 @@ export default function OpenShiftGenerateTokenModal({
   const [previewError, setPreviewError] = useState('');
   const fileRef = useRef(null);
   const abortRef = useRef(null);
+  const passwordRevealTimer = useRef(null);
+
+  const passwordMode = allowPasswordAuth && authMethod === 'password';
 
   const disposeKubeconfig = () => {
     setKubeconfigText('');
@@ -77,12 +88,24 @@ export default function OpenShiftGenerateTokenModal({
     if (fileRef.current) fileRef.current.value = '';
   };
 
+  const disposePassword = () => {
+    setUsername('');
+    setPassword('');
+    setShowPassword(false);
+    if (passwordRevealTimer.current) {
+      clearTimeout(passwordRevealTimer.current);
+      passwordRevealTimer.current = null;
+    }
+  };
+
   const resetAll = () => {
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
     }
     disposeKubeconfig();
+    disposePassword();
+    setAuthMethod('kubeconfig');
     setStep('upload');
     setServiceAccount(DEFAULT_SA_NAME);
     setNamespace(DEFAULT_SA_NAMESPACE);
@@ -103,6 +126,14 @@ export default function OpenShiftGenerateTokenModal({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [isOpen]);
 
+  useEffect(() => {
+    if (!allowPasswordAuth && authMethod === 'password') setAuthMethod('kubeconfig');
+  }, [allowPasswordAuth, authMethod]);
+
+  useEffect(() => () => {
+    if (passwordRevealTimer.current) clearTimeout(passwordRevealTimer.current);
+  }, []);
+
   const close = () => {
     resetAll();
     onClose?.();
@@ -110,6 +141,7 @@ export default function OpenShiftGenerateTokenModal({
 
   const failAndDispose = (message, created = null, failedStage = '') => {
     disposeKubeconfig();
+    disposePassword();
     setPlan(null);
     setReviewed(null);
     setStep('upload');
@@ -124,6 +156,23 @@ export default function OpenShiftGenerateTokenModal({
         : message
     );
     setPartialCreated(created && (created.sa || created.binding) ? created : null);
+  };
+
+  const togglePasswordReveal = () => {
+    if (showPassword) {
+      setShowPassword(false);
+      if (passwordRevealTimer.current) {
+        clearTimeout(passwordRevealTimer.current);
+        passwordRevealTimer.current = null;
+      }
+      return;
+    }
+    setShowPassword(true);
+    if (passwordRevealTimer.current) clearTimeout(passwordRevealTimer.current);
+    passwordRevealTimer.current = setTimeout(() => {
+      setShowPassword(false);
+      passwordRevealTimer.current = null;
+    }, SECRET_REVEAL_MS);
   };
 
   const onFile = async (file) => {
@@ -158,14 +207,53 @@ export default function OpenShiftGenerateTokenModal({
     }
   };
 
-  const wantsInsecure = skipTls === true || insecureSuggested === true;
+  const wantsInsecure = skipTls === true || (!passwordMode && insecureSuggested === true);
+  const hostEmpty = !String(apiHost || '').trim();
 
-  const canContinue = Boolean(kubeconfigText)
-    && !previewError
-    && confirmRole
-    && !busy
-    && (!wantsInsecure || confirmInsecureTls)
-    && (Boolean(String(apiHost || '').trim()) || populateHost);
+  const canContinue = passwordMode
+    ? Boolean(String(apiHost || '').trim())
+      && Boolean(String(username || '').trim())
+      && Boolean(password)
+      && confirmRole
+      && !busy
+      && (!wantsInsecure || confirmInsecureTls)
+    : Boolean(kubeconfigText)
+      && !previewError
+      && confirmRole
+      && !busy
+      && (!wantsInsecure || confirmInsecureTls)
+      && (Boolean(String(apiHost || '').trim()) || populateHost);
+
+  const requestBody = (extra = {}) => {
+    const base = {
+      api_host: apiHost,
+      skip_tls_verify: skipTls === true,
+      confirm_insecure_tls: confirmInsecureTls === true,
+      service_account: serviceAccount,
+      namespace,
+      duration,
+      cluster_role: clusterRole,
+      confirm_cluster_role: confirmRole,
+      ...extra
+    };
+    if (passwordMode) {
+      return {
+        ...base,
+        auth_mode: 'password',
+        feature_scope: 'configure-openshift',
+        username,
+        password,
+        populate_api_host: false
+      };
+    }
+    return {
+      ...base,
+      auth_mode: 'kubeconfig',
+      kubeconfig: kubeconfigText,
+      context: contextName,
+      populate_api_host: populateHost || !String(apiHost || '').trim()
+    };
+  };
 
   const continueToReview = async () => {
     setBusy(true);
@@ -178,19 +266,7 @@ export default function OpenShiftGenerateTokenModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({
-          kubeconfig: kubeconfigText,
-          context: contextName,
-          api_host: apiHost,
-          skip_tls_verify: skipTls === true,
-          confirm_insecure_tls: confirmInsecureTls === true,
-          service_account: serviceAccount,
-          namespace,
-          duration,
-          cluster_role: clusterRole,
-          confirm_cluster_role: confirmRole,
-          populate_api_host: populateHost || !String(apiHost || '').trim()
-        })
+        body: JSON.stringify(requestBody())
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.ok) {
@@ -206,13 +282,15 @@ export default function OpenShiftGenerateTokenModal({
         clusterRole: body.clusterRole,
         durationSeconds: body.durationSeconds,
         skipTls: body.skipTls === true,
-        confirmClusterRole: confirmRole
+        confirmClusterRole: confirmRole,
+        authMethod: passwordMode ? 'password' : 'kubeconfig'
       }));
       setStep('review');
       setBusy(false);
     } catch (err) {
       if (err?.name === 'AbortError') {
         disposeKubeconfig();
+        disposePassword();
         setBusy(false);
         return;
       }
@@ -232,21 +310,10 @@ export default function OpenShiftGenerateTokenModal({
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({
-          kubeconfig: kubeconfigText,
-          context: contextName,
-          api_host: apiHost,
-          skip_tls_verify: skipTls === true,
-          confirm_insecure_tls: confirmInsecureTls === true,
-          service_account: serviceAccount,
-          namespace,
-          duration,
-          cluster_role: clusterRole,
-          confirm_cluster_role: confirmRole,
+        body: JSON.stringify(requestBody({
           confirm_mutations: true,
-          populate_api_host: populateHost || !String(apiHost || '').trim(),
           reviewed
-        })
+        }))
       });
       const body = await res.json().catch(() => ({}));
       if (!res.ok || !body.ok) {
@@ -270,6 +337,7 @@ export default function OpenShiftGenerateTokenModal({
     } catch (err) {
       if (err?.name === 'AbortError') {
         disposeKubeconfig();
+        disposePassword();
         setBusy(false);
         return;
       }
@@ -279,9 +347,14 @@ export default function OpenShiftGenerateTokenModal({
     }
   };
 
-  const hostEmpty = !String(apiHost || '').trim();
   const durationLabel = DURATION_OPTIONS.find((o) => o.value === duration)?.label
     || `${parseDurationSeconds(duration)}s`;
+
+  const description = step === 'upload'
+    ? (allowPasswordAuth
+      ? 'Generate a service account token using a kubeconfig or OpenShift username and password. The OpenShift API URL and TLS settings come from General.'
+      : 'Generate a service account token using an existing kubeconfig.')
+    : undefined;
 
   return (
     <Modal
@@ -295,50 +368,146 @@ export default function OpenShiftGenerateTokenModal({
       <ModalHeader
         title={step === 'review' ? 'Confirm token generation' : 'Generate API Token'}
         labelId="ocp-generate-token-title"
-        description={
-          step === 'upload'
-            ? 'Generate a service account token using an existing kubeconfig.'
-            : undefined
-        }
+        description={description}
       />
       <ModalBody>
         {step === 'upload' && (
           <Form className="ado-ocp-generate-token-form" isHorizontal={false}>
-            <FormGroup label="Kubeconfig" isRequired fieldId="ocp-generate-token-file">
-              <div
-                className="ado-kubeconfig-drop"
-                data-testid="ocp-generate-token-upload"
-              >
-                <div className="ado-kubeconfig-drop-copy">
-                  <strong>{fileName || 'Select your kubeconfig file'}</strong>
-                  <div className="ado-kubeconfig-drop-hint">
-                    Any filename supported. Contents validated after selection.
+            {allowPasswordAuth && (
+              <FormGroup label="Authentication method" fieldId="ocp-generate-auth-method">
+                <div
+                  style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}
+                  data-testid="ocp-generate-auth-method"
+                  role="radiogroup"
+                  aria-label="Authentication method"
+                >
+                  <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input
+                      type="radio"
+                      name="ocp-generate-auth"
+                      value="kubeconfig"
+                      checked={authMethod === 'kubeconfig'}
+                      data-testid="ocp-generate-auth-kubeconfig"
+                      onChange={() => {
+                        setAuthMethod('kubeconfig');
+                        disposePassword();
+                        setError('');
+                      }}
+                    />
+                    Kubeconfig file
+                  </label>
+                  <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input
+                      type="radio"
+                      name="ocp-generate-auth"
+                      value="password"
+                      checked={authMethod === 'password'}
+                      data-testid="ocp-generate-auth-password"
+                      onChange={() => {
+                        setAuthMethod('password');
+                        disposeKubeconfig();
+                        setError('');
+                        setPreviewError('');
+                      }}
+                    />
+                    Username and password
+                  </label>
+                </div>
+              </FormGroup>
+            )}
+
+            {!passwordMode && (
+              <FormGroup label="Kubeconfig" isRequired fieldId="ocp-generate-token-file">
+                <div
+                  className="ado-kubeconfig-drop"
+                  data-testid="ocp-generate-token-upload"
+                >
+                  <div className="ado-kubeconfig-drop-copy">
+                    <strong>{fileName || 'Select your kubeconfig file'}</strong>
+                    <div className="ado-kubeconfig-drop-hint">
+                      Any filename supported. Contents validated after selection.
+                    </div>
+                  </div>
+                  <input
+                    ref={fileRef}
+                    id="ocp-generate-token-file"
+                    type="file"
+                    data-testid="ocp-generate-token-file"
+                    aria-label="Browse kubeconfig files"
+                    onChange={(e) => onFile(e.target.files?.[0] || null)}
+                  />
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    data-testid="ocp-generate-token-browse"
+                    onClick={() => fileRef.current?.click()}
+                  >
+                    Browse files
+                  </Button>
+                  <div className="ado-kubeconfig-drop-footnote">
+                    Used temporarily and never saved by Preflight.
                   </div>
                 </div>
-                <input
-                  ref={fileRef}
-                  id="ocp-generate-token-file"
-                  type="file"
-                  data-testid="ocp-generate-token-file"
-                  aria-label="Browse kubeconfig files"
-                  onChange={(e) => onFile(e.target.files?.[0] || null)}
-                />
-                <Button
-                  type="button"
-                  variant="secondary"
-                  size="sm"
-                  data-testid="ocp-generate-token-browse"
-                  onClick={() => fileRef.current?.click()}
-                >
-                  Browse files
-                </Button>
-                <div className="ado-kubeconfig-drop-footnote">
-                  Used temporarily and never saved by Preflight.
-                </div>
-              </div>
-            </FormGroup>
+              </FormGroup>
+            )}
 
-            {contexts.length > 1 && (
+            {passwordMode && (
+              <>
+                <Alert
+                  variant={AlertVariant.info}
+                  isInline
+                  isPlain
+                  title="Uses General OpenShift connection settings"
+                  data-testid="ocp-generate-password-inherits-general"
+                  className="ado-ocp-generate-alert"
+                >
+                  API URL: <code>{String(apiHost || '').trim() || '(set OpenShift API URL in General)'}</code>
+                  {skipTls ? ' · TLS verification skipped (form setting)' : ' · TLS verified'}
+                  . Supports kubeadmin and identity providers that accept a username/password
+                  challenge. Browser-only SSO or MFA is not supported here — use a kubeconfig
+                  or paste a manual API token instead.
+                </Alert>
+                <Grid hasGutter>
+                  <GridItem span={6}>
+                    <FormGroup label="Username" isRequired>
+                      <TextInput
+                        data-testid="ocp-generate-username"
+                        value={username}
+                        onChange={(_, v) => setUsername(v)}
+                        autoComplete="username"
+                      />
+                    </FormGroup>
+                  </GridItem>
+                  <GridItem span={6}>
+                    <FormGroup label="Password" isRequired>
+                      <div style={{ display: 'flex', gap: 8 }}>
+                        <TextInput
+                          data-testid="ocp-generate-password"
+                          type={showPassword ? 'text' : 'password'}
+                          value={password}
+                          onChange={(_, v) => setPassword(v)}
+                          autoComplete="current-password"
+                        />
+                        <Button
+                          type="button"
+                          variant="secondary"
+                          data-testid="ocp-generate-password-reveal"
+                          onClick={togglePasswordReveal}
+                        >
+                          {showPassword ? 'Hide' : 'Show'}
+                        </Button>
+                      </div>
+                    </FormGroup>
+                  </GridItem>
+                </Grid>
+                <div className="ado-kubeconfig-drop-footnote" style={{ marginBottom: 8 }}>
+                  Password and temporary user OAuth tokens are never saved by Preflight.
+                </div>
+              </>
+            )}
+
+            {!passwordMode && contexts.length > 1 && (
               <FormGroup label="Context">
                 <select
                   data-testid="ocp-generate-token-context"
@@ -353,7 +522,7 @@ export default function OpenShiftGenerateTokenModal({
               </FormGroup>
             )}
 
-            {previewServer && (
+            {!passwordMode && previewServer && (
               <p className="ado-ocp-generate-server" data-testid="ocp-generate-token-kube-server">
                 Server: <code>{previewServer}</code>
                 {hasCaData ? ' · embedded CA' : ''}
@@ -435,7 +604,7 @@ export default function OpenShiftGenerateTokenModal({
                 >
                   Certificate verification would be skipped
                   {skipTls ? ' (form setting)' : ''}
-                  {insecureSuggested ? ' (kubeconfig insecure-skip-tls-verify)' : ''}
+                  {!passwordMode && insecureSuggested ? ' (kubeconfig insecure-skip-tls-verify)' : ''}
                   .
                 </Alert>
                 <Checkbox
@@ -449,7 +618,7 @@ export default function OpenShiftGenerateTokenModal({
               </>
             )}
 
-            {hostEmpty && (
+            {!passwordMode && hostEmpty && (
               <Checkbox
                 id="ocp-generate-populate-host"
                 data-testid="ocp-generate-token-populate-host"
@@ -494,9 +663,13 @@ export default function OpenShiftGenerateTokenModal({
                 : ''}
             </Alert>
             <dl className="ado-ocp-generate-review-dl">
+              <dt>Authentication</dt>
+              <dd data-testid="ocp-review-auth-method">
+                {reviewed.authMethod === 'password' ? 'Username and password' : 'Kubeconfig'}
+              </dd>
               <dt>OpenShift API URL</dt>
               <dd data-testid="ocp-review-api-host"><code>{reviewed.apiHost}</code></dd>
-              <dt>Kubeconfig context</dt>
+              <dt>{reviewed.authMethod === 'password' ? 'Auth context' : 'Kubeconfig context'}</dt>
               <dd data-testid="ocp-review-context"><code>{reviewed.contextName}</code></dd>
               <dt>Namespace</dt>
               <dd data-testid="ocp-review-namespace"><code>{reviewed.namespace}</code></dd>

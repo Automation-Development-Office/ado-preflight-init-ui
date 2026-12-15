@@ -197,8 +197,10 @@ test('shared OpenShift form exposes Test OpenShift Connection under the token', 
   assert.match(app, /Required fields can be Ready without a live cluster check/);
   // Install AAP reuses the same shared controls (not a second engine).
   assert.match(app, /renderOpenShiftConnectionTestControls/);
+  // Shared controls are rendered at least twice (Platform + Install AAP / Configure OpenShift).
+  // Call sites may pass options (e.g. allowPasswordAuth) — match both forms.
   assert.equal(
-    (app.match(/renderOpenShiftConnectionTestControls\(\)/g) || []).length >= 2,
+    (app.match(/renderOpenShiftConnectionTestControls\(/g) || []).length >= 2,
     true
   );
 });

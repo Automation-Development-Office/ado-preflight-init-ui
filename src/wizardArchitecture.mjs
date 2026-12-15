@@ -22,6 +22,7 @@ import {
   gitPersonalAccessTokenRequirement,
   hasConfiguredSecret as defaultHasConfiguredSecret
 } from './preflightSecrets.mjs';
+import { galaxyTokenSatisfied } from './aapSharedToken.mjs';
 
 export const TARGET_PLATFORMS = [
   'openshift',
@@ -321,16 +322,42 @@ export function wizardPlatformConfigGaps(data = {}, helpers = {}) {
   if (aap.enabled !== false) {
     if (!String(aap.hostname || '').trim()) gaps.push('AAP Hostname URL');
     if (!String(aap.organization || '').trim()) gaps.push('Organization Name');
-    if (!hasConfiguredSecret(aap.admin_password) && !hasConfiguredSecret(aap.oauth_token)) {
-      gaps.push('Admin password or OAuth token');
+    // Normal wizard Using AAP requires OAuth. Configure AAP allows admin OR OAuth.
+    // Callers pass preferredOperation / authWorkflow when available.
+    const authWorkflow = helpers.aapAuthWorkflow
+      || (helpers.preferredOperation === 'configure-aap'
+        ? 'configure-aap'
+        : (helpers.preferredOperation === 'install-aap'
+          ? 'install-aap'
+          : 'normal-aap'));
+    if (authWorkflow === 'configure-aap') {
+      if (!hasConfiguredSecret(aap.admin_password) && !hasConfiguredSecret(aap.oauth_token)) {
+        gaps.push('Admin password or OAuth token');
+      }
+    } else if (authWorkflow === 'install-aap') {
+      if (!hasConfiguredSecret(aap.admin_password)) {
+        gaps.push('AAP admin password');
+      }
+    } else if (authWorkflow === 'openshift-only' || authWorkflow === 'without-aap') {
+      // OpenShift API auth does not need Contoller credentials. When Controller
+      // apply is also in the effective plan, require Contoller target auth
+      // (OAuth or admin) without forcing normal-wizard OAuth-only.
+      if (
+        helpers.controllerApplyIncluded
+        && !hasConfiguredSecret(aap.admin_password)
+        && !hasConfiguredSecret(aap.oauth_token)
+      ) {
+        gaps.push('Admin password or OAuth token');
+      }
+    } else if (!hasConfiguredSecret(aap.oauth_token)) {
+      gaps.push('AAP OAuth token');
     }
     if (aap.galaxy_setup_enabled === true) {
-      const hubTok = hasConfiguredSecret(aap.galaxy_hub_token);
-      const creds = Array.isArray(aap.galaxy_credentials) ? aap.galaxy_credentials : [];
-      const enabledCreds = creds.filter((c) => c && c.enabled !== false);
-      const credsOk = enabledCreds.length > 0
-        && enabledCreds.every((c) => hasConfiguredSecret(c.token));
-      if (!hubTok && !credsOk) gaps.push('Galaxy API token');
+      // Shared contract: inherited General OAuth satisfies same-instance Hub.
+      // Do not require a duplicate Galaxy field when oauth_token is usable.
+      if (!galaxyTokenSatisfied(aap, { hasConfiguredSecret })) {
+        gaps.push('Galaxy API token');
+      }
     }
   }
   openshiftConnectionMissing(data).forEach((label) => {

@@ -48,6 +48,8 @@ function baseAap(overrides = {}) {
     organization: 'DEV',
     project: 'DEV-project',
     inventory: 'DEV-inv',
+    // OAuth required for normal wizard Using AAP; Configure AAP may still use admin.
+    oauth_token: 'CANARY-dispatch-oauth',
     admin_username: 'admin',
     admin_password: 'CANARY-dispatch-admin',
     vault_password: 'CANARY-dispatch-vault',
@@ -185,6 +187,32 @@ test('Galaxy only: Run dispatches galaxy_setup only', async ({ page }) => {
   expect(last.operations.some((id) => id.startsWith('aap.hub_'))).toBe(false);
 });
 
+test('Galaxy only with inherited General OAuth: Run dispatches without Galaxy token field', async ({ page }) => {
+  await importFile(page, writeForm('galaxy-inherit.json', {
+    aap: {
+      hostname: 'https://aap.example.test',
+      oauth_token: 'CANARY-general-oauth',
+      galaxy_setup_enabled: true,
+      galaxy_hub_token: ''
+    }
+  }));
+  await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
+  const galaxyTab = page.getByRole('tab', { name: /Galaxy/i });
+  if (await galaxyTab.isVisible({ timeout: 5_000 }).catch(() => false)) await galaxyTab.click();
+  await expect(page.getByTestId('galaxy-token-inherited')).toBeVisible({ timeout: 10_000 });
+  await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 20_000 });
+  await expect(page.getByTestId('run-plan-review-status')).not.toContainText(/Galaxy API token/i);
+  await continueButton(page).click();
+  await expect(summary(page)).toBeVisible({ timeout: 15_000 });
+  await expect(summary(page)).not.toContainText(/Galaxy API token/i);
+  await expect(runButton(page)).toBeEnabled({ timeout: 15_000 });
+  const last = await runAndAccept(page);
+  expect(last.aapGalaxy).toBe(true);
+  expect(last.operations).toContain('aap.galaxy_setup');
+  expect(last.operations.some((id) => id.startsWith('aap.hub_'))).toBe(false);
+});
+
 test('License only: Run dispatches license_attach; Install AAP excluded', async ({ page }) => {
   await importFile(page, writeForm('license.json', {
     pre_installs: {
@@ -296,6 +324,7 @@ test('Configure OpenShift: Run still dispatches after Hub empty-gate fix', async
       organization: 'DEV',
       project: 'DEV-project',
       inventory: 'DEV-inv',
+      oauth_token: 'CANARY-dispatch-oauth',
       admin_password: 'CANARY-dispatch-admin',
       vault_password: 'CANARY-dispatch-vault',
       git_url: 'https://git.example.test/bootstrap.git'

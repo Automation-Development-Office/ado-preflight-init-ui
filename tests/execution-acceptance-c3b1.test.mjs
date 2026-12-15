@@ -30,10 +30,11 @@ const normalizePayload = (copy) => serverFns.normalizePreflightPayload(copy);
 
 const GALAXY_TOKEN = 'CANARY-c3b-galaxy-token-8e21';
 const ADMIN_PASSWORD = 'CANARY-c3b-admin-pw-19cd';
+const OAUTH_TOKEN = 'CANARY-c3b-oauth-token-6d4a';
 const VAULT_PASSWORD = 'CANARY-c3b-vault-pw-b7a0';
 const OCP_TOKEN = 'CANARY-c3b-ocp-token-52f6';
 const GIT_TOKEN = 'CANARY-c3b-git-token-3a9d';
-const CANARIES = [GALAXY_TOKEN, ADMIN_PASSWORD, VAULT_PASSWORD, OCP_TOKEN, GIT_TOKEN];
+const CANARIES = [GALAXY_TOKEN, ADMIN_PASSWORD, OAUTH_TOKEN, VAULT_PASSWORD, OCP_TOKEN, GIT_TOKEN];
 
 const VM = 'component:openshift_virt';
 const GALAXY = ACTION_IDS.galaxySetup;
@@ -49,6 +50,7 @@ function form({ openshiftOptions = [], openshiftFlags = {}, galaxy = true, selec
       enabled: true,
       hostname: 'https://aap.example',
       organization: 'DEV',
+      oauth_token: OAUTH_TOKEN,
       admin_password: ADMIN_PASSWORD,
       vault_password: VAULT_PASSWORD,
       ...(galaxy ? {

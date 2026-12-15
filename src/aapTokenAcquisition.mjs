@@ -5,10 +5,15 @@
  * the customer's cluster console for an OpenShift API token). Links open in a new
  * tab so the Preflight draft is never discarded.
  *
+ * Automated mint/validate lives in aapOauthAcquire.mjs (server). Effective
+ * General → Galaxy inheritance lives in aapSharedToken.mjs (shared contract).
+ *
  * Verified against AAP 2.7 platform UI (ocp-dev) SPA routes and Red Hat docs for
  * 2.4–2.7. Exact SPA shells return 200 for many paths; prefer documented /
  * SPA-registered routes below.
  */
+
+import { galaxyTokenSatisfied } from './aapSharedToken.mjs';
 
 function trimHost(value) {
   return String(value || '').trim().replace(/\/+$/, '');
@@ -163,12 +168,12 @@ export function buildGalaxyApiTokenUrl({
   };
 }
 
-/** Whether the shared Galaxy API token field must be filled for the current AAP options. */
+/**
+ * Whether the shared Galaxy API token field must be filled for the current AAP options.
+ * Uses the shared resolver: inherited General OAuth satisfies same-instance private Hub;
+ * Community Galaxy may be anonymous; overrides and per-credential tokens still count.
+ */
 export function galaxyApiTokenRequired(aap = {}) {
   if (!aap || aap.galaxy_setup_enabled !== true) return false;
-  if (String(aap.galaxy_hub_token || '').trim()) return false;
-  const enabled = (Array.isArray(aap.galaxy_credentials) ? aap.galaxy_credentials : [])
-    .filter((credential) => credential && credential.enabled !== false);
-  if (enabled.length === 0) return true;
-  return enabled.some((credential) => !String(credential.token || '').trim());
+  return !galaxyTokenSatisfied(aap);
 }

@@ -28,10 +28,11 @@ const serverStandalone = (form) => serverFns.aapStandaloneRun(
 
 const GALAXY_TOKEN = 'CANARY-galaxy-token-7f3a';
 const ADMIN_PASSWORD = 'CANARY-admin-pw-91bc';
+const OAUTH_TOKEN = 'CANARY-oauth-token-4e8b';
 const VAULT_PASSWORD = 'CANARY-vault-pw-22de';
 const OCP_TOKEN = 'CANARY-ocp-token-5a60';
 const GIT_TOKEN = 'CANARY-git-token-b3c4';
-const CANARIES = [GALAXY_TOKEN, ADMIN_PASSWORD, VAULT_PASSWORD, OCP_TOKEN, GIT_TOKEN];
+const CANARIES = [GALAXY_TOKEN, ADMIN_PASSWORD, OAUTH_TOKEN, VAULT_PASSWORD, OCP_TOKEN, GIT_TOKEN];
 
 /** A complete, valid configuration: VM selected, Galaxy setup saved on, every credential present. */
 function fullForm(overrides = {}) {
@@ -41,6 +42,7 @@ function fullForm(overrides = {}) {
       enabled: true,
       hostname: 'https://aap.example',
       organization: 'DEV',
+      oauth_token: OAUTH_TOKEN,
       admin_password: ADMIN_PASSWORD,
       vault_password: VAULT_PASSWORD,
       galaxy_setup_enabled: true,
@@ -207,6 +209,8 @@ test('VM-only run with Galaxy setup excluded: Galaxy is skipped, the saved setti
 
 test('Galaxy credentials needed only when Galaxy runs: excluded Galaxy never blocks the VM run', () => {
   const data = fullForm();
+  // Different private Hub host: General OAuth must not inherit; empty Galaxy token blocks.
+  data.aap.hub_hostname = 'https://hub.external.example';
   data.aap.galaxy_hub_token = '';
   data.aap.galaxy_credentials = [{ id: 'validated', name: 'Validated', enabled: true, token: '' }];
 
@@ -406,7 +410,31 @@ test('an OpenShift Quick Action still needs AAP: its components run through Cont
   data.component_apps = { openshift: ['cert_manager'], rhel: [], patching: [], aws: [], provision: [], satellite: [] };
   const plan = resolveRunPlan({ data, scope: { mode: 'quick-only', entry: 'configure-openshift' } });
   assert.equal(plan.engine, 'full');
-  assert.ok(plan.issues.some((i) => i.edit?.field === 'aap.hostname'));
+  assert.ok(includedIds(plan).includes(ACTION_IDS.controllerApply));
+  assert.ok(
+    plan.issues.some((i) => i.edit?.field === 'aap.hostname'),
+    JSON.stringify(plan.issues)
+  );
+  assert.equal(plan.canExecute, false);
+});
+
+test('Configure OpenShift Without AAP does not require Contoller hostname', () => {
+  const data = fullForm({
+    aap: {
+      enabled: false,
+      hostname: '',
+      organization: '',
+      oauth_token: '',
+      admin_password: '',
+      vault_password: VAULT_PASSWORD,
+      galaxy_setup_enabled: false
+    }
+  });
+  data.components = ['openshift'];
+  data.component_apps = { openshift: ['cert_manager'], rhel: [], patching: [], aws: [], provision: [], satellite: [] };
+  const plan = resolveRunPlan({ data, scope: { mode: 'quick-only', entry: 'configure-openshift' } });
+  assert.equal(includedIds(plan).includes(ACTION_IDS.controllerApply), false);
+  assert.equal(plan.issues.some((i) => i.edit?.field === 'aap.hostname'), false);
 });
 
 test('missing OpenShift connection blocks an OpenShift Quick Action and points at the field', () => {
