@@ -178,7 +178,8 @@ test('DISPATCH: suspicious registry password blocks Hub EE until fingerprint-bou
   assert.equal(/AAP OAuth token is required for the normal wizard/i.test(ackErr), false);
 });
 
-test('DISPATCH: ambiguous registry leftover does not block unrelated (non-Hub-EE) runs', async () => {
+test('DISPATCH: live-shaped leftover registry (host+name+oauth match) does not block cert-manager', async () => {
+  // This is the fixture shape that previously false-passed with empty host/name.
   const token = 'CANARY-shared-token';
   const body = wizardPayload({
     aap: {
@@ -186,10 +187,12 @@ test('DISPATCH: ambiguous registry leftover does not block unrelated (non-Hub-EE
       hub_push_ee: false,
       container_registry_credential: {
         enabled: true,
-        name: '',
-        host: '',
-        username: '',
-        password: token
+        name: 'DEV-EE',
+        host: 'aap-chad-aap-chad.apps.ocp.prod.rhlab',
+        username: 'admin',
+        password: token,
+        verify_ssl: false,
+        credential_type: 'Container Registry'
       }
     }
   });
@@ -197,6 +200,35 @@ test('DISPATCH: ambiguous registry leftover does not block unrelated (non-Hub-EE
   assert.notEqual(json.code, 'registry-credential-ambiguous');
   assert.equal(JSON.stringify(json).includes(token), false);
   assert.ok([200, 202, 400, 409].includes(status));
+});
+
+test('DISPATCH: normalization-filled registry host/name does not invent a registry requirement', async () => {
+  const token = 'CANARY-normalize-registry';
+  const raw = wizardPayload({
+    aap: {
+      oauth_token: token,
+      hub_push_ee: false,
+      hostname: 'https://controller.example.test',
+      organization: 'DEV',
+      container_registry_credential: {
+        enabled: true,
+        name: '',
+        host: '',
+        username: 'admin',
+        password: token
+      }
+    }
+  });
+  const normalized = serverFns.normalizePreflightPayload(raw);
+  const registry = normalized.aap.container_registry_credential;
+  // Normalize may retain or fill host/name; either way must not block without Hub EE.
+  assert.equal(normalized.aap.hub_push_ee, false);
+  const { status, json } = await postBootstrap(normalized);
+  assert.notEqual(json.code, 'registry-credential-ambiguous');
+  assert.equal(JSON.stringify(json).includes(token), false);
+  assert.ok([200, 202, 400, 409].includes(status));
+  // Execution path must strip unused registry secrets (form/saved state is separate).
+  void registry;
 });
 
 test('DISPATCH: Using AAP with controller_apply requires Contoller hostname at server admission', async () => {

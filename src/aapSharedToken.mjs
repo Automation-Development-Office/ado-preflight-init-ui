@@ -202,8 +202,18 @@ export function resolveRegistryPassword(aap = {}) {
 }
 
 /**
- * Whether a container registry credential is actually needed for this run.
- * Unused registry secrets must not block unrelated runs or leak into Vault.
+ * Contoller / Hub operations that actually consume a Container Registry
+ * credential (pull EE images). Presence of saved registry fields alone is not
+ * enough — the effective plan must include one of these.
+ * Keep in sync with ACTION_IDS.hubPushEe in runPlan.mjs.
+ */
+export const REGISTRY_CREDENTIAL_CONSUMING_OPERATION_IDS = Object.freeze([
+  'aap.hub_push_ee'
+]);
+
+/**
+ * Whether saved registry material is populated (host + name + secret).
+ * Used for strip/diagnostics only — never alone for admission "required".
  */
 export function registryCredentialInUse(aap = {}) {
   if (aap?.hub_push_ee === true) return true;
@@ -214,16 +224,25 @@ export function registryCredentialInUse(aap = {}) {
   const name = String(registry.name || '').trim();
   const username = String(registry.username || '').trim();
   const password = String(registry.password || '').trim();
-  // Explicitly configured registry material (not just defaults).
   return Boolean(host && name && (username || password));
 }
 
 /**
- * True when Hub EE / registry authentication is required by the effective
- * execution payload (not merely present as leftover form state).
+ * True when this run's effective executable operations consume registry auth.
+ *
+ * Prefer `includedOperationIds` from resolveRunPlan. Do not treat populated
+ * registry host/name/password or inactive Hub flags as consumption.
+ * Without a plan list, only an effective hub_push_ee flag counts (still not
+ * field presence) — callers with a plan must pass includedOperationIds.
  */
-export function registryAuthenticationRequiredForExecution(aap = {}) {
-  return aap?.hub_push_ee === true || registryCredentialInUse(aap);
+export function registryAuthenticationRequiredForExecution(aap = {}, options = {}) {
+  const included = options.includedOperationIds;
+  if (Array.isArray(included)) {
+    return included.some((id) => (
+      REGISTRY_CREDENTIAL_CONSUMING_OPERATION_IDS.includes(String(id || ''))
+    ));
+  }
+  return aap?.hub_push_ee === true;
 }
 
 /**
@@ -320,16 +339,29 @@ export function evaluateRegistryCredentialAdmission(aap = {}, options = {}) {
   const ackFingerprint = String(options.ackFingerprint || '').trim();
   const fingerprint = registryCredentialAckFingerprint(aap);
   const suspicious = detectSuspiciousRegistryPassword(aap);
-  const required = registryAuthenticationRequiredForExecution(aap);
+  const required = registryAuthenticationRequiredForExecution(aap, {
+    includedOperationIds: options.includedOperationIds
+  });
   const ackOk = acknowledged && ackFingerprint === fingerprint;
-  if (!suspicious.suspicious || !required) {
+  // Unused leftover credentials: never block, never require acknowledgment.
+  if (!required) {
     return {
       block: false,
       code: '',
       message: '',
       fingerprint,
       suspicious: suspicious.suspicious,
-      required
+      required: false
+    };
+  }
+  if (!suspicious.suspicious) {
+    return {
+      block: false,
+      code: '',
+      message: '',
+      fingerprint,
+      suspicious: false,
+      required: true
     };
   }
   if (ackOk) {
@@ -353,24 +385,30 @@ export function evaluateRegistryCredentialAdmission(aap = {}, options = {}) {
 }
 
 /**
- * Clear unused registry password from an execution payload so Vault / Contoller
- * do not receive a leftover OAuth-derived secret. Does not mutate form state.
- * Never clears an in-use credential without operator correction.
+ * Clear registry secrets from an execution payload when this run does not
+ * consume them (or when ambiguous and unacknowledged). Does not mutate form
+ * state — callers must pass an execution copy.
+ *
+ * When registry auth is not required by included operations, also disable the
+ * credential on the execution copy so Contoller generation cannot create or
+ * update an unused Container Registry credential from leftover form fields.
  */
-export function stripUnusedRegistryCredentialForExecution(data, { allowSuspicious = false } = {}) {
+export function stripUnusedRegistryCredentialForExecution(data, options = {}) {
   if (!data || typeof data !== 'object' || !data.aap) return data;
+  const allowSuspicious = options.allowSuspicious === true;
+  const includedOperationIds = options.includedOperationIds;
   const aap = data.aap;
   const registry = aap.container_registry_credential;
   if (!registry || typeof registry !== 'object') return data;
-  const inUse = registryCredentialInUse(aap);
+  const required = registryAuthenticationRequiredForExecution(aap, { includedOperationIds });
   const suspicious = detectSuspiciousRegistryPassword(aap);
-  if (!inUse) {
-    // Drop unused password/username so they cannot reach Vault generation.
+  if (!required) {
     registry.password = '';
+    registry.username = '';
+    registry.enabled = false;
     return data;
   }
   if (suspicious.suspicious && !allowSuspicious) {
-    // Keep the credential object but refuse to propagate the ambiguous password.
     registry.password = '';
   }
   return data;

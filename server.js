@@ -13000,17 +13000,26 @@ async function runScaffoldingRequest(req, res, options = {}) {
     });
     const placeholders = listPlaceholderSecretPaths(data);
     const gapsBeforeStrip = listRequiredSecretGaps(data, { preferredOperation });
-    // Evaluate suspicious registry credentials BEFORE destructive strip/normalize
-    // so Hub EE admission cannot be skipped by clearing the ambiguous password first.
+    // Effective executable operations decide registry requirements — not leftover
+    // saved/normalized host/name/password fields. Resolve the plan before strip
+    // so Hub EE admission cannot be skipped by clearing an ambiguous password first.
+    const admissionPlan = resolveRunPlan({
+      data,
+      scope: runScope || { mode: 'wizard', entry: null },
+      selection: 'strict'
+    });
+    const includedOperationIds = (admissionPlan.included || []).map((op) => op.id);
     const registryAck = body?.registry_credential_acknowledged === true;
     const registryAckFingerprint = String(body?.registry_credential_ack_fingerprint || '').trim();
     const registryAdmission = evaluateRegistryCredentialAdmission(data?.aap || {}, {
       acknowledged: registryAck,
-      ackFingerprint: registryAckFingerprint
+      ackFingerprint: registryAckFingerprint,
+      includedOperationIds
     });
     data = preparePayloadForExecution(data);
     stripUnusedRegistryCredentialForExecution(data, {
-      allowSuspicious: registryAck && registryAckFingerprint === registryAdmission.fingerprint
+      allowSuspicious: registryAck && registryAckFingerprint === registryAdmission.fingerprint,
+      includedOperationIds
     });
     if (!simulationRequested) {
       // Same operation-aware rules as client Review / Bootstrap preflight.
@@ -13068,11 +13077,6 @@ async function runScaffoldingRequest(req, res, options = {}) {
 
       // Contoller target is independent of OpenShift-only API auth: any plan that
       // includes controller_apply requires a Contoller hostname (and auth for that op).
-      const admissionPlan = resolveRunPlan({
-        data,
-        scope: runScope || { mode: 'wizard', entry: null },
-        selection: 'strict'
-      });
       const includesControllerApply = (admissionPlan.included || [])
         .some((op) => op.id === ACTION_IDS.controllerApply);
       if (includesControllerApply && !String(data?.aap?.hostname || '').trim()) {

@@ -60,6 +60,7 @@ import {
 } from './effectiveSelection.mjs';
 import { componentRequirementMessages, openshiftConnectionMissing } from './componentReadiness.mjs';
 import { wizardPlatformConfigGaps } from './wizardArchitecture.mjs';
+import { evaluateRegistryCredentialAdmission } from './aapSharedToken.mjs';
 
 export const RUN_PLAN_VERSION = 1;
 
@@ -761,7 +762,13 @@ function aapConnectionGapLabels(authWorkflow, { controllerApplyIncluded = false 
   return ['AAP Hostname URL', 'Organization Name', 'AAP OAuth token'];
 }
 
-function buildDependencies({ effective, included, engine, authWorkflow = 'normal-aap' }) {
+function buildDependencies({
+  effective,
+  included,
+  engine,
+  authWorkflow = 'normal-aap',
+  registryAck = null
+}) {
   const ids = included.map((op) => op.id);
   const aapOps = ids.filter((id) => id.startsWith('aap.') && id !== ACTION_IDS.install);
   const aapNeeded = aapOps.length > 0;
@@ -820,6 +827,33 @@ function buildDependencies({ effective, included, engine, authWorkflow = 'normal
       label: 'Galaxy API token',
       requiredBy: [ACTION_IDS.galaxySetup]
     }, ['Galaxy API token']);
+  }
+  // Same registry admission resolver as server.js — required only when this plan
+  // includes a credential-consuming operation (Hub EE push), not field presence.
+  const registryAdmission = evaluateRegistryCredentialAdmission(effective?.aap || {}, {
+    includedOperationIds: ids,
+    acknowledged: registryAck?.acknowledged === true,
+    ackFingerprint: String(registryAck?.ackFingerprint || '').trim()
+  });
+  if (registryAdmission.required) {
+    dependencies.push({
+      id: 'dependency:registry-credential',
+      label: 'Container registry credential',
+      requiredBy: ids.filter((id) => id === ACTION_IDS.hubPushEe),
+      satisfied: !registryAdmission.block,
+      missing: registryAdmission.block ? ['Container registry credential'] : []
+    });
+  }
+  if (registryAdmission.block) {
+    issues.push({
+      id: 'registry-credential-ambiguous',
+      code: 'registry-credential-ambiguous',
+      severity: 'error',
+      message: registryAdmission.message,
+      requiredBy: [ACTION_IDS.hubPushEe],
+      edit: { workspace: 'platforms', tab: 'aap', field: 'container_registry_credential' },
+      fingerprint: registryAdmission.fingerprint
+    });
   }
   if (openshiftOps.length > 0) {
     addDependency({
@@ -885,7 +919,7 @@ function sortOps(ops) {
  * @param {{ data: object, scope?: object }} input
  * @returns {object} plan (see module header). `plan.effectiveData` is non-enumerable.
  */
-export function resolveRunPlan({ data, scope, selection = 'live' } = {}) {
+export function resolveRunPlan({ data, scope, selection = 'live', registryAck = null } = {}) {
   const requested = normalizeScope(scope);
   const issues = [];
   const limitations = [];
@@ -1500,7 +1534,8 @@ export function resolveRunPlan({ data, scope, selection = 'live' } = {}) {
     effective: finalData,
     included: includedOps,
     engine,
-    authWorkflow
+    authWorkflow,
+    registryAck
   });
   deps.issues.forEach((issue) => issues.push(issue));
 

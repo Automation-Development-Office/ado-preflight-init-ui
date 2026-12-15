@@ -218,13 +218,13 @@ import {
 } from './aapTokenAcquisition.mjs';
 import {
   detectSuspiciousRegistryPassword,
+  evaluateRegistryCredentialAdmission,
   galaxyCompatibilityFingerprint,
   galaxyTokenSatisfied,
   isGalaxyInheritEligible,
+  registryAuthenticationRequiredForExecution,
   registryCredentialAckFingerprint as computeRegistryCredentialAckFingerprint,
-  registryCredentialInUse,
-  resolveEffectiveGalaxyToken,
-  stripUnusedRegistryCredentialForExecution
+  resolveEffectiveGalaxyToken
 } from './aapSharedToken.mjs';
 import ShellCommandBlock from './ShellCommandBlock.jsx';
 import OpenShiftGenerateTokenModal from './OpenShiftGenerateTokenModal.jsx';
@@ -2157,6 +2157,24 @@ function wizardRequirements(source, readinessHelpers = {}) {
     }
     if (aap.galaxy_setup_enabled === true && galaxySetupTokenError(aap)) {
       pushPlatform('Galaxy API token');
+    }
+    // Same registry requirement resolver as server admission: credential-consuming
+    // operations only (Hub EE). OpenShift / Install scopes never consume registry auth
+    // even when leftover Hub EE form fields remain populated.
+    const registryConsumingIds = (
+      preferred === 'configure-openshift'
+      || preferred === 'install-aap'
+      || preferred === 'install-openshift'
+    )
+      ? []
+      : (aap.hub_push_ee === true ? ['aap.hub_push_ee'] : []);
+    const registryAdmission = evaluateRegistryCredentialAdmission(aap, {
+      includedOperationIds: registryConsumingIds,
+      acknowledged: readinessHelpers.registryCredentialAcknowledged === true,
+      ackFingerprint: readinessHelpers.registryCredentialAckFingerprint || ''
+    });
+    if (registryAdmission.block) {
+      pushPlatform('Container registry credential (confirm or replace ambiguous password)');
     }
   }
   // Configure AAP / Install OpenShift do not require OpenShift API from saved platforms.
@@ -30909,6 +30927,17 @@ ${vaultYaml}
                                               </FormGroup>
                                             </GridItem>
                                             {(() => {
+                                              // Ack only when this run would consume registry credentials
+                                              // (Hub EE). Leftover saved registry must not demand ack.
+                                              const registryRequired = registryAuthenticationRequiredForExecution(
+                                                data.aap,
+                                                {
+                                                  includedOperationIds: data.aap?.hub_push_ee === true
+                                                    ? ['aap.hub_push_ee']
+                                                    : []
+                                                }
+                                              );
+                                              if (!registryRequired) return null;
                                               const suspicious = detectSuspiciousRegistryPassword(data.aap);
                                               if (!suspicious.suspicious) return null;
                                               const currentFp = computeRegistryCredentialAckFingerprint(data.aap);
@@ -31769,7 +31798,9 @@ ${vaultYaml}
               scopeRequirementsToRun(
                 wizardRequirements(requirementsData, {
                   ...nfsReadinessHelpers,
-                  preferredOperation
+                  preferredOperation,
+                  registryCredentialAcknowledged,
+                  registryCredentialAckFingerprint
                 }),
                 { carriesComponents: reviewCarriesComponents }
               ) || {}

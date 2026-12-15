@@ -189,8 +189,12 @@ export function resolverScopeFor(runScope, { data, action } = {}) {
 }
 
 /** Preview plan for Step 5. Never executes anything. */
-export function resolvePreviewPlan({ data, runScope, action } = {}) {
-  return resolveRunPlan({ data, scope: resolverScopeFor(runScope, { data, action }) });
+export function resolvePreviewPlan({ data, runScope, action, registryAck = null } = {}) {
+  return resolveRunPlan({
+    data,
+    scope: resolverScopeFor(runScope, { data, action }),
+    registryAck
+  });
 }
 
 /**

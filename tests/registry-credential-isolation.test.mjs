@@ -1,5 +1,8 @@
 /**
  * P0-C2: Registry credential isolation + legacy import safeguards.
+ *
+ * Requirement for registry auth is driven by effective executable operations
+ * (includedOperationIds), not by populated host/name/password alone.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
@@ -12,6 +15,21 @@ import {
   resolveRegistryPassword,
   stripUnusedRegistryCredentialForExecution
 } from '../src/aapSharedToken.mjs';
+import { ACTION_IDS, resolveRunPlan } from '../src/runPlan.mjs';
+
+/** Live-shaped leftover registry that previously false-passed empty host/name fixtures. */
+function liveShapedRegistry(oauth, overrides = {}) {
+  return {
+    enabled: true,
+    name: 'DEV-EE',
+    host: 'aap-chad-aap-chad.apps.ocp.prod.rhlab',
+    username: 'admin',
+    password: oauth,
+    verify_ssl: false,
+    credential_type: 'Container Registry',
+    ...overrides
+  };
+}
 
 test('detects OAuth/Galaxy copied into registry password without exposing secrets', () => {
   const oauth = 'oauth-token-value-KEEP';
@@ -38,46 +56,53 @@ test('detects Galaxy token copied into registry password', () => {
   assert.equal(JSON.stringify(result).includes(galaxy), false);
 });
 
-test('unused registry secrets are stripped for execution', () => {
+test('unused live-shaped registry secrets are stripped and disabled for execution', () => {
+  const oauth = 'oauth-token';
   const data = {
     aap: {
       hub_push_ee: false,
-      oauth_token: 'oauth-token',
-      container_registry_credential: {
-        enabled: true,
-        name: '',
-        host: '',
-        username: '',
-        password: 'oauth-token'
-      }
+      oauth_token: oauth,
+      container_registry_credential: liveShapedRegistry(oauth)
     }
   };
-  assert.equal(registryCredentialInUse(data.aap), false);
-  stripUnusedRegistryCredentialForExecution(data);
+  // Field presence alone is "in use" for diagnostics, but not required for this plan.
+  assert.equal(registryCredentialInUse(data.aap), true);
+  const planIds = [];
+  assert.equal(
+    registryAuthenticationRequiredForExecution(data.aap, { includedOperationIds: planIds }),
+    false
+  );
+  stripUnusedRegistryCredentialForExecution(data, { includedOperationIds: planIds });
   assert.equal(data.aap.container_registry_credential.password, '');
+  assert.equal(data.aap.container_registry_credential.username, '');
+  assert.equal(data.aap.container_registry_credential.enabled, false);
 });
 
-test('suspicious in-use registry password is cleared unless acknowledged', () => {
+test('suspicious Hub EE registry password is cleared unless acknowledged', () => {
   const oauth = 'oauth-token';
   const data = {
     aap: {
       hub_push_ee: true,
       oauth_token: oauth,
-      container_registry_credential: {
-        enabled: true,
-        name: 'DEV-EE',
-        host: 'hub.example',
-        username: 'admin',
-        password: oauth
-      }
+      container_registry_credential: liveShapedRegistry(oauth)
     }
   };
-  assert.equal(registryCredentialInUse(data.aap), true);
-  stripUnusedRegistryCredentialForExecution(data, { allowSuspicious: false });
+  const eeIds = [ACTION_IDS.hubPushEe];
+  assert.equal(
+    registryAuthenticationRequiredForExecution(data.aap, { includedOperationIds: eeIds }),
+    true
+  );
+  stripUnusedRegistryCredentialForExecution(data, {
+    allowSuspicious: false,
+    includedOperationIds: eeIds
+  });
   assert.equal(data.aap.container_registry_credential.password, '');
 
   data.aap.container_registry_credential.password = oauth;
-  stripUnusedRegistryCredentialForExecution(data, { allowSuspicious: true });
+  stripUnusedRegistryCredentialForExecution(data, {
+    allowSuspicious: true,
+    includedOperationIds: eeIds
+  });
   assert.equal(data.aap.container_registry_credential.password, oauth);
 });
 
@@ -106,16 +131,14 @@ test('admission blocks Hub EE when ambiguous unless fingerprint-bound ack', () =
   const aap = {
     hub_push_ee: true,
     oauth_token: oauth,
-    container_registry_credential: {
-      enabled: true,
-      name: 'DEV-EE',
-      host: 'hub.example',
-      username: 'admin',
-      password: oauth
-    }
+    container_registry_credential: liveShapedRegistry(oauth)
   };
-  assert.equal(registryAuthenticationRequiredForExecution(aap), true);
-  const blocked = evaluateRegistryCredentialAdmission(aap);
+  const eeIds = [ACTION_IDS.hubPushEe];
+  assert.equal(
+    registryAuthenticationRequiredForExecution(aap, { includedOperationIds: eeIds }),
+    true
+  );
+  const blocked = evaluateRegistryCredentialAdmission(aap, { includedOperationIds: eeIds });
   assert.equal(blocked.block, true);
   assert.equal(blocked.code, 'registry-credential-ambiguous');
   assert.equal(JSON.stringify(blocked).includes(oauth), false);
@@ -123,39 +146,103 @@ test('admission blocks Hub EE when ambiguous unless fingerprint-bound ack', () =
   const fp = registryCredentialAckFingerprint(aap);
   const stale = evaluateRegistryCredentialAdmission(aap, {
     acknowledged: true,
-    ackFingerprint: 'wrong'
+    ackFingerprint: 'wrong',
+    includedOperationIds: eeIds
   });
   assert.equal(stale.block, true);
 
   const ok = evaluateRegistryCredentialAdmission(aap, {
     acknowledged: true,
-    ackFingerprint: fp
+    ackFingerprint: fp,
+    includedOperationIds: eeIds
   });
   assert.equal(ok.block, false);
 
-  // Changing the password invalidates the prior fingerprint.
   aap.container_registry_credential.password = `${oauth}-changed`;
   const changed = evaluateRegistryCredentialAdmission(aap, {
     acknowledged: true,
-    ackFingerprint: fp
+    ackFingerprint: fp,
+    includedOperationIds: eeIds
   });
-  assert.equal(changed.block, false); // no longer matches oauth → not suspicious
+  assert.equal(changed.block, false);
 });
 
-test('unused ambiguous registry leftover does not require admission block', () => {
+test('live-shaped leftover registry does not block without Hub EE in the plan', () => {
   const oauth = 'oauth-token';
   const aap = {
     hub_push_ee: false,
     oauth_token: oauth,
-    container_registry_credential: {
+    container_registry_credential: liveShapedRegistry(oauth)
+  };
+  // Without a plan list, only hub_push_ee counts — still not field presence.
+  assert.equal(registryAuthenticationRequiredForExecution(aap), false);
+  const emptyPlan = evaluateRegistryCredentialAdmission(aap, { includedOperationIds: [] });
+  assert.equal(emptyPlan.block, false);
+  assert.equal(emptyPlan.required, false);
+  assert.equal(emptyPlan.suspicious, true);
+
+  // Cert-manager / Contoller apply alone must not require registry.
+  const nonEe = evaluateRegistryCredentialAdmission(aap, {
+    includedOperationIds: [ACTION_IDS.controllerApply, 'component:cert_manager']
+  });
+  assert.equal(nonEe.block, false);
+  assert.equal(nonEe.required, false);
+});
+
+test('Review and server share the same ops-based registry requirement', () => {
+  const oauth = 'CANARY-shared-review';
+  const certManagerData = {
+    environment: 'dev',
+    components: ['openshift'],
+    component_apps: { openshift: ['cert_manager'] },
+    aap: {
       enabled: true,
-      name: '',
-      host: '',
-      password: oauth
+      hostname: 'https://aap.example.test',
+      organization: 'DEV',
+      vault_password: 'vault',
+      oauth_token: oauth,
+      hub_push_ee: false,
+      container_registry_credential: liveShapedRegistry(oauth)
     }
   };
-  assert.equal(registryAuthenticationRequiredForExecution(aap), false);
-  const result = evaluateRegistryCredentialAdmission(aap);
-  assert.equal(result.block, false);
-  assert.equal(result.suspicious, true);
+  const certPlan = resolveRunPlan({
+    data: certManagerData,
+    scope: { mode: 'wizard', entry: null },
+    selection: 'strict'
+  });
+  const certIds = (certPlan.included || []).map((op) => op.id);
+  assert.equal(certIds.includes(ACTION_IDS.hubPushEe), false);
+  assert.equal(
+    evaluateRegistryCredentialAdmission(certManagerData.aap, { includedOperationIds: certIds }).block,
+    false
+  );
+  assert.equal(
+    (certPlan.issues || []).some((i) => i.code === 'registry-credential-ambiguous'),
+    false
+  );
+
+  const hubEeData = {
+    ...certManagerData,
+    aap: {
+      ...certManagerData.aap,
+      hub_push_ee: true,
+      standalone_run: true,
+      hub_update_collection_only: true
+    }
+  };
+  const eePlan = resolveRunPlan({
+    data: hubEeData,
+    scope: { mode: 'quick-only', entry: 'configure-aap' },
+    selection: 'strict'
+  });
+  const eeIds = (eePlan.included || []).map((op) => op.id);
+  assert.equal(eeIds.includes(ACTION_IDS.hubPushEe), true);
+  assert.equal(
+    evaluateRegistryCredentialAdmission(hubEeData.aap, { includedOperationIds: eeIds }).block,
+    true
+  );
+  assert.equal(
+    (eePlan.issues || []).some((i) => i.code === 'registry-credential-ambiguous'),
+    true
+  );
 });
