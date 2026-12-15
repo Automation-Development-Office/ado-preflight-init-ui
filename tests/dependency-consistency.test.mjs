@@ -22,11 +22,24 @@ test('Hub selectable list includes Keycloak + common and is not hard-coded to 25
   assert.notEqual(PREFLIGHT_HUB_COLLECTION_OPTIONS.length, 25);
 });
 
-test('incomplete Hub selection warns for missing ADO deps', () => {
-  const warn = hubPreflightSelectionDependencyWarning(['community.crypto']);
-  assert.match(warn, /Incomplete dependency set/);
-  assert.match(warn, /middleware_automation.keycloak/);
+test('Hub selection warning stays quiet without inventory (no false missing)', () => {
+  assert.equal(hubPreflightSelectionDependencyWarning(['community.crypto']), '');
   assert.equal(hubPreflightSelectionDependencyWarning([...HUB_ADO_REQUIRED_COLLECTION_DEPS]), '');
+});
+
+test('Hub selection warning reports confirmed missing only when inventory is empty', () => {
+  const warn = hubPreflightSelectionDependencyWarning(
+    ['middleware_automation.keycloak', 'middleware_automation.common'],
+    {
+      inventory: { status: 'ok', collections: {} },
+      requirements: Object.fromEntries(
+        HUB_ADO_REQUIRED_COLLECTION_DEPS.map((name) => [name, '>=0.0.0'])
+      )
+    }
+  );
+  assert.match(warn, /Missing from Hub/);
+  assert.match(warn, /amazon\.aws/);
+  assert.doesNotMatch(warn, /Incomplete dependency set/);
 });
 
 test('ensureHubPublishRequiredNames always keeps Keycloak deps when selection non-empty', () => {

@@ -60,7 +60,11 @@ import {
 } from './effectiveSelection.mjs';
 import { componentRequirementMessages, openshiftConnectionMissing } from './componentReadiness.mjs';
 import { wizardPlatformConfigGaps } from './wizardArchitecture.mjs';
-import { evaluateRegistryCredentialAdmission } from './aapSharedToken.mjs';
+import {
+  evaluateRegistryCredentialAdmission,
+  REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL,
+  registryCredentialAdmissionGap
+} from './aapSharedToken.mjs';
 
 export const RUN_PLAN_VERSION = 1;
 
@@ -739,6 +743,16 @@ const GAP_EDIT = Object.freeze({
   'AAP OAuth token': { workspace: 'platform', tab: 'aap', field: 'aap.oauth_token' },
   'AAP admin password': { workspace: 'platform', tab: 'aap', field: 'aap.admin_password' },
   'Galaxy API token': { workspace: 'configure-aap', tab: 'galaxy', field: 'aap.galaxy_hub_token' },
+  'Container registry credential': {
+    workspace: 'configure-aap',
+    tab: 'hub',
+    field: 'aap.container_registry_credential.password'
+  },
+  [REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL]: {
+    workspace: 'configure-aap',
+    tab: 'hub',
+    field: 'aap.container_registry_credential.password'
+  },
   'OpenShift API URL': { workspace: 'platform', tab: 'openshift', field: 'openshift.api_host' },
   'OpenShift API Token': { workspace: 'platform', tab: 'openshift', field: 'openshift.token' }
 });
@@ -836,23 +850,32 @@ function buildDependencies({
     ackFingerprint: String(registryAck?.ackFingerprint || '').trim()
   });
   if (registryAdmission.required) {
+    const gap = registryCredentialAdmissionGap(registryAdmission, effective?.aap || {});
     dependencies.push({
       id: 'dependency:registry-credential',
-      label: 'Container registry credential',
+      label: gap?.label || 'Container registry credential',
       requiredBy: ids.filter((id) => id === ACTION_IDS.hubPushEe),
       satisfied: !registryAdmission.block,
-      missing: registryAdmission.block ? ['Container registry credential'] : []
+      missing: registryAdmission.block
+        ? [gap?.label || REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL]
+        : []
     });
   }
   if (registryAdmission.block) {
+    const gap = registryCredentialAdmissionGap(registryAdmission, effective?.aap || {});
     issues.push({
       id: 'registry-credential-ambiguous',
       code: 'registry-credential-ambiguous',
       severity: 'error',
-      message: registryAdmission.message,
+      message: gap?.message || registryAdmission.message,
       requiredBy: [ACTION_IDS.hubPushEe],
-      edit: { workspace: 'platforms', tab: 'aap', field: 'container_registry_credential' },
-      fingerprint: registryAdmission.fingerprint
+      edit: {
+        workspace: 'configure-aap',
+        tab: 'hub',
+        field: 'aap.container_registry_credential.password'
+      },
+      fingerprint: registryAdmission.fingerprint,
+      kind: 'ambiguous'
     });
   }
   if (openshiftOps.length > 0) {

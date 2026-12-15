@@ -75,6 +75,7 @@ const {
 } = require('./src/aapInstallReadiness.mjs');
 const {
   applyEffectiveGalaxyAuthForExecution,
+  applyRegistryCredentialFallbacksForExecution,
   evaluateRegistryCredentialAdmission,
   resolveEffectiveGalaxyToken,
   stripUnusedRegistryCredentialForExecution
@@ -3132,7 +3133,6 @@ function normalizePreflightPayload(input) {
     const sharedHubToken = String(data.aap.galaxy_hub_token || '').trim()
       || resolveEffectiveGalaxyToken(data.aap).token;
     const generalUser = String(data.aap.admin_username || 'admin').trim() || 'admin';
-    const adminPassword = String(data.aap.admin_password || '').trim();
     const hubHost = galaxyHubHostnameForCredentials(data.aap);
     if (Array.isArray(data.aap.galaxy_credentials)) {
       data.aap.galaxy_credentials = data.aap.galaxy_credentials.map((credential) => {
@@ -3155,12 +3155,10 @@ function normalizePreflightPayload(input) {
         return next;
       });
     }
+    // Registry username/host defaults only — password never inherits OAuth/Galaxy tokens.
     const registry = data.aap.container_registry_credential;
     if (registry && typeof registry === 'object' && registry.enabled !== false) {
       if (!String(registry.username || '').trim()) registry.username = generalUser;
-      if (!String(registry.password || '').trim() && adminPassword) {
-        registry.password = adminPassword;
-      }
       if (!String(registry.host || '').trim()) {
         registry.host = hubHost || hostnameFromUrl(data.aap.hostname);
       }
@@ -3168,6 +3166,9 @@ function normalizePreflightPayload(input) {
   } else {
     data.aap.galaxy_credentials = [];
   }
+  // Hub EE (and Galaxy setup) may use admin password when registry password is empty.
+  // Never copies OAuth / Galaxy tokens into registry credentials.
+  applyRegistryCredentialFallbacksForExecution(data);
   if (!Array.isArray(data.aap.additional_credentials)) data.aap.additional_credentials = [];
   data.aap.additional_credentials = data.aap.additional_credentials.map(({ id, ...credential }) => credential);
   if (!data.aap.machine_credential) data.aap.machine_credential = {};
@@ -10901,6 +10902,45 @@ app.post('/api/aap/galaxy-token-compat', async (req, res) => {
       ok: false,
       compatible: false,
       error: err.message || 'Galaxy compatibility check failed'
+    });
+  }
+});
+
+/**
+ * Read-only Hub collection inventory (GET to Galaxy/Hub APIs only).
+ * Used by Configure AAP → Hub → Collections dependency satisfaction.
+ * Never uploads or mutates Hub content.
+ */
+app.post('/api/aap/hub-collections/inventory', async (req, res) => {
+  try {
+    const { discoverHubCollectionInventory } = await import('./src/hubCollectionInventory.mjs');
+    const aap = req.body?.aap && typeof req.body.aap === 'object' ? req.body.aap : (req.body || {});
+    const result = await discoverHubCollectionInventory(aap, {
+      skipTls: aap.skip_tls_verify === true || aap.ignore_galaxy_cert === true
+    });
+    if (!result.ok) {
+      return res.status(400).json({
+        ok: false,
+        status: 'unavailable',
+        collections: {},
+        error: result.error || 'Hub collection inventory unavailable'
+      });
+    }
+    return res.status(200).json({
+      ok: true,
+      status: 'ok',
+      collections: result.collections || {},
+      count: result.count || 0,
+      path: result.path || '',
+      // auth scheme label only — never echo credentials
+      auth: result.auth || ''
+    });
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      status: 'unavailable',
+      collections: {},
+      error: err.message || 'Hub collection inventory check failed'
     });
   }
 });

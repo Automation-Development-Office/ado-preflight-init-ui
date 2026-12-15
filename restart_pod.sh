@@ -507,9 +507,14 @@ main() {
     exit 1
   fi
 
-  # Gitignored tarballs must still match collections/pinned-versions.json (infra.aap_utilities 4.0.0).
+  # Gitignored tarballs must still match collections/pinned-versions.json.
+  # Downloaded pins: fetch-pinned-collections.sh. Local ADO rebuild pin: sync-local-collection-pins.mjs
+  # (restart_pod.sh does not rebuild the ADO collection — a post-pin rebuild without sync fails here).
   if ! node ./scripts/verify-bundled-collections.mjs; then
-    echo "Pinned collection check failed. Run ./scripts/fetch-pinned-collections.sh (do not git add tar.gz)." >&2
+    echo "Pinned collection check failed." >&2
+    echo "  Downloaded artifacts: ./scripts/fetch-pinned-collections.sh (do not git add tar.gz)." >&2
+    echo "  Local ADO rebuild: node ./scripts/sync-local-collection-pins.mjs (or ./scripts/rebuild-local-ado-collection.sh)." >&2
+    echo "  Do not fetch an older published ADO tarball to 'fix' a local_rebuild pin mismatch." >&2
     exit 1
   fi
 

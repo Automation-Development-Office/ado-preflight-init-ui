@@ -82,9 +82,14 @@ import {
 import { explainLocalPlaybookCommand } from './playbookExplain.mjs';
 import {
   PREFLIGHT_HUB_COLLECTION_OPTIONS,
-  ensureHubPublishRequiredNames,
-  hubPreflightSelectionDependencyWarning
+  HUB_ADO_REQUIRED_CONSTRAINTS,
+  ensureHubPublishRequiredNames
 } from './hubPreflightCollections.mjs';
+import {
+  HUB_DEP_STATUS,
+  evaluateHubPreflightDependencySatisfaction,
+  hubCollectionInventoryFingerprint
+} from './hubCollectionDependencySatisfaction.mjs';
 import { VAULT_PASSWORD_HELP, VAULT_PASSWORD_REPLACE_CONFIRM, replaceVaultPassword } from './vaultPasswordGenerator.mjs';
 import { CredentialProtectionPanel } from './CredentialProtectionPanel.jsx';
 import { useConfirmDialog } from './useConfirmDialog.jsx';
@@ -227,10 +232,13 @@ import {
   galaxyCompatibilityFingerprint,
   galaxyTokenSatisfied,
   isGalaxyInheritEligible,
+  REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL,
   registryAuthenticationRequiredForExecution,
+  registryCredentialAdmissionGap,
   registryCredentialAckFingerprint as computeRegistryCredentialAckFingerprint,
   resolveEffectiveGalaxyToken
 } from './aapSharedToken.mjs';
+import { evaluateConfigureAapHubReadiness } from './configureAapHubReadiness.mjs';
 import {
   EE_CHECK_CODE,
   executionEnvironmentCheckFingerprint
@@ -2155,7 +2163,8 @@ function wizardRequirements(source, readinessHelpers = {}) {
       ackFingerprint: readinessHelpers.registryCredentialAckFingerprint || ''
     });
     if (registryAdmission.block) {
-      pushPlatform('Container registry credential (confirm or replace ambiguous password)');
+      const gap = registryCredentialAdmissionGap(registryAdmission, aap);
+      pushPlatform(gap?.label || REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL);
     }
   }
   // Configure AAP / Install OpenShift do not require OpenShift API from saved platforms.
@@ -3479,6 +3488,13 @@ function App() {
   const [activeCredentialConfigTab, setActiveCredentialConfigTab] = useState('vault');
   const [activeAapConfigTab, setActiveAapConfigTab] = useState('general');
   const [activeHubSubTab, setActiveHubSubTab] = useState('collections');
+  const [hubCollectionInventory, setHubCollectionInventory] = useState({
+    status: 'unchecked',
+    collections: {},
+    fingerprint: '',
+    error: '',
+    busy: false
+  });
   const [activeGalaxyCredTab, setActiveGalaxyCredTab] = useState(0);
   const [activeAapAuthTab, setActiveAapAuthTab] = useState('keycloak');
   const [storageClassLookup, setStorageClassLookup] = useState({
@@ -3986,9 +4002,16 @@ function App() {
     const allowAdminAuthAlternative = aapAdminAuthAlternativeAllowed(authWorkflow)
       || authMode === 'configure-aap';
     const connStatus = aapConnectionStatusLabel();
-    const aapMissing = wizardRequirements(data, {
-      preferredOperation: authMode === 'configure-aap' ? 'configure-aap' : preferredOperation
+    const aapMissingRaw = wizardRequirements(data, {
+      preferredOperation: authMode === 'configure-aap' ? 'configure-aap' : preferredOperation,
+      registryCredentialAcknowledged,
+      registryCredentialAckFingerprint
     }).aap || [];
+    // Registry password ambiguity is Contoller-vs-registry auth — not a General missing field.
+    // Surface it beside registry credential fields (Hub EE / Galaxy), not here.
+    const aapMissing = aapMissingRaw.filter(
+      (label) => !/container registry/i.test(String(label || ''))
+    );
     const hostnameMissing = aapMissing.includes('AAP Hostname URL');
     const orgMissing = aapMissing.includes('Organization Name');
     const authMissingLabel = aapControllerAuthMissingLabel(
@@ -6315,6 +6338,82 @@ function App() {
     && eeCheckResult.fingerprint === eeCheckFingerprintNow
     ? eeCheckResult
     : null;
+
+  const hubInventoryFingerprintNow = hubCollectionInventoryFingerprint(data.aap || {});
+  const hubInventoryBound = hubCollectionInventory.fingerprint
+    && hubCollectionInventory.fingerprint === hubInventoryFingerprintNow
+    ? hubCollectionInventory
+    : { status: 'unchecked', collections: {}, fingerprint: '', error: '', busy: false };
+
+  useEffect(() => {
+    if (
+      hubCollectionInventory.fingerprint
+      && hubCollectionInventory.fingerprint !== hubInventoryFingerprintNow
+    ) {
+      setHubCollectionInventory({
+        status: 'unchecked',
+        collections: {},
+        fingerprint: '',
+        error: '',
+        busy: false
+      });
+    }
+  }, [hubInventoryFingerprintNow, hubCollectionInventory.fingerprint]);
+
+  const checkHubCollectionInventory = async () => {
+    const fingerprint = hubCollectionInventoryFingerprint(data.aap || {});
+    setHubCollectionInventory((prev) => ({
+      ...prev,
+      busy: true,
+      error: '',
+      fingerprint
+    }));
+    try {
+      const response = await fetch('/api/aap/hub-collections/inventory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          aap: {
+            hostname: data.aap?.hostname || '',
+            hub_hostname: data.aap?.hub_hostname || '',
+            oauth_token: data.aap?.oauth_token || '',
+            galaxy_hub_token: data.aap?.galaxy_hub_token || '',
+            admin_username: data.aap?.admin_username || '',
+            admin_password: data.aap?.admin_password || '',
+            skip_tls_verify: data.aap?.skip_tls_verify === true,
+            ignore_galaxy_cert: data.aap?.ignore_galaxy_cert === true
+          }
+        })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok || payload.ok === false) {
+        setHubCollectionInventory({
+          status: 'unavailable',
+          collections: {},
+          fingerprint,
+          error: payload.error || 'Hub collection inventory unavailable',
+          busy: false
+        });
+        return;
+      }
+      setHubCollectionInventory({
+        status: 'ok',
+        collections: payload.collections || {},
+        fingerprint,
+        error: '',
+        busy: false,
+        count: payload.count || 0
+      });
+    } catch (err) {
+      setHubCollectionInventory({
+        status: 'unavailable',
+        collections: {},
+        fingerprint,
+        error: String(err?.message || 'Hub collection inventory check failed'),
+        busy: false
+      });
+    }
+  };
 
   const verifyGalaxyInheritCompatibility = async (tokenOverride = '') => {
     const token = String(tokenOverride || data.aap?.oauth_token || '').trim();
@@ -8779,6 +8878,17 @@ function App() {
       ? resolveFieldMeta(componentId, fieldOrLabel)
       : (fieldOrLabel || firstMissingField(componentId, []));
     if (!field) return;
+
+    // Configure AAP registry / Hub targets — stay in Configure AAP when that workspace is open.
+    if (field.aapConfigTab) {
+      if (quickAction === 'configure-aap' || preferredOperation === 'configure-aap') {
+        setActiveAapConfigTab(field.aapConfigTab);
+        if (field.hubSubTab) setActiveHubSubTab(field.hubSubTab);
+        if (field.galaxyCredTab != null) setActiveGalaxyCredTab(field.galaxyCredTab);
+        setPendingFieldFocus(field);
+        return;
+      }
+    }
 
     if (field.wizardStep === 'setup') setInitStep('setup');
     else if (field.wizardStep === 'platforms' || field.platformTab) setInitStep('platforms');
@@ -12789,6 +12899,91 @@ function App() {
     );
   };
 
+  /** Ambiguous registry password alert — Contoller OAuth ≠ registry login. */
+  const renderRegistryCredentialAmbiguousAlert = (idPrefix = 'registry') => {
+    const registryRequired = registryAuthenticationRequiredForExecution(data.aap, {
+      includedOperationIds: data.aap?.hub_push_ee === true ? ['aap.hub_push_ee'] : []
+    });
+    if (!registryRequired) return null;
+    const suspicious = detectSuspiciousRegistryPassword(data.aap);
+    if (!suspicious.suspicious) return null;
+    const currentFp = computeRegistryCredentialAckFingerprint(data.aap);
+    const ackBound = registryCredentialAcknowledged === true
+      && registryCredentialAckFingerprint === currentFp;
+    const adminPassword = String(data.aap?.admin_password || '').trim();
+    return (
+      <div
+        role="alert"
+        data-testid="registry-credential-suspicious"
+        style={{
+          color: '#795600',
+          background: 'rgba(240,171,0,0.12)',
+          border: '1px solid #f0ab00',
+          borderRadius: '8px',
+          padding: '10px 12px',
+          fontSize: '13px'
+        }}
+      >
+        <div style={{ fontWeight: 600, marginBottom: '4px' }}>
+          Registry authentication needs attention (not Contoller OAuth)
+        </div>
+        {suspicious.message}
+        <div style={{ marginTop: '10px', display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+          <Button
+            variant="secondary"
+            size="sm"
+            data-testid={`${idPrefix}-replace-admin-password`}
+            isDisabled={!adminPassword}
+            onClick={() => {
+              setData((prev) => {
+                const copy = JSON.parse(JSON.stringify(prev));
+                if (!copy.aap) copy.aap = {};
+                if (!copy.aap.container_registry_credential) {
+                  copy.aap.container_registry_credential = buildDefaultContainerRegistryCredential(
+                    copy.aap.organization || 'ADO',
+                    galaxyHubHostnameForCredentials(copy.aap) || copy.aap.hostname || ''
+                  );
+                }
+                const registry = copy.aap.container_registry_credential;
+                registry.password = String(copy.aap.admin_password || '').trim();
+                if (!String(registry.username || '').trim()) {
+                  registry.username = String(copy.aap.admin_username || 'admin').trim() || 'admin';
+                }
+                return copy;
+              });
+              setRegistryCredentialAcknowledged(false);
+              setRegistryCredentialAckFingerprint('');
+            }}
+          >
+            Replace with AAP admin password
+          </Button>
+          {!adminPassword ? (
+            <span style={{ color: mutedTextColor, fontSize: '12px' }}>
+              Set General → Admin password first, or type a Hub registry password below.
+            </span>
+          ) : null}
+        </div>
+        <div style={{ marginTop: '8px' }}>
+          <Checkbox
+            id={`${idPrefix}-credential-ack`}
+            label="I confirm this registry password is intentional (not a leftover OAuth/Galaxy token)"
+            isChecked={ackBound}
+            onChange={(_, v) => {
+              if (v === true) {
+                setRegistryCredentialAcknowledged(true);
+                setRegistryCredentialAckFingerprint(currentFp);
+              } else {
+                setRegistryCredentialAcknowledged(false);
+                setRegistryCredentialAckFingerprint('');
+              }
+            }}
+            data-testid="registry-credential-ack"
+          />
+        </div>
+      </div>
+    );
+  };
+
   const activePanelMissingFields = (() => {
     if (!activeConfigPanel || activeConfigPanel === 'all') return [];
     const readiness = componentReadiness(activeConfigPanel, data, {
@@ -13544,6 +13739,23 @@ replace: console=tty0`}</pre>
         <p>Build the preflight UI image and apply <code>deploy/preflight.yaml</code> on the OpenShift cluster using API host/token from OpenShift Configuration.</p>
         <p>Use this to run preflight on the cluster portal (not the local pod). Poll logs in the console after starting.</p>
         <p>Local testing: <code>./restart_pod.sh</code> runs bootstrap in a pod on this machine instead.</p>
+      </>
+    ),
+    hubTabAuth: (
+      <>
+        <p>
+          Hub collection publish and EE push use Contoller OAuth or admin username/password from
+          General. ansible.hub tries Hub / Galaxy API token, then Contoller OAuth, then admin basic
+          until one works.
+        </p>
+        <p>
+          Same-instance Hub inherits the General OAuth token for Galaxy/Hub API use. Set an explicit
+          Galaxy → Hub / Galaxy API token only for external Hub or when Hub User Access tokens are
+          required. Container registry credentials stay separate (EE pull/push), never OAuth.
+        </p>
+        <p>
+          Hub hostname defaults from General → AAP hostname when left blank.
+        </p>
       </>
     ),
     hubPublishCollection: (
@@ -22646,7 +22858,11 @@ replace: console=tty0`}</pre>
   const navigateToEditTarget = target => {
     if (!target) return;
     if (target.kind === 'quick-action') {
-      openQuickAction(target.action, wizardData, { aapTab: target.aapTab });
+      openQuickAction(target.action, wizardData, {
+        aapTab: target.aapTab,
+        hubSubTab: target.hubSubTab,
+        galaxyCredTab: target.galaxyCredTab
+      });
       if (target.ocpTab) setActiveOcpConfigureTab(target.ocpTab);
       return;
     }
@@ -22752,6 +22968,8 @@ replace: console=tty0`}</pre>
     if (action === 'configure-aap') {
       setPlatformCardsOpen(prev => ({ ...prev, aap: true }));
       setActiveAapConfigTab(options.aapTab || remembered?.aapTab || 'general');
+      if (options.hubSubTab) setActiveHubSubTab(options.hubSubTab);
+      if (options.galaxyCredTab != null) setActiveGalaxyCredTab(options.galaxyCredTab);
     }
     if (action === 'configure-openshift' && remembered?.ocpTab && !options.aapTab) {
       setActiveOcpConfigureTab(remembered.ocpTab);
@@ -30116,29 +30334,63 @@ ${vaultYaml}
                     <Grid hasGutter>
                       <GridItem span={12}>
                         <div style={{ color: mutedTextColor, fontSize: '13px', marginBottom: '8px', marginTop: '8px' }}>
+                          <div style={{ marginBottom: '6px' }}>
+                            {labelWithHelp('Hub authentication', aapHelp.hubTabAuth)}
+                          </div>
                           Publish the <code>infra.automation_development_office</code> collection and/or push the ADO execution
                           environment image into Private Automation Hub. On the next screen choose
                           {' '}<strong>Configure AAP only</strong> to apply just the AAP settings you enabled
                           (Hub, Galaxy, Authentication, Onboard) without OpenShift/RHEL component playbooks.
                         </div>
-                        <div
-                          style={{
-                            color: '#f0ad4e',
-                            fontSize: '13px',
-                            fontWeight: 600,
-                            marginBottom: '12px',
-                            padding: '8px 10px',
-                            border: '1px solid #f0ad4e',
-                            borderRadius: '4px',
-                            background: 'rgba(240, 173, 78, 0.08)'
-                          }}
-                        >
-                          Before running: set General → AAP hostname and Organization.
-                          Keep Contoller OAuth or admin password set. Also set Galaxy → Hub / Galaxy API
-                          token when Hub User Access tokens are required — ansible.hub uses
-                          Token auth and will try Hub token, then Contoller OAuth, then admin
-                          basic until one works.
-                        </div>
+                        {(() => {
+                          const hubReadiness = evaluateConfigureAapHubReadiness(data, {
+                            registryCredentialAcknowledged,
+                            registryCredentialAckFingerprint
+                          });
+                          if (!hubReadiness.applicable || hubReadiness.ready) return null;
+                          return (
+                            <div
+                              className="ado-field-error"
+                              role="alert"
+                              data-testid="configure-aap-hub-missing"
+                              style={{
+                                marginBottom: '12px',
+                                padding: '8px 10px',
+                                border: '1px solid #c9190b',
+                                borderRadius: '4px',
+                                background: 'rgba(201, 25, 11, 0.06)'
+                              }}
+                            >
+                              <div style={{ fontWeight: 600, marginBottom: '6px' }}>
+                                Missing required Hub settings
+                                {' '}
+                                ({hubReadiness.missing.length})
+                              </div>
+                              <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
+                                {hubReadiness.missing.map((item) => (
+                                  <li key={item.label} style={{ marginBottom: '4px' }}>
+                                    <button
+                                      type="button"
+                                      className="ado-missing-field-link"
+                                      data-testid={`configure-aap-hub-missing-${item.field || item.label}`}
+                                      onClick={() => {
+                                        if (item.tab) setActiveAapConfigTab(item.tab);
+                                        if (item.hubSubTab) setActiveHubSubTab(item.hubSubTab);
+                                      }}
+                                    >
+                                      {item.label}
+                                    </button>
+                                    {item.detail ? (
+                                      <span style={{ display: 'block', fontWeight: 400, marginTop: '2px' }}>
+                                        {item.detail}
+                                      </span>
+                                    ) : null}
+                                  </li>
+                                ))}
+                              </ul>
+                            </div>
+                          );
+                        })()}
                       </GridItem>
                       <GridItem span={12}>
                         <FormGroup
@@ -30253,27 +30505,71 @@ ${vaultYaml}
                                   <span style={{ fontSize: '13px', color: mutedTextColor }}>
                                     Skip if version already on Hub (no force). Reserved redhat namespace is not overwritten.
                                   </span>
-                                </div>
-                                {hubPreflightSelectionDependencyWarning(
-                                  data.aap.hub_publish_preflight_collection_names
-                                ) && (
-                                  <div
-                                    role="status"
-                                    style={{
-                                      marginBottom: '8px',
-                                      padding: '8px 10px',
-                                      borderRadius: '6px',
-                                      border: `1px solid ${isDark ? '#8a6d3b' : '#f0c36d'}`,
-                                      background: isDark ? '#3d3420' : '#fff8e6',
-                                      color: isDark ? '#f5e6c8' : '#5c4a1f',
-                                      fontSize: '13px'
-                                    }}
+                                  <Button
+                                    variant="secondary"
+                                    isSmall
+                                    isDisabled={hubInventoryBound.busy}
+                                    onClick={() => { checkHubCollectionInventory(); }}
+                                    data-testid="hub-collection-inventory-check"
                                   >
-                                    {hubPreflightSelectionDependencyWarning(
-                                      data.aap.hub_publish_preflight_collection_names
-                                    )}
-                                  </div>
-                                )}
+                                    {hubInventoryBound.busy ? 'Checking Hub…' : 'Check Hub inventory'}
+                                  </Button>
+                                </div>
+                                {(() => {
+                                  const depEval = evaluateHubPreflightDependencySatisfaction({
+                                    selectedNames: data.aap.hub_publish_preflight_collection_names,
+                                    inventory: hubInventoryBound,
+                                    requirements: HUB_ADO_REQUIRED_CONSTRAINTS
+                                  });
+                                  if (depEval.status === HUB_DEP_STATUS.IDLE
+                                    || depEval.status === HUB_DEP_STATUS.SATISFIED) {
+                                    return null;
+                                  }
+                                  // Unchecked inventory: no banner (unknown ≠ missing).
+                                  // After a failed check, show a neutral status — still not "missing".
+                                  if (depEval.status === HUB_DEP_STATUS.UNKNOWN) {
+                                    if (hubInventoryBound.status !== 'unavailable') return null;
+                                    return (
+                                      <div
+                                        role="status"
+                                        data-testid="hub-collection-deps-unknown"
+                                        style={{
+                                          marginBottom: '8px',
+                                          padding: '8px 10px',
+                                          borderRadius: '6px',
+                                          border: `1px solid ${borderColor}`,
+                                          background: isDark ? '#1f1f1f' : '#f5f5f5',
+                                          color: mutedTextColor,
+                                          fontSize: '13px'
+                                        }}
+                                      >
+                                        {depEval.message}
+                                        {hubInventoryBound.error
+                                          ? ` (${hubInventoryBound.error})`
+                                          : ''}
+                                      </div>
+                                    );
+                                  }
+                                  return (
+                                    <div
+                                      role="alert"
+                                      data-testid="hub-collection-deps-warning"
+                                      style={{
+                                        marginBottom: '8px',
+                                        padding: '8px 10px',
+                                        borderRadius: '6px',
+                                        border: '1px solid #c9190b',
+                                        background: 'rgba(201, 25, 11, 0.06)',
+                                        color: isDark ? '#f5c6c2' : '#5c1a14',
+                                        fontSize: '13px'
+                                      }}
+                                    >
+                                      {depEval.message}
+                                      {' '}
+                                      Select those collections for publication, or leave them unselected if a compatible version is already on Hub.
+                                    </div>
+                                  );
+                                })()}
                                 <div
                                   style={{
                                     display: 'grid',
@@ -30409,6 +30705,67 @@ ${vaultYaml}
                                       || 'aap.example.com'
                                     }
                                   />
+                                </FormGroup>
+                              </GridItem>
+                              <GridItem span={12}>
+                                <FormGroup
+                                  label={labelWithHelp(
+                                    'Container registry login (skopeo / Contoller EE pull)',
+                                    aapHelp.containerRegistryCredential
+                                  )}
+                                >
+                                  <div style={{ color: mutedTextColor, fontSize: '13px', marginBottom: '8px' }}>
+                                    Contoller OAuth on General authenticates the AAP API. Registry push/pull uses
+                                    these credentials separately (typically Hub host + admin username/password).
+                                  </div>
+                                  <Grid hasGutter>
+                                    <GridItem span={8}>
+                                      <FormGroup label="Registry host">
+                                        <TextInput
+                                          id="field-aap-registry-host"
+                                          value={data.aap.container_registry_credential?.host || ''}
+                                          onChange={(_, v) => set('aap.container_registry_credential.host', v)}
+                                          placeholder={
+                                            data.aap.hub_ee_registry
+                                            || data.aap.hub_hostname
+                                            || hostnameFromUrl(data.aap.hostname)
+                                            || 'aap.example.com'
+                                          }
+                                        />
+                                      </FormGroup>
+                                    </GridItem>
+                                    <GridItem span={4}>
+                                      <FormGroup label="Username">
+                                        <TextInput
+                                          id="field-aap-registry-username"
+                                          value={data.aap.container_registry_credential?.username || ''}
+                                          onChange={(_, v) => set('aap.container_registry_credential.username', v)}
+                                          placeholder={data.aap.admin_username || 'admin'}
+                                        />
+                                      </FormGroup>
+                                    </GridItem>
+                                    <GridItem span={6}>
+                                      <FormGroup label="Password">
+                                        {renderSecretTextInput(
+                                          'aap.container_registry_credential.password',
+                                          data.aap.container_registry_credential?.password || '',
+                                          (_, v) => {
+                                            setRegistryCredentialAcknowledged(false);
+                                            setRegistryCredentialAckFingerprint('');
+                                            set('aap.container_registry_credential.password', v);
+                                          },
+                                          {
+                                            id: 'field-aap-registry-password',
+                                            'data-field-path': 'aap.container_registry_credential.password',
+                                            'data-testid': 'hub-ee-registry-password'
+                                          }
+                                        )}
+                                      </FormGroup>
+                                    </GridItem>
+                                    <GridItem span={12}>
+                                      {renderRegistryCredentialAmbiguousAlert('hub-ee-registry')}
+                                    </GridItem>
+                                  </Grid>
                                 </FormGroup>
                               </GridItem>
                               <GridItem span={12}>
@@ -31039,7 +31396,12 @@ ${vaultYaml}
                                                   data.aap.container_registry_credential.password,
                                                   (_, v) => {
                                                     setRegistryCredentialAcknowledged(false);
+                                                    setRegistryCredentialAckFingerprint('');
                                                     set('aap.container_registry_credential.password', v);
+                                                  },
+                                                  {
+                                                    id: 'field-aap-registry-password',
+                                                    'data-field-path': 'aap.container_registry_credential.password'
                                                   }
                                                 )}
                                               </FormGroup>
@@ -31054,59 +31416,9 @@ ${vaultYaml}
                                                 />
                                               </FormGroup>
                                             </GridItem>
-                                            {(() => {
-                                              // Ack only when this run would consume registry credentials
-                                              // (Hub EE). Leftover saved registry must not demand ack.
-                                              const registryRequired = registryAuthenticationRequiredForExecution(
-                                                data.aap,
-                                                {
-                                                  includedOperationIds: data.aap?.hub_push_ee === true
-                                                    ? ['aap.hub_push_ee']
-                                                    : []
-                                                }
-                                              );
-                                              if (!registryRequired) return null;
-                                              const suspicious = detectSuspiciousRegistryPassword(data.aap);
-                                              if (!suspicious.suspicious) return null;
-                                              const currentFp = computeRegistryCredentialAckFingerprint(data.aap);
-                                              const ackBound = registryCredentialAcknowledged === true
-                                                && registryCredentialAckFingerprint === currentFp;
-                                              return (
-                                                <GridItem span={12}>
-                                                  <div
-                                                    role="alert"
-                                                    data-testid="registry-credential-suspicious"
-                                                    style={{
-                                                      color: '#795600',
-                                                      background: 'rgba(240,171,0,0.12)',
-                                                      border: '1px solid #f0ab00',
-                                                      borderRadius: '8px',
-                                                      padding: '10px 12px',
-                                                      fontSize: '13px'
-                                                    }}
-                                                  >
-                                                    {suspicious.message}
-                                                    <div style={{ marginTop: '8px' }}>
-                                                      <Checkbox
-                                                        id="registry-credential-ack"
-                                                        label="I confirm this registry password is intentional (not a leftover OAuth/Galaxy token)"
-                                                        isChecked={ackBound}
-                                                        onChange={(_, v) => {
-                                                          if (v === true) {
-                                                            setRegistryCredentialAcknowledged(true);
-                                                            setRegistryCredentialAckFingerprint(currentFp);
-                                                          } else {
-                                                            setRegistryCredentialAcknowledged(false);
-                                                            setRegistryCredentialAckFingerprint('');
-                                                          }
-                                                        }}
-                                                        data-testid="registry-credential-ack"
-                                                      />
-                                                    </div>
-                                                  </div>
-                                                </GridItem>
-                                              );
-                                            })()}
+                                            <GridItem span={12}>
+                                              {renderRegistryCredentialAmbiguousAlert('galaxy-registry')}
+                                            </GridItem>
                                           </>
                                         )}
                                       </Grid>

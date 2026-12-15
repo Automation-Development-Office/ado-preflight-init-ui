@@ -27,7 +27,10 @@ if (!pkg.scripts.start) process.exit(3);
 ' || fail "package.json must define scripts.build and scripts.start"
 
 echo "Required files present. Checking pinned bundled collections…"
-node scripts/verify-bundled-collections.mjs || fail "bundled collections do not match collections/pinned-versions.json (run: ./scripts/fetch-pinned-collections.sh)"
+node scripts/verify-bundled-collections.mjs || fail "bundled collections do not match collections/pinned-versions.json (downloaded: ./scripts/fetch-pinned-collections.sh; local ADO rebuild: node scripts/sync-local-collection-pins.mjs)"
+
+echo "Checking Preflight / Hub / EE dependency consistency…"
+node scripts/check-dependency-consistency.mjs || fail "dependency consistency check failed (see collections/resolved-dependencies.json)"
 
 echo "Checking Preflight / Hub / EE dependency consistency…"
 node scripts/check-dependency-consistency.mjs || fail "dependency consistency check failed (see collections/resolved-dependencies.json)"

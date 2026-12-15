@@ -87,7 +87,16 @@ const AAP_TAB_FOR_FIELD = Object.freeze({
   'aap.hostname': 'general',
   'aap.organization': 'general',
   'aap.admin_password': 'general',
-  'aap.oauth_token': 'general'
+  'aap.oauth_token': 'general',
+  'aap.container_registry_credential': 'hub',
+  'aap.container_registry_credential.password': 'hub',
+  container_registry_credential: 'hub'
+});
+
+const HUB_SUBTAB_FOR_FIELD = Object.freeze({
+  'aap.container_registry_credential': 'execution_environment',
+  'aap.container_registry_credential.password': 'execution_environment',
+  container_registry_credential: 'execution_environment'
 });
 
 const TAB_LABEL = Object.freeze({
@@ -116,12 +125,15 @@ const STEP_LABEL = Object.freeze({
 
 function quickAapTarget(tab, field, { approximate = false } = {}) {
   const aapTab = AAP_TAB_FOR_FIELD[field] || AAP_TAB_FOR_RESOLVER_TAB[tab] || 'general';
+  const hubSubTab = HUB_SUBTAB_FOR_FIELD[field] || null;
   const exact = Boolean(AAP_TAB_FOR_FIELD[field] || AAP_TAB_FOR_RESOLVER_TAB[tab]);
+  const hubSuffix = hubSubTab === 'execution_environment' ? ' → Execution Environment' : '';
   return {
     kind: 'quick-action',
     action: 'configure-aap',
     aapTab,
-    label: `Edit Configure AAP → ${TAB_LABEL[aapTab]}`,
+    hubSubTab: hubSubTab || undefined,
+    label: `Edit Configure AAP → ${TAB_LABEL[aapTab]}${hubSuffix}`,
     fallback: false,
     approximate: approximate || (!exact && Boolean(tab))
   };

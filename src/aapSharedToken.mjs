@@ -300,10 +300,10 @@ export function detectSuspiciousRegistryPassword(aap = {}) {
       suspicious: true,
       reason: 'matches-oauth',
       message:
-        'Container registry password matches the General OAuth token. '
-        + 'Older Preflight versions copied Hub tokens into registry credentials. '
-        + 'Confirm or replace the registry password before Hub EE / registry operations. '
-        + 'Unused registry credentials do not block other workflows.'
+        'Contoller API authentication (General OAuth) is valid and separate from container registry login. '
+        + 'The saved registry password matches your General OAuth token — a leftover from older Preflight versions that incorrectly copied tokens into registry credentials. '
+        + 'Replace the registry password with the Hub registry password (often the AAP admin password), or confirm only if this match is intentional. '
+        + 'Do not use Contoller OAuth as a registry password. Unused registry credentials do not block other workflows.'
     };
   }
   if (galaxy && password === galaxy) {
@@ -311,13 +311,32 @@ export function detectSuspiciousRegistryPassword(aap = {}) {
       suspicious: true,
       reason: 'matches-galaxy',
       message:
-        'Container registry password matches the Galaxy API token. '
-        + 'Older Preflight versions copied Hub tokens into registry credentials. '
-        + 'Confirm or replace the registry password before Hub EE / registry operations. '
+        'Contoller / Galaxy API tokens are not container registry passwords. '
+        + 'The saved registry password matches the Galaxy API token — a leftover from older Preflight versions. '
+        + 'Replace it with the Hub registry password (often the AAP admin password), or confirm only if intentional. '
         + 'Unused registry credentials do not block other workflows.'
     };
   }
   return { suspicious: false, reason: '', message: '' };
+}
+
+/** Operator-facing gap label when registry admission blocks (ambiguous ≠ missing). */
+export const REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL = 'Container registry password (confirm or replace)';
+
+/**
+ * Gap descriptor for UI / wizardRequirements / run-plan issues.
+ * @returns {null|{ label: string, kind: 'ambiguous', code: string, message: string, reason: string }}
+ */
+export function registryCredentialAdmissionGap(admission = {}, aap = {}) {
+  if (!admission || admission.block !== true) return null;
+  const suspicious = detectSuspiciousRegistryPassword(aap);
+  return {
+    label: REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL,
+    kind: 'ambiguous',
+    code: admission.code || 'registry-credential-ambiguous',
+    message: admission.message || suspicious.message || '',
+    reason: suspicious.reason || ''
+  };
 }
 
 /**
@@ -380,8 +399,42 @@ export function evaluateRegistryCredentialAdmission(aap = {}, options = {}) {
     message: suspicious.message,
     fingerprint,
     suspicious: true,
+    reason: suspicious.reason,
     required: true
   };
+}
+
+/**
+ * Execution-only registry fallbacks for Hub EE / Galaxy setup.
+ * Never copies OAuth or Galaxy tokens into the registry password.
+ * Empty registry password may inherit the AAP admin password when present.
+ */
+export function applyRegistryCredentialFallbacksForExecution(data = {}) {
+  if (!data || typeof data !== 'object' || !data.aap) return data;
+  const aap = data.aap;
+  const registry = aap.container_registry_credential;
+  if (!registry || typeof registry !== 'object' || registry.enabled === false) return data;
+  const needsRegistry = aap.hub_push_ee === true || aap.galaxy_setup_enabled === true;
+  if (!needsRegistry) return data;
+
+  const adminUser = String(aap.admin_username || 'admin').trim() || 'admin';
+  const adminPassword = String(aap.admin_password || '').trim();
+  const oauth = String(aap.oauth_token || '').trim();
+  const galaxy = String(aap.galaxy_hub_token || '').trim();
+  const password = String(registry.password || '').trim();
+
+  if (!String(registry.username || '').trim()) {
+    registry.username = adminUser;
+  }
+  if (!password && adminPassword) {
+    registry.password = adminPassword;
+  } else if (password && ((oauth && password === oauth) || (galaxy && password === galaxy))) {
+    // Leave ambiguous password for admission / stripUnused — never "fix" by copying another token.
+  }
+  if (!String(registry.host || '').trim()) {
+    registry.host = effectiveGalaxyHubHostname(aap) || hostKey(aap.hostname || '');
+  }
+  return data;
 }
 
 /**

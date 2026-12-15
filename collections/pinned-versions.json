@@ -1,6 +1,6 @@
 {
   "description": "Pinned collection versions baked into Preflight Init images and referenced by the shared resolved-dependencies.json contract. Tarballs remain gitignored; this pin is the reproducible contract for local, CI, GHCR, and disconnected packaging.",
-  "note": "Do not force-add *.tar.gz to Git. Obtain matching archives with scripts/fetch-pinned-collections.sh or copy named files for disconnected builds, then COPY collections/ at image build. Full resolved set: collections/resolved-dependencies.json.",
+  "note": "Do not force-add *.tar.gz to Git. Obtain matching archives with scripts/fetch-pinned-collections.sh or copy named files for disconnected builds, then COPY collections/ at image build. Full resolved set: collections/resolved-dependencies.json. Collections marked local_rebuild are built from sibling ado/ source; after an authorized rebuild run node scripts/sync-local-collection-pins.mjs (or ./scripts/rebuild-local-ado-collection.sh) before pin validation — do not fetch an older published ADO tarball.",
   "resolved_manifest": "resolved-dependencies.json",
   "collections": [
     {
@@ -38,10 +38,11 @@
       "prefix": "infra-automation_development_office",
       "version": "2.1.4",
       "filename": "infra-automation_development_office-2.1.4.tar.gz",
-      "sha256": "551f882de06bc166eb6fda87f275e4cca67e0744d37597430d8efaef4849326e",
+      "sha256": "89303851c0dc0067037b29292b605d54bee2559ddb2d7ace1fc9d8c38c18ea75",
       "required": true,
+      "local_rebuild": true,
       "galaxy": "infra.automation_development_office:==2.1.4",
-      "reason": "Primary ADO collection baked into Preflight and EE"
+      "reason": "Primary ADO collection baked into Preflight and EE (local rebuild from sibling ado/; pin must be synced after each authorized rebuild)"
     }
   ]
 }

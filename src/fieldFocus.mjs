@@ -81,6 +81,32 @@ export const PLATFORM_FIELD_META = {
     aapSection: 'galaxy',
     error: 'Galaxy API token is required.'
   },
+  'Container registry credential': {
+    key: 'aap.container_registry_credential',
+    path: 'aap.container_registry_credential.password',
+    focusId: 'field-aap-registry-password',
+    aapConfigTab: 'hub',
+    hubSubTab: 'execution_environment',
+    error: 'Container registry credential needs attention.'
+  },
+  'Container registry password (confirm or replace)': {
+    key: 'aap.container_registry_credential',
+    path: 'aap.container_registry_credential.password',
+    focusId: 'field-aap-registry-password',
+    aapConfigTab: 'hub',
+    hubSubTab: 'execution_environment',
+    error:
+      'Contoller OAuth is separate from registry login. Confirm or replace the saved registry password.'
+  },
+  'Container registry credential (confirm or replace ambiguous password)': {
+    key: 'aap.container_registry_credential',
+    path: 'aap.container_registry_credential.password',
+    focusId: 'field-aap-registry-password',
+    aapConfigTab: 'hub',
+    hubSubTab: 'execution_environment',
+    error:
+      'Contoller OAuth is separate from registry login. Confirm or replace the saved registry password.'
+  },
   'Vault password': {
     key: 'aap.vault_password',
     path: 'aap.vault_password',

@@ -41,7 +41,8 @@ test('detects OAuth/Galaxy copied into registry password without exposing secret
   assert.equal(result.suspicious, true);
   assert.equal(result.reason, 'matches-oauth');
   assert.equal(JSON.stringify(result).includes(oauth), false, 'must not serialize the secret');
-  assert.match(result.message, /matches the General OAuth token/);
+  assert.match(result.message, /matches your General OAuth token/);
+  assert.match(result.message, /separate from container registry/i);
 });
 
 test('detects Galaxy token copied into registry password', () => {

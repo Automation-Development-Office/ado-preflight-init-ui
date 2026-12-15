@@ -43,7 +43,7 @@ export const HUB_PUBLISH_ALWAYS_INCLUDE = Object.freeze([
   'middleware_automation.common'
 ]);
 
-/** Full ADO galaxy.yml (+ transitive) set used for incomplete-selection warnings. */
+/** Full ADO galaxy.yml (+ transitive) set used for dependency satisfaction. */
 export const HUB_ADO_REQUIRED_COLLECTION_DEPS = Object.freeze([
   'amazon.aws',
   'ansible.posix',
@@ -60,6 +60,26 @@ export const HUB_ADO_REQUIRED_COLLECTION_DEPS = Object.freeze([
   'kubernetes.core'
 ]);
 
+/**
+ * Version floors for ADO required deps (from galaxy.yml + Keycloak transitive common).
+ * Keep aligned with collections/resolved-dependencies.json / ado galaxy.yml.
+ */
+export const HUB_ADO_REQUIRED_CONSTRAINTS = Object.freeze({
+  'amazon.aws': '>=8.0.0',
+  'ansible.posix': '>=1.5.0',
+  'community.crypto': '>=2.0.0',
+  'community.general': '>=8.0.0',
+  'community.grafana': '>=1.5.0',
+  'middleware_automation.keycloak': '>=2.0.0',
+  'middleware_automation.common': '>=1.2.1',
+  'freeipa.ansible_freeipa': '>=1.0.0',
+  'infra.aap_configuration': '>=4.6.0',
+  'infra.aap_utilities': '>=3.5.0',
+  'infra.controller_configuration': '>=2.9.0',
+  'infra.rhacs_configuration': '>=2.0.0',
+  'kubernetes.core': '>=3.0.0'
+});
+
 export function ensureHubPublishRequiredNames(names = []) {
   const next = Array.isArray(names) ? [...names] : [];
   if (next.length === 0) return next;
@@ -69,13 +89,9 @@ export function ensureHubPublishRequiredNames(names = []) {
   return next;
 }
 
-export function hubPreflightSelectionDependencyWarning(selectedNames = []) {
-  const selected = new Set(Array.isArray(selectedNames) ? selectedNames : []);
-  if (selected.size === 0) return '';
-  const missing = HUB_ADO_REQUIRED_COLLECTION_DEPS.filter((name) => !selected.has(name));
-  if (!missing.length) return '';
-  return (
-    'Incomplete dependency set for ADO playbooks. Missing: '
-    + `${missing.join(', ')}. Select All includes these, or re-select the required collections before publish.`
-  );
-}
+/**
+ * Selection-only incomplete warning is retired.
+ * Re-export inventory-aware evaluator: without Hub inventory, returns ''
+ * (unknown — never claims unselected collections are missing from Hub).
+ */
+export { hubPreflightSelectionDependencyWarning } from './hubCollectionDependencySatisfaction.mjs';
