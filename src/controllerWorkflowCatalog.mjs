@@ -721,9 +721,11 @@ export function bootstrapWorkflowRows(preflight = {}, ctx = {}) {
   let steps = resolveApplicableBootstrapSteps(ctx);
   // Install AAP does not scaffold playbooks, push Git, or apply Contoller objects.
   if (installAap) steps = steps.filter((step) => INSTALL_AAP_BOOTSTRAP_STEP_IDS.has(step.id));
-  const controller = (ctx.usingAap === false || installAap || ctx.executionPhase === 'playbooks')
-    ? []
-    : filterOpenShiftWorkflow(preflight, ctx).nodes;
+  // Using AAP: Preflight prepares automation (generate, Git, Contoller apply/sync).
+  // Component JT/workflow *execution* is owned by AAP — never count those nodes in
+  // Bootstrap progress or completion (avoids "8 of 9" with Cert Manager Workflow pending).
+  // Without AAP: local playbook execution stays in resolveApplicableBootstrapSteps (bs-playbooks).
+  // Contoller workflow preview graphs still use filterOpenShiftWorkflow / buildCombinedPreviewGraph.
   return [
     ...steps.map((step) => ({
       id: step.id,
@@ -733,13 +735,6 @@ export function bootstrapWorkflowRows(preflight = {}, ctx = {}) {
       ...(step.gitOutcome ? { gitOutcome: step.gitOutcome } : {}),
       ...(installAap ? { group: WORKFLOW_GROUP_BOOTSTRAP } : {}),
       expected: BOOTSTRAP_TASK_TOTALS[step.id] || 8,
-    })),
-    ...controller.map((node) => ({
-      id: node.id,
-      label: node.label,
-      detail: node.jobTemplate,
-      kind: 'controller',
-      expected: 10,
     })),
     ...(installAap ? AAP_INSTALL_WORKFLOW_ROWS.map((row) => ({ ...row })) : []),
   ];

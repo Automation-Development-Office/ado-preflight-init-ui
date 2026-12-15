@@ -80,6 +80,11 @@ import {
   syncPlatformInstallOptions
 } from './profileSelection.mjs';
 import { explainLocalPlaybookCommand } from './playbookExplain.mjs';
+import {
+  PREFLIGHT_HUB_COLLECTION_OPTIONS,
+  ensureHubPublishRequiredNames,
+  hubPreflightSelectionDependencyWarning
+} from './hubPreflightCollections.mjs';
 import { VAULT_PASSWORD_HELP, VAULT_PASSWORD_REPLACE_CONFIRM, replaceVaultPassword } from './vaultPasswordGenerator.mjs';
 import { CredentialProtectionPanel } from './CredentialProtectionPanel.jsx';
 import { useConfirmDialog } from './useConfirmDialog.jsx';
@@ -226,6 +231,10 @@ import {
   registryCredentialAckFingerprint as computeRegistryCredentialAckFingerprint,
   resolveEffectiveGalaxyToken
 } from './aapSharedToken.mjs';
+import {
+  EE_CHECK_CODE,
+  executionEnvironmentCheckFingerprint
+} from './aapExecutionEnvironmentCheck.mjs';
 import ShellCommandBlock from './ShellCommandBlock.jsx';
 import OpenShiftGenerateTokenModal from './OpenShiftGenerateTokenModal.jsx';
 import {
@@ -2026,34 +2035,6 @@ const parseAdditionalEnvironmentsList = value => {
 
 /** Disconnected default: baked EE tar inside the preflight UI image. */
 const HUB_EE_BAKED_SOURCE = 'docker-archive:/opt/ado-ee/ado-ee.docker.tar';
-/** Preflight Hub collections (excludes infra.automation_development_office — that has its own checkbox). */
-const PREFLIGHT_HUB_COLLECTION_OPTIONS = [
-  'kubernetes.core',
-  'ansible.eda',
-  'redhat.openshift',
-  'redhat.satellite',
-  'redhat.rhel_idm',
-  'redhat.rhel_system_roles',
-  'community.general',
-  'community.crypto',
-  'community.grafana',
-  'amazon.aws',
-  'community.hashi_vault',
-  'community.kubernetes',
-  'freeipa.ansible_freeipa',
-  'grafana.grafana',
-  'ansible.posix',
-  'ansible.utils',
-  'ansible.controller',
-  'awx.awx',
-  'infra.controller_configuration',
-  'infra.aap_configuration',
-  'infra.aap_utilities',
-  'infra.rhacs_configuration',
-  'ansible.platform',
-  'ansible.hub',
-  'containers.podman'
-];
 /** Registry-safe Hub image name (lowercase). Contoller EE object may stay ORG-ee. */
 const DEFAULT_HUB_EE_IMAGE_NAME = 'ado-ee';
 /** Online/mirror path when "Pull source from a registry" is checked. */
@@ -3216,11 +3197,13 @@ function App() {
     goInit('review');
   };
   // Focused run scope (Phase C4). The server reviews and enforces it for Bootstrap only
-  // (POST /api/bootstrap). Generated playbooks, Simulation and Generate Only are not part of a
-  // focused run, so `scopedGate` still blocks those for any focused scope.
+  // (POST /api/bootstrap). Simulation and Generate Only stay refused for focused scopes.
+  // Without AAP: local playbook execution is the product path after Bootstrap — do not block it
+  // with the Using-AAP "Generated Playbooks are not part of a focused run" gate.
   const serverScope = serverRunScopeFor(runScope, { data, action: preferredOperation });
   const focusedKind = serverScope.kind;
-  const scopedGate = focusedKind === 'legacy'
+  const withoutAapExecution = data.aap?.enabled === false;
+  const scopedGate = focusedKind === 'legacy' || withoutAapExecution
     ? { blocked: false, reason: '' }
     : { blocked: true, code: 'focused-scope', reason: focusedKind === 'stale' ? STALE_SCOPE_MESSAGE : COMPONENT_RUN_FOCUSED_MESSAGE };
   const gitPatReentryNotice = browserDraftSecretReentryNotice(data);
@@ -3472,6 +3455,9 @@ function App() {
   const [aapPingMessage, setAapPingMessage] = useState('');
   const [aapPingStatus, setAapPingStatus] = useState(''); // '' | success | error — from real /api/aap-ping
   const [aapDetectedVersion, setAapDetectedVersion] = useState(null); // { detected, controllerVersion } | null
+  const [eeCheckBusy, setEeCheckBusy] = useState(false);
+  /** @type {[{ok?:boolean,code?:string,message?:string,image?:string,available?:object[],fingerprint?:string}|null, Function]} */
+  const [eeCheckResult, setEeCheckResult] = useState(null);
   const [registryCredentialAcknowledged, setRegistryCredentialAcknowledged] = useState(false);
   const [registryCredentialAckFingerprint, setRegistryCredentialAckFingerprint] = useState('');
   const [aapOauthAcquireBusy, setAapOauthAcquireBusy] = useState(false);
@@ -4379,30 +4365,103 @@ function App() {
             </GridItem>
             <GridItem span={6}>
               <FormGroup label="Execution Environment">
-                {data.aap.hub_push_ee ? (() => {
-                  const hubEe = resolveHubExecutionEnvironmentName(data.aap);
-                  const options = [...new Set([hubEe, DEFAULT_AAP_EXECUTION_ENVIRONMENT, data.aap.execution_environment].filter(Boolean))];
-                  const selected = options.includes(data.aap.execution_environment)
-                    ? data.aap.execution_environment
-                    : hubEe;
-                  return (
-                    <select
-                      value={selected}
-                      onChange={e => set('aap.execution_environment', e.target.value)}
-                      style={{ width: '100%', padding: '8px' }}
+                <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    {data.aap.hub_push_ee ? (() => {
+                      const hubEe = resolveHubExecutionEnvironmentName(data.aap);
+                      const options = [...new Set([
+                        hubEe,
+                        DEFAULT_AAP_EXECUTION_ENVIRONMENT,
+                        data.aap.execution_environment,
+                        ...(eeCheckBound?.available || []).map((row) => row.name)
+                      ].filter(Boolean))];
+                      const selected = options.includes(data.aap.execution_environment)
+                        ? data.aap.execution_environment
+                        : hubEe;
+                      return (
+                        <select
+                          value={selected}
+                          onChange={e => set('aap.execution_environment', e.target.value)}
+                          style={{ width: '100%', padding: '8px' }}
+                          data-testid="aap-execution-environment"
+                        >
+                          {options.map(option => (
+                            <option key={option} value={option}>{option}</option>
+                          ))}
+                        </select>
+                      );
+                    })() : (
+                      <TextInput
+                        value={data.aap.execution_environment}
+                        onChange={(_, v) => set('aap.execution_environment', v)}
+                        data-testid="aap-execution-environment"
+                      />
+                    )}
+                  </div>
+                  {data.aap?.enabled !== false && (
+                    <Button
+                      variant="secondary"
+                      onClick={checkExecutionEnvironment}
+                      isDisabled={
+                        eeCheckBusy
+                        || !String(data.aap?.hostname || '').trim()
+                        || !String(data.aap?.execution_environment || '').trim()
+                      }
+                      data-testid="aap-check-ee"
+                      style={{ whiteSpace: 'nowrap' }}
                     >
-                      {options.map(option => (
-                        <option key={option} value={option}>{option}</option>
-                      ))}
-                    </select>
-                  );
-                })() : (
-                  <TextInput
-                    value={data.aap.execution_environment}
-                    onChange={(_, v) => set('aap.execution_environment', v)}
-                  />
-                )}
+                      {eeCheckBusy ? 'Checking…' : 'Check EE'}
+                    </Button>
+                  )}
+                </div>
               </FormGroup>
+              {eeCheckBound?.ok === true && (
+                <div
+                  role="status"
+                  data-testid="aap-ee-check-success"
+                  style={{ color: '#3e8635', fontSize: '13px', marginTop: '6px', fontWeight: 600 }}
+                >
+                  {eeCheckBound.message}
+                  {eeCheckBound.image ? (
+                    <div style={{ fontWeight: 400, color: mutedTextColor, marginTop: '2px' }}>
+                      Image: {eeCheckBound.image}
+                    </div>
+                  ) : null}
+                </div>
+              )}
+              {eeCheckBound && eeCheckBound.ok !== true && (
+                <div
+                  role="alert"
+                  data-testid="aap-ee-check-error"
+                  style={{ color: '#c9190b', fontSize: '13px', marginTop: '6px' }}
+                >
+                  {eeCheckBound.message || 'Execution environment not found.'}
+                  {Array.isArray(eeCheckBound.available) && eeCheckBound.available.length > 0 && (
+                    <div style={{ marginTop: '8px' }}>
+                      <div style={{ color: mutedTextColor, marginBottom: '4px' }}>
+                        Available execution environments (select one):
+                      </div>
+                      <select
+                        aria-label="Available Contoller execution environments"
+                        data-testid="aap-ee-available-select"
+                        defaultValue=""
+                        onChange={(e) => {
+                          const next = e.target.value;
+                          if (next) set('aap.execution_environment', next);
+                        }}
+                        style={{ width: '100%', padding: '8px' }}
+                      >
+                        <option value="" disabled>Choose an EE…</option>
+                        {eeCheckBound.available.map((row) => (
+                          <option key={row.name} value={row.name}>
+                            {row.name}{row.image ? ` — ${row.image}` : ''}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+                </div>
+              )}
             </GridItem>
           </Grid>
         </div>
@@ -4843,7 +4902,7 @@ function App() {
             setDetachUnknownRun(false);
           }
           // Terminal reconcile for a run this UI already marked running: keep it as the current
-          // console (legacy Complete / Launch Workflow). Fingerprint noise must not flip
+          // console (legacy Complete / Run Bootstrap). Fingerprint noise must not flip
           // bootstrapConfigStale → RUN_VIEW.newRun → Ready.
           const terminalOwned = uiIsRunning && (
             body.status === 'failed'
@@ -6207,6 +6266,56 @@ function App() {
     }
   };
 
+  const checkExecutionEnvironment = async () => {
+    setEeCheckBusy(true);
+    try {
+      const response = await fetch('/api/aap/execution-environment/check', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          aap: {
+            hostname: data.aap?.hostname || '',
+            oauth_token: data.aap?.oauth_token || '',
+            admin_username: data.aap?.admin_username || '',
+            admin_password: data.aap?.admin_password || '',
+            organization: data.aap?.organization || '',
+            execution_environment: data.aap?.execution_environment || '',
+            skip_tls_verify: data.aap?.skip_tls_verify === true
+          }
+        })
+      });
+      const payload = await response.json().catch(() => ({}));
+      if (!response.ok && !payload.code) {
+        setEeCheckResult({
+          ok: false,
+          code: EE_CHECK_CODE.unreachable,
+          message: payload.error || `HTTP ${response.status}`,
+          available: [],
+          fingerprint: executionEnvironmentCheckFingerprint(data.aap || {})
+        });
+        return;
+      }
+      setEeCheckResult(payload);
+    } catch (err) {
+      setEeCheckResult({
+        ok: false,
+        code: EE_CHECK_CODE.unreachable,
+        message: String(err?.message || 'Execution environment check failed.'),
+        available: [],
+        fingerprint: executionEnvironmentCheckFingerprint(data.aap || {})
+      });
+    } finally {
+      setEeCheckBusy(false);
+    }
+  };
+
+  const eeCheckFingerprintNow = executionEnvironmentCheckFingerprint(data.aap || {});
+  const eeCheckBound = eeCheckResult
+    && eeCheckResult.fingerprint
+    && eeCheckResult.fingerprint === eeCheckFingerprintNow
+    ? eeCheckResult
+    : null;
+
   const verifyGalaxyInheritCompatibility = async (tokenOverride = '') => {
     const token = String(tokenOverride || data.aap?.oauth_token || '').trim();
     const fingerprint = galaxyCompatibilityFingerprint({
@@ -7172,9 +7281,10 @@ function App() {
         : [];
     } else if (
       merged.aap.hub_publish_preflight_collection_names.length > 0
-      && !merged.aap.hub_publish_preflight_collection_names.includes('community.crypto')
     ) {
-      merged.aap.hub_publish_preflight_collection_names.push('community.crypto');
+      merged.aap.hub_publish_preflight_collection_names = ensureHubPublishRequiredNames(
+        merged.aap.hub_publish_preflight_collection_names
+      );
     }
     merged.aap.hub_mark_ado_validated = merged.aap.hub_publish_ado_collection === true;
     if (merged.aap.hub_update_collection_only === undefined) merged.aap.hub_update_collection_only = false;
@@ -7194,13 +7304,9 @@ function App() {
         merged.aap.hub_publish_preflight_collections = merged.hub.publish_preflight_collections === true;
       }
       if (Array.isArray(merged.hub.publish_preflight_collection_names)) {
-        merged.aap.hub_publish_preflight_collection_names = merged.hub.publish_preflight_collection_names;
-        if (
-          merged.aap.hub_publish_preflight_collection_names.length > 0
-          && !merged.aap.hub_publish_preflight_collection_names.includes('community.crypto')
-        ) {
-          merged.aap.hub_publish_preflight_collection_names.push('community.crypto');
-        }
+        merged.aap.hub_publish_preflight_collection_names = ensureHubPublishRequiredNames(
+          merged.hub.publish_preflight_collection_names
+        );
       }
       if (merged.hub.force_ado_collection_update !== undefined) {
         merged.aap.hub_force_ado_collection_update = merged.hub.force_ado_collection_update === true;
@@ -11191,8 +11297,10 @@ function App() {
     // Focused run (Phase C4). Only Bootstrap itself (POST /api/bootstrap) can run a focused scope,
     // and only with a current server review. Everything else is refused here before any state
     // changes, so a refused click leaves the console and the review exactly as they were.
+    // Exception: Without AAP component playbooks — Preflight owns local execution after Bootstrap.
     const focusedRun = !runComponents && focusedKind !== 'legacy';
-    if (focusedKind !== 'legacy') {
+    const allowFocusedWithoutAapPlaybooks = runComponents && data.aap?.enabled === false;
+    if (focusedKind !== 'legacy' && !allowFocusedWithoutAapPlaybooks) {
       const refuse = (status, message) => {
         if (runComponents) {
           setImportStatus(status);
@@ -11593,7 +11701,7 @@ function App() {
         bootstrapPollOwnerRef.current = null;
       }
       setBootstrapStatus(status);
-      // Owned finish: keep legacy Complete / Launch Workflow (do not demote to Ready via stale).
+      // Owned finish: keep legacy Complete / Run Bootstrap (do not demote to Ready via stale).
       if (
         status === BOOTSTRAP_STATUS.complete
         || status === BOOTSTRAP_STATUS.failed
@@ -30146,6 +30254,26 @@ ${vaultYaml}
                                     Skip if version already on Hub (no force). Reserved redhat namespace is not overwritten.
                                   </span>
                                 </div>
+                                {hubPreflightSelectionDependencyWarning(
+                                  data.aap.hub_publish_preflight_collection_names
+                                ) && (
+                                  <div
+                                    role="status"
+                                    style={{
+                                      marginBottom: '8px',
+                                      padding: '8px 10px',
+                                      borderRadius: '6px',
+                                      border: `1px solid ${isDark ? '#8a6d3b' : '#f0c36d'}`,
+                                      background: isDark ? '#3d3420' : '#fff8e6',
+                                      color: isDark ? '#f5e6c8' : '#5c4a1f',
+                                      fontSize: '13px'
+                                    }}
+                                  >
+                                    {hubPreflightSelectionDependencyWarning(
+                                      data.aap.hub_publish_preflight_collection_names
+                                    )}
+                                  </div>
+                                )}
                                 <div
                                   style={{
                                     display: 'grid',
@@ -33076,13 +33204,21 @@ ${vaultYaml}
                       data,
                       preferredOperation
                     });
-                    // Spent review: keep Run AAP Bootstrap enabled; click starts a fresh review.
+                    // Spent review: keep Run Bootstrap enabled; click starts a fresh review.
+                    // Without AAP playbook primary must win — do not bury local execution under
+                    // "review again" after a successful focused Bootstrap.
+                    const playbookPrimary = primary.phase === STEP6_PRIMARY.run_playbooks
+                      || primary.phase === STEP6_PRIMARY.run_playbooks_again;
                     const runNeedsFreshReview = focusedKind !== 'legacy'
+                      && !playbookPrimary
                       && focusedRunInitiatesFreshReview({ gate: focusedGate, phase: focusedPhase });
-                    // A focused scope can only run Bootstrap itself, with a current server review.
+                    // A focused scope can only run Bootstrap itself, with a current server review —
+                    // except Without AAP playbook execution after Bootstrap.
                     let focusedPrimaryBlock = null;
                     if (focusedKind !== 'legacy' && primary.phase !== STEP6_PRIMARY.running) {
-                      if (primary.phase === STEP6_PRIMARY.run_bootstrap || runNeedsFreshReview) {
+                      if (playbookPrimary) {
+                        focusedPrimaryBlock = null;
+                      } else if (primary.phase === STEP6_PRIMARY.run_bootstrap || runNeedsFreshReview) {
                         focusedPrimaryBlock = (focusedGate.canRun || runNeedsFreshReview)
                           ? null
                           : focusedGate.message;
@@ -33099,8 +33235,9 @@ ${vaultYaml}
                     ) && nfsChartGateActive
                       ? nfsChartBlocking[0]
                       : null;
-                    // After a focused success, Step 6 may offer Launch Workflow — keep Run AAP
-                    // Bootstrap when a fresh review is required so retry never needs a refresh.
+                    // After a focused success, keep Run Bootstrap when a fresh review is
+                    // required so retry never needs a refresh. Using AAP never switches to
+                    // Launch Workflow — AAP owns component automation execution.
                     const primaryLabel = runNeedsFreshReview
                       ? (resolveBootstrapOperationLabels({ data, preferredOperation }).bootstrapButtonLabel
                         || 'Run AAP Bootstrap')
@@ -33110,15 +33247,8 @@ ${vaultYaml}
                         reviewFocusedRunAgain();
                         return;
                       }
-                      if (
-                        primary.phase === STEP6_PRIMARY.run_playbooks
-                        || primary.phase === STEP6_PRIMARY.run_playbooks_again
-                      ) {
+                      if (playbookPrimary) {
                         runSelectedPlaybooks();
-                        return;
-                      }
-                      if (primary.phase === STEP6_PRIMARY.launch_workflow) {
-                        setWorkflowPreviewOpen(true);
                         return;
                       }
                       if (chartPrimaryBlock) {

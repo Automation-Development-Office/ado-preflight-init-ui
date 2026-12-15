@@ -1,7 +1,11 @@
 /**
  * Step 6 primary-action phase model.
- * Bootstrap generates automation; the same console then runs playbooks (No AAP)
- * or opens the Controller workflow path (Using AAP).
+ *
+ * Execution contract:
+ * - Using AAP: Preflight prepares automation (generate, Git when enabled, Contoller
+ *   configure + project sync). Operators launch workflows from AAP — Preflight does
+ *   not execute component workflows and does not offer Launch Workflow.
+ * - Without AAP: after Bootstrap, the same console runs selected playbooks locally.
  */
 
 import { shouldOfferPlaybookRunner, availablePlaybookSteps } from './playbookRunnerOffer.mjs';
@@ -13,6 +17,7 @@ export const STEP6_PRIMARY = Object.freeze({
   run_simulation: 'run_simulation',
   run_playbooks: 'run_playbooks',
   run_playbooks_again: 'run_playbooks_again',
+  /** @deprecated Using AAP no longer offers Launch Workflow; kept for older tests/imports. */
   launch_workflow: 'launch_workflow',
   running: 'running'
 });
@@ -111,24 +116,20 @@ export function resolveStep6PrimaryAction({
     };
   }
 
-  if (!noAap && bootstrapStatus === 'complete') {
-    return {
-      phase: STEP6_PRIMARY.launch_workflow,
-      label: 'Launch Workflow',
-      disabled: false,
-      title: 'Review the Controller workflow for this selection, then launch from AAP after project sync.'
-    };
-  }
-
+  // Using AAP after a successful Bootstrap: stay on Run Bootstrap (re-run).
+  // Do not switch to Launch Workflow — AAP owns component automation execution.
   const executable = opLabels.executable !== false;
+  const completeUsingAap = !noAap && bootstrapStatus === 'complete';
   return {
     phase: STEP6_PRIMARY.run_bootstrap,
     label: opLabels.bootstrapButtonLabel,
     disabled: !executable,
-    title: executable
-      ? `Validate and run ${opLabels.operationTitle}. Same Bootstrap handler — label only.`
-      : (opLabels.ownership?.reason
-        || 'Select a Components & Profiles component or a Configure OpenShift / AAP operation first.')
+    title: completeUsingAap
+      ? 'Bootstrap finished. Contoller is configured — launch component workflows from AAP. Re-run Bootstrap here if you need to regenerate.'
+      : (executable
+        ? `Validate and run ${opLabels.operationTitle}. Same Bootstrap handler — label only.`
+        : (opLabels.ownership?.reason
+          || 'Select a Components & Profiles component or a Configure OpenShift / AAP operation first.'))
   };
 }
 
@@ -181,7 +182,7 @@ export function step6PhaseStatusChips({
     chips.push({
       id: 'controller',
       label: 'Controller',
-      value: bs === 'complete' ? 'Ready for workflow' : '—'
+      value: bs === 'complete' ? 'Configured — launch from AAP' : '—'
     });
   }
   return chips;

@@ -41,3 +41,7 @@ minio-oidc-before-fix.json
 # Disconnected Ansible runtime wheelhouse (filled by scripts/prepare-ansible-wheelhouse.sh)
 vendor/ansible-wheels/*
 !vendor/ansible-wheels/.gitkeep
+
+# Large EE artifacts and backups
+/vendor/ado-ee*.docker.tar*
+/ado-ee*.docker.tar*

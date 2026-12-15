@@ -1,0 +1,44 @@
+# Modernized ADO EE: ansible-core 2.18 baseline + resolved Preflight collections.
+# Base: existing local-dev EE (preserves certified content already present).
+# Does not replace vendor/ado-ee.docker.tar — build tags localhost/ado-ee:core218-dev.
+ARG BASE_IMAGE=localhost/ado-ee:local-dev
+FROM ${BASE_IMAGE}
+
+USER root
+
+# Resolved collection artifacts (same versions as Preflight collections/).
+COPY artifacts/ /tmp/ado-ee-artifacts/
+
+# Upgrade ansible-core past 2.16 so community.general 13.x / ADO 2.1.4 floors are met.
+# Pin is recorded in collections/resolved-dependencies.json (ansible_core_pin_for_ee).
+RUN set -eux; \
+  python3 -m pip install --upgrade 'pip' 'setuptools' 'wheel'; \
+  python3 -m pip install --upgrade 'ansible-core==2.18.20' 'ansible-runner>=2.4,<3'; \
+  ansible --version | head -n 3; \
+  ansible --version | grep -E 'ansible \[core 2\.18\.'; \
+  for archive in /tmp/ado-ee-artifacts/*.tar.gz; do \
+    echo "Installing ${archive}"; \
+    ansible-galaxy collection install --offline --force --no-deps \
+      "${archive}" -p /usr/share/ansible/collections; \
+  done; \
+  rm -rf /tmp/ado-ee-artifacts; \
+  test -d /usr/share/ansible/collections/ansible_collections/middleware_automation/keycloak; \
+  test -d /usr/share/ansible/collections/ansible_collections/middleware_automation/common; \
+  test -d /usr/share/ansible/collections/ansible_collections/infra/automation_development_office; \
+  python3 - <<'PY'
+import json
+from pathlib import Path
+base = Path('/usr/share/ansible/collections/ansible_collections')
+for ns, name, ver in [
+    ('middleware_automation', 'keycloak', '3.2.0'),
+    ('middleware_automation', 'common', '2.0.0'),
+    ('infra', 'automation_development_office', '2.1.4'),
+]:
+    man = json.loads((base / ns / name / 'MANIFEST.json').read_text())
+    got = man['collection_info']['version']
+    assert got == ver, f'{ns}.{name}: expected {ver} got {got}'
+    print(f'OK {ns}.{name}=={got}')
+PY
+
+# Keep default EE user as shipped by the base image when present.
+USER 1000

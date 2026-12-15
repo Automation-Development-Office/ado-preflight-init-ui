@@ -29,6 +29,9 @@ if (!pkg.scripts.start) process.exit(3);
 echo "Required files present. Checking pinned bundled collections…"
 node scripts/verify-bundled-collections.mjs || fail "bundled collections do not match collections/pinned-versions.json (run: ./scripts/fetch-pinned-collections.sh)"
 
+echo "Checking Preflight / Hub / EE dependency consistency…"
+node scripts/check-dependency-consistency.mjs || fail "dependency consistency check failed (see collections/resolved-dependencies.json)"
+
 echo "Checking documentation and Assistant bundle…"
 # Read-only. ADO README drift is a warning here; restart_pod.sh enforces it at deploy time.
 node scripts/check-docs-fresh.mjs --drift=warn || fail "documentation is stale or has broken links (run: npm run docs:sync)"

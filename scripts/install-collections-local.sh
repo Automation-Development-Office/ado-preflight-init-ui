@@ -62,6 +62,8 @@ install_latest redhat-satellite 0 "redhat.satellite"
 install_latest redhat-rhel_idm 0 "redhat.rhel_idm"
 install_latest redhat-rhel_system_roles 0 "redhat.rhel_system_roles"
 install_latest grafana-grafana 0 "grafana.grafana"
+install_latest middleware_automation-common 1 "middleware_automation.common"
+install_latest middleware_automation-keycloak 1 "middleware_automation.keycloak"
 
 echo ""
 echo "Done. Example:"

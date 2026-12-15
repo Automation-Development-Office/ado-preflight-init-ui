@@ -54,14 +54,20 @@ test('No AAP after Bootstrap: Run Selected Playbooks, then Again', () => {
   assert.equal(again.label, 'Run Selected Playbooks Again');
 });
 
-test('Using AAP after Bootstrap: Launch Workflow', () => {
+test('Using AAP after Bootstrap: Run Bootstrap again — no Launch Workflow', () => {
   const a = resolveStep6PrimaryAction({
     bootstrapStatus: 'complete',
     aapEnabled: true,
-    componentPlan: null
+    componentPlan: null,
+    data: {
+      components: ['openshift'],
+      component_apps: { openshift: ['cert_manager'] },
+      aap: { enabled: true }
+    }
   });
-  assert.equal(a.phase, STEP6_PRIMARY.launch_workflow);
-  assert.equal(a.label, 'Launch Workflow');
+  assert.equal(a.phase, STEP6_PRIMARY.run_bootstrap);
+  assert.notEqual(a.label, 'Launch Workflow');
+  assert.match(a.title, /launch component workflows from AAP/i);
 });
 
 test('running disables primary as Running…', () => {

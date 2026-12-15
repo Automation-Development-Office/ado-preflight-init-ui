@@ -1,0 +1,7 @@
+collections:
+- name: middleware_automation-keycloak-3.2.0.tar.gz
+  version: 3.2.0
+- name: ansible-posix-2.2.2.tar.gz
+  version: 2.2.2
+- name: middleware_automation-common-2.0.0.tar.gz
+  version: 2.0.0

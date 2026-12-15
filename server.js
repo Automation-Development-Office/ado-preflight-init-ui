@@ -86,6 +86,18 @@ const {
   resolveAapAuthWorkflow
 } = require('./src/aapControllerAuth.mjs');
 const {
+  EE_CHECK_CODE,
+  classifyExecutionEnvironmentTransportError,
+  evaluateExecutionEnvironmentAdmission,
+  evaluateExecutionEnvironmentMatch,
+  executionEnvironmentCheckFingerprint,
+  planRequiresExistingExecutionEnvironment
+} = require('./src/aapExecutionEnvironmentCheck.mjs');
+const {
+  PREFLIGHT_HUB_COLLECTION_OPTIONS,
+  ensureHubPublishRequiredNames
+} = require('./src/hubPreflightCollections.mjs');
+const {
   acquireAapOauthToken,
   verifyGalaxyOauthCompatibility
 } = require('./src/aapOauthAcquire.mjs');
@@ -2576,6 +2588,83 @@ async function pingAapController(data) {
   throw lastErr || new Error('AAP ping failed');
 }
 
+/**
+ * Read-only Contoller EE lookup. Never creates EEs or touches Hub.
+ * Distinguishes auth / connectivity / permission / not-found.
+ */
+async function checkAapExecutionEnvironment(aap = {}) {
+  const base = aapControllerBase(aap?.hostname);
+  const eeName = String(aap?.execution_environment || '').trim();
+  const organization = String(aap?.organization || '').trim();
+  const fingerprint = executionEnvironmentCheckFingerprint(aap);
+  if (!base) {
+    return {
+      ok: false,
+      code: EE_CHECK_CODE.missing_config,
+      message: 'AAP Hostname URL is required.',
+      fingerprint,
+      available: []
+    };
+  }
+  if (!eeName) {
+    return {
+      ok: false,
+      code: EE_CHECK_CODE.missing_config,
+      message: 'Execution Environment name is required.',
+      fingerprint,
+      available: []
+    };
+  }
+  const token = String(aap?.oauth_token || '').trim();
+  const username = String(aap?.admin_username || '').trim();
+  const password = String(aap?.admin_password || '').trim();
+  if (!token && !(username && password)) {
+    return {
+      ok: false,
+      code: EE_CHECK_CODE.missing_config,
+      message: 'AAP OAuth token or admin username/password is required to check execution environments.',
+      fingerprint,
+      available: []
+    };
+  }
+  const skipTls = aap?.skip_tls_verify === true;
+  const auth = { token, username, password, skipTls };
+  const apiRoots = ['/api/controller/v2', '/api/v2'];
+  let lastErr = null;
+  for (const root of apiRoots) {
+    try {
+      const exactUrl = `${base}${root}/execution_environments/`
+        + `?name=${encodeURIComponent(eeName)}&page_size=10`;
+      const exact = await aapGetJson(exactUrl, auth);
+      const matches = Array.isArray(exact?.json?.results) ? exact.json.results : [];
+      let available = matches;
+      if (!matches.some((row) => String(row?.name || '').trim() === eeName)) {
+        const listUrl = `${base}${root}/execution_environments/?page_size=50&order_by=name`;
+        const listed = await aapGetJson(listUrl, auth);
+        available = Array.isArray(listed?.json?.results) ? listed.json.results : [];
+      }
+      const evaluated = evaluateExecutionEnvironmentMatch({
+        name: eeName,
+        organization,
+        matches,
+        available
+      });
+      return { ...evaluated, fingerprint };
+    } catch (err) {
+      lastErr = err;
+      const statusMatch = String(err?.message || '').match(/HTTP\s+(\d+)/i);
+      if (statusMatch) err.status = Number(statusMatch[1]);
+      const classified = classifyExecutionEnvironmentTransportError(err);
+      if (classified.code === EE_CHECK_CODE.authentication
+        || classified.code === EE_CHECK_CODE.permission) {
+        return { ...classified, fingerprint, available: [], name: eeName, found: false, image: '' };
+      }
+    }
+  }
+  const classified = classifyExecutionEnvironmentTransportError(lastErr || {});
+  return { ...classified, fingerprint, available: [], name: eeName, found: false, image: '' };
+}
+
 function hydrateSelectedComponentConfigs(data) {
   const selectedComponentApps = selectedComponentAppsFrom(data);
   const allowedConfig = new Set([
@@ -2847,33 +2936,7 @@ function normalizePreflightPayload(input) {
   }
   if (!Array.isArray(data.aap.hub_publish_preflight_collection_names)) {
     data.aap.hub_publish_preflight_collection_names = data.aap.hub_publish_preflight_collections
-      ? [
-        'kubernetes.core',
-        'ansible.eda',
-        'redhat.openshift',
-        'redhat.satellite',
-        'redhat.rhel_idm',
-        'redhat.rhel_system_roles',
-        'community.general',
-        'community.crypto',
-        'community.grafana',
-        'amazon.aws',
-        'community.hashi_vault',
-        'community.kubernetes',
-        'freeipa.ansible_freeipa',
-        'grafana.grafana',
-        'ansible.posix',
-        'ansible.utils',
-        'ansible.controller',
-        'awx.awx',
-        'infra.controller_configuration',
-        'infra.aap_configuration',
-        'infra.aap_utilities',
-        'infra.rhacs_configuration',
-        'ansible.platform',
-        'ansible.hub',
-        'containers.podman'
-      ]
+      ? [...PREFLIGHT_HUB_COLLECTION_OPTIONS]
       : [];
   }
   if (data.aap.hub_mark_ado_validated === undefined) data.aap.hub_mark_ado_validated = false;
@@ -2899,12 +2962,10 @@ function normalizePreflightPayload(input) {
     if (Array.isArray(data.hub.publish_preflight_collection_names)) {
       data.aap.hub_publish_preflight_collection_names = data.hub.publish_preflight_collection_names;
     }
-    if (
-      Array.isArray(data.aap.hub_publish_preflight_collection_names)
-      && data.aap.hub_publish_preflight_collection_names.length > 0
-      && !data.aap.hub_publish_preflight_collection_names.includes('community.crypto')
-    ) {
-      data.aap.hub_publish_preflight_collection_names.push('community.crypto');
+    if (Array.isArray(data.aap.hub_publish_preflight_collection_names)) {
+      data.aap.hub_publish_preflight_collection_names = ensureHubPublishRequiredNames(
+        data.aap.hub_publish_preflight_collection_names
+      );
     }
     if (data.hub.force_ado_collection_update !== undefined) {
       data.aap.hub_force_ado_collection_update = data.hub.force_ado_collection_update === true;
@@ -10738,6 +10799,31 @@ app.post('/api/aap-ping', async (req, res) => {
 });
 
 /**
+ * Read-only Contoller execution-environment check (Platform Configuration → AAP Resources).
+ * Never creates EEs, never pushes Hub images, never substitutes a different EE name.
+ */
+app.post('/api/aap/execution-environment/check', async (req, res) => {
+  try {
+    const aap = req.body?.aap && typeof req.body.aap === 'object' ? req.body.aap : (req.body || {});
+    const result = await checkAapExecutionEnvironment(aap);
+    const hostSafe = String(aap?.hostname || '').replace(/\/+$/, '');
+    const eeSafe = String(aap?.execution_environment || '').trim();
+    event(
+      `AAP EE check @ ${hostSafe || '(no-host)'}: ${result.ok ? 'ok' : result.code || 'failed'}`
+      + (eeSafe ? ` name=${eeSafe}` : '')
+    );
+    return res.status(200).json(result);
+  } catch (err) {
+    return res.status(400).json({
+      ok: false,
+      code: EE_CHECK_CODE.unreachable,
+      error: String(err?.message || 'Execution environment check failed.'),
+      available: []
+    });
+  }
+});
+
+/**
  * Automated AAP OAuth token acquisition (explicit user approval required in UI).
  * Reuses a valid existing token; mints via gateway (2.5+) or Contoller (2.4) APIs;
  * validates against Contoller. Never called from form load or ordinary ping.
@@ -13108,6 +13194,30 @@ async function runScaffoldingRequest(req, res, options = {}) {
         });
       }
 
+      // Job templates reference aap.execution_environment by exact name. Never
+      // substitute ee-supported-rhel9 (or any other EE) when the configured name
+      // is missing. Skip when this run creates that EE via Hub EE push.
+      if (planRequiresExistingExecutionEnvironment(admissionPlan, data?.aap || {})) {
+        const eeLive = await checkAapExecutionEnvironment(data?.aap || {});
+        const eeAdmission = evaluateExecutionEnvironmentAdmission({
+          aap: data?.aap || {},
+          plan: admissionPlan,
+          checkResult: eeLive,
+          expectedFingerprint: eeLive.fingerprint || ''
+        });
+        if (eeAdmission.block) {
+          event(`Bootstrap failed: ${eeAdmission.code || 'execution-environment-not-found'}`);
+          return res.status(400).json({
+            status: 'failed',
+            exitCode: 2,
+            code: eeAdmission.code || EE_CHECK_CODE.not_found,
+            error: eeAdmission.message,
+            available_execution_environments: eeLive.available || eeAdmission.available || [],
+            execution_environment_check_fingerprint: eeAdmission.fingerprint || ''
+          });
+        }
+      }
+
       if (hardGaps.length) {
         event(`Bootstrap failed: unresolved credential placeholders (${hardGaps.length})`);
         return res.status(400).json({
@@ -14045,6 +14155,9 @@ install_latest_collection freeipa-ansible_freeipa 0 "freeipa.ansible_freeipa"
 install_latest_collection infra-rhacs_configuration 0 "infra.rhacs_configuration"
 install_latest_collection community-hashi_vault 0 "community.hashi_vault"
 install_latest_collection containers-podman 0 "containers.podman"
+# ADO galaxy.yml Keycloak dependency + transitive common (Without AAP role resolution)
+install_latest_collection middleware_automation-common 1 "middleware_automation.common"
+install_latest_collection middleware_automation-keycloak 1 "middleware_automation.keycloak"
 
 # Optional Red Hat / partner content when baked (Satellite, IdM, system roles, Grafana)
 install_latest_collection redhat-satellite 0 "redhat.satellite"

@@ -19,6 +19,7 @@ import {
 } from '../src/bootstrapExecutionPlan.mjs';
 import {
   bootstrapWorkflowRows,
+  filterOpenShiftWorkflow,
   markWorkflowRows
 } from '../src/controllerWorkflowCatalog.mjs';
 
@@ -110,7 +111,7 @@ describe('Grafana Bootstrap plan trust', () => {
     assert.ok(plan.lines.some(line => /Git publishing: enabled \(auto_push\)/i.test(line)));
   });
 
-  it('workflow rows for Grafana-only include Grafana Workflow and omit unrelated apps', () => {
+  it('Using AAP Bootstrap progress excludes Contoller workflows; preview still shows Grafana Workflow only', () => {
     const data = load('grafana-only.json');
     const rows = bootstrapWorkflowRows(data, {
       environment: 'dev',
@@ -127,8 +128,13 @@ describe('Grafana Bootstrap plan trust', () => {
     const git = rows.find(r => r.id === 'bs-git');
     assert.ok(git, 'Git push off still lists the stage so it can show Skipped');
     assert.equal(git.gitOutcome, 'skipped');
-    assert.ok(rows.some(r => r.label === 'Grafana Workflow'));
-    assert.ok(!rows.some(r => /Deploy ACM|Deploy ACS|Deploy GitLab/i.test(r.label)));
+    // Contoller JT/WF launch is AAP-owned — not Bootstrap progress totals.
+    assert.equal(rows.some(r => r.kind === 'controller'), false);
+    assert.ok(!rows.some(r => r.label === 'Grafana Workflow'));
+
+    const preview = filterOpenShiftWorkflow(data, { usingAap: true });
+    assert.ok(preview.nodes.some(n => n.label === 'Grafana Workflow' || n.id === 'Grafana Workflow'));
+    assert.ok(!preview.nodes.some(n => /Deploy ACM|Deploy ACS|Deploy GitLab/i.test(n.label || n.id || '')));
 
     const marked = markWorkflowRows(rows, '', 'idle', { simulation: false });
     const gitMarked = marked.find(r => r.id === 'bs-git');

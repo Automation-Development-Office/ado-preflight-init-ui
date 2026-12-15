@@ -289,9 +289,10 @@ const readyReview = () => ({
 });
 const completedResult = { status: 'complete', exitCode: 0, runId: 'run-1', mode: 'bootstrap' };
 
-test('F3: raw state, a completed run turns the primary action into Launch Workflow (the cause)', () => {
+test('F3: raw state, a completed Using AAP run stays on Run Bootstrap (no Launch Workflow)', () => {
   const primary = resolveStep6PrimaryAction({ bootstrapStatus: 'complete', lastBootstrapResult: completedResult, aapEnabled: true });
-  assert.equal(primary.phase, STEP6_PRIMARY.launch_workflow);
+  assert.equal(primary.phase, STEP6_PRIMARY.run_bootstrap);
+  assert.notEqual(primary.label, 'Launch Workflow');
 });
 
 test('F3: a finished run is history for a request that was not submitted, so the primary action is Run', () => {
@@ -327,10 +328,16 @@ test('F3: only the current request submitting, accepted or finished shows a run 
   });
 });
 
-test('F3: "Run everything saved" (legacy) keeps today\'s single console and Launch Workflow', () => {
+test('F3: "Run everything saved" (legacy) keeps today\'s single console; Using AAP complete is Run Bootstrap', () => {
   assert.equal(isPriorRunHistory({ kind: 'legacy', phase: RUN_PHASE.none, bootstrapStatus: 'complete', lastBootstrapResult: completedResult }), false);
-  const primary = resolveStep6PrimaryAction({ bootstrapStatus: 'complete', lastBootstrapResult: completedResult, aapEnabled: true });
-  assert.equal(primary.phase, STEP6_PRIMARY.launch_workflow);
+  const primary = resolveStep6PrimaryAction({
+    bootstrapStatus: 'complete',
+    lastBootstrapResult: completedResult,
+    aapEnabled: true,
+    data: saved()
+  });
+  assert.equal(primary.phase, STEP6_PRIMARY.run_bootstrap);
+  assert.notEqual(primary.label, 'Launch Workflow');
   assert.equal(primary.disabled, false);
 });
 

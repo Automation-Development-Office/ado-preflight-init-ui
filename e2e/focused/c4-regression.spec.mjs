@@ -201,15 +201,18 @@ test('the previous run completing does not hide a current review that failed: a 
   expect((await harness.state()).accepted[1].operations).toEqual(['aap.hub_publish_ado']);
 });
 
-test('an unknown prior outcome keeps Run blocked until a new review, and the new run is not described by the old one', async ({ page }) => {
+test('an unknown prior outcome keeps Bootstrap from auto-retrying until a new review, and the new run is not described by the old one', async ({ page }) => {
   await importFixture(page);
   await galaxyToReview(page);
   await toStep6(page);
   await page.route('**/api/bootstrap', async (route) => { await route.abort('connectionreset'); });
   await runButton(page).click();
   await expect(panel(page)).toHaveAttribute('data-phase', 'unknown', { timeout: 15_000 });
-  await expect(runButton(page)).toBeDisabled();
+  // Run stays available to start a fresh review (C4); do not treat Launch Workflow as the gate.
+  await expect(runButton(page)).toBeEnabled();
+  await expect(runButton(page)).not.toHaveText(/Launch Workflow/i);
   await page.unroute('**/api/bootstrap');
+  const requestsAfterUnknown = (await harness.state()).requests.length;
   await hubCollectionToReview(page);
   await toStep6(page);
   // A new review is a new request, but the earlier outcome is still unknown. It is shown as history
@@ -218,7 +221,7 @@ test('an unknown prior outcome keeps Run blocked until a new review, and the new
   await expect(page.getByTestId('current-run-state')).toContainText(/Not started/i);
   await expect(panel(page)).toHaveAttribute('data-phase', 'none');
   await expect(runButton(page)).toBeEnabled();
-  expect((await harness.state()).requests.length).toBe(0);
+  expect((await harness.state()).requests.length).toBe(requestsAfterUnknown);
 });
 
 test('busy server: the new reviewed Hub run is refused, the review is kept, and the previous run stays history', async ({ page }) => {
@@ -238,7 +241,7 @@ test('busy server: the new reviewed Hub run is refused, the review is kept, and 
   await expect.poll(async () => (await harness.state()).accepted.length).toBe(2);
 });
 
-test('stale review: changing the plan after the review blocks the new Run until Step 5 reviews again, even with a completed earlier run', async ({ page }) => {
+test('stale review: changing the plan after the review cannot start Bootstrap until Step 5 reviews again, even with a completed earlier run', async ({ page }) => {
   await importFixture(page);
   await runGalaxyToSuccess(page);
   await hubCollectionToReview(page);
@@ -247,10 +250,12 @@ test('stale review: changing the plan after the review blocks the new Run until 
   const verbosity = page.locator('select').filter({ hasText: /\b[0-5]\b|Verbose|Normal/i }).first();
   await verbosity.selectOption({ index: 2 });
   await expect(panel(page)).toContainText(/review again|changed/i, { timeout: 10_000 });
-  await expect(runButton(page)).toBeDisabled();
+  // Run stays enabled to start a fresh review (C4); it must not accept a new Bootstrap yet.
+  await expect(runButton(page)).toBeEnabled();
   expect((await harness.state()).accepted).toHaveLength(1);
-  await page.getByTestId('focused-run-review').click();
+  await runButton(page).click();
   await expect(reviewStatus(page)).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
+  expect((await harness.state()).accepted).toHaveLength(1);
   await toStep6(page);
   await expect(runButton(page)).toBeEnabled();
 });
@@ -270,7 +275,7 @@ test('credential change after the review: a credential this run uses makes the r
   expect((await harness.state()).accepted).toHaveLength(1);
 });
 
-test('legacy full bootstrap is unchanged: no scope means no review, and a completed run still offers Launch Workflow', async ({ page }) => {
+test('legacy full bootstrap is unchanged: no scope means no review; Using AAP complete stays on Run Bootstrap', async ({ page }) => {
   await importFixture(page);
   await page.getByText('Components & Profiles', { exact: true }).first().click();
   await page.getByText('Review & Validate', { exact: true }).first().click();
@@ -284,7 +289,9 @@ test('legacy full bootstrap is unchanged: no scope means no review, and a comple
   expect(state.requests[0].run_scope).toBeUndefined();
   expect(state.requests[0].hasToken).toBe(false);
   await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
-  await expect(runButton(page)).toHaveText(/Launch Workflow/i, { timeout: 15_000 });
+  // Using AAP: Bootstrap prepares Contoller; operators launch workflows from AAP.
+  await expect(runButton(page)).not.toHaveText(/Launch Workflow/i, { timeout: 15_000 });
+  await expect(runButton(page)).toHaveText(/Bootstrap/i);
   await expect(runButton(page)).toBeEnabled();
   await expect(page.getByTestId('previous-run-history')).toHaveCount(0);
 });
@@ -339,7 +346,7 @@ test('a plain Configure AAP session with no saved flag never shows the legacy no
   await expect(page.getByRole('checkbox', { name: /Run AAP tabs only/i })).toHaveCount(0);
 });
 
-test('expired review: a review that timed out cannot start a run, even with a completed earlier run', async ({ page }) => {
+test('expired review: a review that timed out cannot start Bootstrap until a new review, even with a completed earlier run', async ({ page }) => {
   await page.clock.install();
   await importFixture(page);
   await runGalaxyToSuccess(page);
@@ -348,14 +355,15 @@ test('expired review: a review that timed out cannot start a run, even with a co
   await expect(runButton(page)).toBeEnabled();
   await page.clock.fastForward(40_000);
   await expect(panel(page)).toContainText(/expired/i, { timeout: 10_000 });
-  await expect(runButton(page)).toBeDisabled();
+  // Run stays enabled to initiate a fresh review; Bootstrap must not start yet.
+  await expect(runButton(page)).toBeEnabled();
   const state = await harness.state();
   expect(state.accepted).toHaveLength(1);
   expect(state.requests).toHaveLength(1);
-  // The earlier run is still shown as history, and a new review makes the run available again.
   await expect(page.getByTestId('previous-run-history')).toBeVisible();
-  await page.getByTestId('focused-run-review').click();
+  await runButton(page).click();
   await expect(reviewStatus(page)).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
+  expect((await harness.state()).accepted).toHaveLength(1);
   await toStep6(page);
   await expect(runButton(page)).toBeEnabled();
 });

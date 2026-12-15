@@ -84,7 +84,8 @@ test('Simulation Mode marks apply/git/sync/JT as Skipped — local seeds Generat
   assert.ok(rows.some((r) => r.id === 'bs-git'));
   assert.ok(rows.some((r) => r.id === 'bs-sync'));
   assert.ok(rows.some((r) => r.id === 'bs-seeds'));
-  assert.ok(rows.some((r) => r.kind === 'controller'));
+  // Bootstrap progress never includes Contoller JT/workflow execution nodes.
+  assert.equal(rows.some((r) => r.kind === 'controller'), false);
 
   const log = `
 Writing preflight JSON
@@ -113,13 +114,7 @@ localhost                  : ok=20   changed=4    unreachable=0    failed=0
     assert.equal(byId[id].percent, 0, id);
     assert.equal(byId[id].statusLabel, SIMULATION_SKIPPED_LABEL, id);
   }
-  const jt = marked.filter((r) => r.kind === 'controller');
-  assert.ok(jt.length > 0);
-  jt.forEach((row) => {
-    assert.equal(row.state, 'skipped', row.id);
-    assert.equal(row.percent, 0, row.id);
-    assert.ok(isSimulationExternalRow(row));
-  });
+  assert.equal(marked.filter((r) => r.kind === 'controller').length, 0);
 
   const active = workflowActiveRows(marked);
   assert.ok(active.every((r) => r.state === 'done' || r.state === 'pending' || r.state === 'running'));

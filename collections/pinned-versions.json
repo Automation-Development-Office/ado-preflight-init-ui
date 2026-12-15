@@ -1,6 +1,7 @@
 {
-  "description": "Pinned collection versions baked into Preflight Init images. Tarballs remain gitignored; this pin is the reproducible contract for local, CI, GHCR, and disconnected packaging.",
-  "note": "Do not force-add *.tar.gz to Git. Obtain matching archives with scripts/fetch-pinned-collections.sh, then COPY collections/ at image build.",
+  "description": "Pinned collection versions baked into Preflight Init images and referenced by the shared resolved-dependencies.json contract. Tarballs remain gitignored; this pin is the reproducible contract for local, CI, GHCR, and disconnected packaging.",
+  "note": "Do not force-add *.tar.gz to Git. Obtain matching archives with scripts/fetch-pinned-collections.sh or copy named files for disconnected builds, then COPY collections/ at image build. Full resolved set: collections/resolved-dependencies.json.",
+  "resolved_manifest": "resolved-dependencies.json",
   "collections": [
     {
       "name": "infra.aap_utilities",
@@ -11,6 +12,36 @@
       "required": true,
       "galaxy": "infra.aap_utilities:==4.0.0",
       "reason": "AAP 2.7 gateway-only install-platform (skip standalone Controller/Hub/EDA Route waits)"
+    },
+    {
+      "name": "middleware_automation.keycloak",
+      "prefix": "middleware_automation-keycloak",
+      "version": "3.2.0",
+      "filename": "middleware_automation-keycloak-3.2.0.tar.gz",
+      "sha256": "2861d2e498a1b04086841cfc2c61eb8bfbed8b3ef2be636ad11bc64a2eb57538",
+      "required": true,
+      "galaxy": "middleware_automation.keycloak:==3.2.0",
+      "reason": "ADO galaxy.yml dependency (>=2.0.0); Contoller project sync + Without AAP Keycloak roles"
+    },
+    {
+      "name": "middleware_automation.common",
+      "prefix": "middleware_automation-common",
+      "version": "2.0.0",
+      "filename": "middleware_automation-common-2.0.0.tar.gz",
+      "sha256": "dbe68e25619bb1ec609f4dd698df2d4f90f572d232faa8ad2654e904439ff5a0",
+      "required": true,
+      "galaxy": "middleware_automation.common:==2.0.0",
+      "reason": "Transitive dependency of middleware_automation.keycloak 3.2.0"
+    },
+    {
+      "name": "infra.automation_development_office",
+      "prefix": "infra-automation_development_office",
+      "version": "2.1.4",
+      "filename": "infra-automation_development_office-2.1.4.tar.gz",
+      "sha256": "551f882de06bc166eb6fda87f275e4cca67e0744d37597430d8efaef4849326e",
+      "required": true,
+      "galaxy": "infra.automation_development_office:==2.1.4",
+      "reason": "Primary ADO collection baked into Preflight and EE"
     }
   ]
 }
