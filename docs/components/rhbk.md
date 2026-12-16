@@ -202,16 +202,20 @@ Roles used (collection 2.1.4): `install_rhbk`, `keycloak_login_events_exporter`,
 
 ## What happens on run
 
-**Run Bootstrap** generates the RHBK job templates under **What runs**. RHBK is installed when **Deploy RHBK** (or **Install RHBK Standalone**) runs. Client, realm, scope, federation, mapper, EntraID, and login-events-exporter work are separate job templates.
+**Run Bootstrap** generates the RHBK job templates under **What runs**. **Install RHBK** authorizes operator/Postgres/Keycloak/TLS only. Realm, client, scope, federation, mapper, EntraID, and login-events-exporter each require their own Step 4 option — populated config fields never imply those operations.
+
+> After rebuilding the local ADO collection into Preflight, the generated **What runs** table updates to show Deploy RHBK without realm/federation/mapper roles. Until then, trust this section and [Install vs Day-2 scope](../troubleshooting/rhbk-execution-scope-install-vs-day2.md) over the stale bundled table.
 
 ## Verify
 
 - Step 4 badge reads **Ready**.
 - After the job runs: the Keycloak route answers and the admin console accepts the admin login.
+- Step 5 **RHBK execution plan** lists only selected operations (Install + Realm must not list Federation).
 
 ## Troubleshooting
 
 - **Attention Needed** — admin password missing.
+- Install ran federation unexpectedly — [Install vs Day-2 scope](../troubleshooting/rhbk-execution-scope-install-vs-day2.md).
 - Client-only playbook selection — see [RHBK client-only playbooks](../troubleshooting/rhbk-client-only-playbooks.md).
 - Blank LDAP federation URL — [RHBK LDAP federation blank URL](../troubleshooting/rhbk-ldap-federation-blank-url.md).
 - OAuth fields inherited unexpectedly — [RHBK OAuth inherit fields](../troubleshooting/rhbk-oauth-inherit-fields.md).

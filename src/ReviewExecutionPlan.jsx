@@ -80,6 +80,7 @@ export default function ReviewExecutionPlan({ view }) {
     git,
     resolvedFlags,
     platforms,
+    rhbkPlan,
     security
   } = view;
 
@@ -149,6 +150,51 @@ export default function ReviewExecutionPlan({ view }) {
             <KvRow label="Controller apply" value={execution?.controllerApply} />
           </div>
         </Tile>
+
+        {rhbkPlan?.applicable ? (
+          <Tile icon={<CubesIcon />} title="RHBK execution plan" testId="review-tile-rhbk">
+            <p className="ado-review-empty" style={{ marginBottom: 8 }} data-testid="rhbk-plan-headline">
+              {rhbkPlan.headline}
+            </p>
+            {rhbkPlan.orchestrator?.label ? (
+              <p className="ado-review-hint" data-testid="rhbk-plan-orchestrator" style={{ marginBottom: 8 }}>
+                Orchestrator: {rhbkPlan.orchestrator.label}
+                {rhbkPlan.orchestrator.playbook
+                  ? ` (${rhbkPlan.orchestrator.playbook})`
+                  : ''}
+              </p>
+            ) : null}
+            {rhbkPlan.emptySelectionLabel ? (
+              <p className="ado-review-hint" data-testid="rhbk-plan-empty-selection" style={{ marginBottom: 8 }}>
+                {rhbkPlan.emptySelectionLabel}
+              </p>
+            ) : null}
+            <ol className="ado-review-rhbk-steps" data-testid="rhbk-plan-steps">
+              {(rhbkPlan.steps || []).map((step) => (
+                <li key={step.option} data-testid={`rhbk-plan-step-${step.option}`}>
+                  <strong>{step.index}. {step.title}</strong>
+                  {step.detail ? (
+                    <div className="ado-review-hint">{step.detail}</div>
+                  ) : null}
+                  {step.dependencyNote ? (
+                    <div className="ado-review-hint" data-testid={`rhbk-dep-${step.option}`}>
+                      {step.dependencyNote}
+                    </div>
+                  ) : null}
+                </li>
+              ))}
+            </ol>
+            {rhbkPlan.willNotExecuteLabel ? (
+              <div className="ado-review-kv" style={{ marginTop: 12 }}>
+                <KvRow
+                  label="Unselected operations"
+                  value={rhbkPlan.willNotExecuteLabel}
+                  tone="neutral"
+                />
+              </div>
+            ) : null}
+          </Tile>
+        ) : null}
 
         <Tile
           icon={platforms?.length === 1 ? platformIcon(platforms[0].id) : <CloudIcon />}

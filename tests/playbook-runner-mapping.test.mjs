@@ -1,13 +1,18 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
+  buildRhbkStandaloneDispatchPlan,
   CERT_MANAGER_DEPLOY_PLAYBOOK,
   DEFAULT_INGRESS_PLAYBOOK,
   describePlaybookRunOutcome,
   filterPlanStepsForSelection,
+  parseRhbkOrchestratorChildOutcomes,
   playbookAllowedForSelection,
   recommendedStepsForSelection,
   resolveCertManagerPlaybookIntent,
+  RHBK_ORCHESTRATE_PLAYBOOK,
+  rhbkInstallSelected,
+  rhbkSelectedOptionsList,
   validatePlaybookSelectionMatch
 } from '../src/playbookRunnerMapping.mjs';
 
@@ -168,6 +173,14 @@ const RHBK_OAUTH_PLAN = {
   planId: 'rhbk-oauth',
   steps: [
     {
+      id: RHBK_ORCHESTRATE_PLAYBOOK,
+      playbook: RHBK_ORCHESTRATE_PLAYBOOK,
+      title: 'ADO | RHBK Orchestrate (Without AAP)',
+      component: 'rhbk_orchestrate',
+      available: true,
+      recommended: true
+    },
+    {
       id: 'playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml',
       playbook: 'playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml',
       title: 'ADO | Deploy RHBK',
@@ -274,7 +287,7 @@ test('OpenShift OAuth only allows the OAuth playbook', () => {
   );
 });
 
-test('RHBK + OAuth + realm/client/scopes exposes all selected playbooks', () => {
+test('RHBK + OAuth Without AAP recommends orchestration parent + OAuth', () => {
   const data = rhbkOauthSelection();
   const filtered = filterPlanStepsForSelection(RHBK_OAUTH_PLAN, data);
   const oauth = filtered.steps.find((s) => s.component === 'openshift_oauth_rhbk');
@@ -283,57 +296,63 @@ test('RHBK + OAuth + realm/client/scopes exposes all selected playbooks', () => 
   const realm = filtered.steps.find((s) => s.playbook.includes('ado-manage-realm'));
   const enable = filtered.steps.find((s) => s.playbook.includes('ado-enable-realm'));
   const deploy = filtered.steps.find((s) => s.component === 'rhbk');
+  const orch = filtered.steps.find((s) => s.playbook === RHBK_ORCHESTRATE_PLAYBOOK);
 
   assert.equal(deploy.available, true);
   assert.equal(oauth.available, true);
-  assert.equal(oauth.selectionMatch, true);
   assert.equal(client.available, true);
   assert.equal(scopes.available, true);
   assert.equal(realm.available, true);
   assert.equal(enable.available, true);
-  // Realm work is already in Deploy RHBK — keep available, do not auto-select.
+  assert.equal(orch.recommended, true);
   assert.equal(realm.recommended, false);
+  assert.equal(deploy.recommended, false);
   assert.equal(enable.recommended, false);
-  assert.match(realm.reason, /Included in ADO \| Deploy RHBK/i);
 
   const recommended = recommendedStepsForSelection(RHBK_OAUTH_PLAN, data);
   assert.deepEqual(recommended, [
-    'playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml',
-    'playbooks/rhbk/ado-manage-client-scope-bootstrap.yml',
-    'playbooks/rhbk/ado-manage-client-bootstrap.yml',
+    RHBK_ORCHESTRATE_PLAYBOOK,
     'playbooks/openshift/ado-configure-oauth-with-rhbk-bootstrap.yml'
   ]);
-  assert.equal(recommended.length, 4);
-  assert.ok(!recommended.some((id) => String(id).includes('manage-realm')));
-  assert.ok(!recommended.some((id) => String(id).includes('enable-realm')));
 });
 
-test('server-recommended=true realm steps are still not auto-selected when Install is on', () => {
-  // component-run-plan.json from Bootstrap often marks manage-realm recommended.
+test('Install + Realm Without AAP auto-selects orchestration parent only', () => {
   const plan = {
-    steps: RHBK_OAUTH_PLAN.steps.map((step) => ({
-      ...step,
-      recommended: true,
-      available: true
-    }))
+    steps: [
+      ...RHBK_OAUTH_PLAN.steps,
+      {
+        id: 'playbooks/rhbk/ado-realm-bootstrap.yml',
+        playbook: 'playbooks/rhbk/ado-realm-bootstrap.yml',
+        title: 'ADO | RHBK 389ds Federation',
+        component: 'rhbk_federation',
+        available: true,
+        recommended: true
+      },
+      {
+        id: 'playbooks/rhbk/ado-setup-mapper-bootstrap.yml',
+        playbook: 'playbooks/rhbk/ado-setup-mapper-bootstrap.yml',
+        title: 'ADO | RHBK LDAP Group Mapper',
+        component: 'rhbk_mapper',
+        available: true,
+        recommended: true
+      }
+    ]
   };
-  const data = rhbkOauthSelection();
-  const filtered = filterPlanStepsForSelection(plan, data);
-  assert.equal(
-    filtered.steps.find((s) => s.playbook.includes('ado-manage-realm')).recommended,
-    false
-  );
-  assert.equal(
-    filtered.steps.find((s) => s.playbook.includes('ado-enable-realm')).recommended,
-    false
-  );
+  const data = {
+    components: ['openshift'],
+    component_apps: { openshift: ['rhbk'] },
+    component_options: { openshift: [], rhbk: ['install', 'realm'] },
+    aap: { enabled: false },
+    environment: 'DEV',
+    component_config: { rhbk: { realm: 'rhdev' } }
+  };
   const recommended = recommendedStepsForSelection(plan, data);
-  assert.equal(recommended.length, 4);
-  assert.ok(recommended.every((id) => !String(id).includes('realm')));
+  assert.deepEqual(recommended, [RHBK_ORCHESTRATE_PLAYBOOK]);
+  assert.ok(!recommended.some((id) => String(id).includes('ado-realm-bootstrap')));
+  assert.ok(!recommended.some((id) => String(id).includes('ado-setup-mapper')));
 });
 
-test('realm-only selection (no Install) still auto-selects manage-realm', () => {
-  // Day-2: RHBK app + realm option, Install unchecked.
+test('realm-only Without AAP uses orchestration parent; child stays Day-2 selectable', () => {
   const dataRealmOnly = {
     components: ['openshift'],
     component_apps: { openshift: ['rhbk'] },
@@ -341,18 +360,29 @@ test('realm-only selection (no Install) still auto-selects manage-realm', () => 
     aap: { enabled: false }
   };
   const recommended = recommendedStepsForSelection(RHBK_OAUTH_PLAN, dataRealmOnly);
-  assert.ok(recommended.some((id) => String(id).includes('ado-manage-realm')));
-  assert.ok(!recommended.some((id) => String(id).includes('ado-deploy-and-configure')));
-  // Install + realm: Deploy covers realm — do not auto-check manage-realm.
-  const withInstall = recommendedStepsForSelection(
-    RHBK_OAUTH_PLAN,
-    {
-      ...dataRealmOnly,
-      component_options: { openshift: [], rhbk: ['install', 'realm'] }
-    }
+  assert.deepEqual(recommended, [RHBK_ORCHESTRATE_PLAYBOOK]);
+  assert.equal(
+    playbookAllowedForSelection(
+      'playbooks/rhbk/ado-manage-realm-bootstrap.yml',
+      dataRealmOnly
+    ),
+    true
   );
-  assert.ok(withInstall.some((id) => String(id).includes('ado-deploy-and-configure')));
-  assert.ok(!withInstall.some((id) => String(id).includes('ado-manage-realm')));
+  assert.equal(
+    playbookAllowedForSelection(
+      'playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml',
+      dataRealmOnly
+    ),
+    false
+  );
+});
+
+test('Using AAP does not auto-recommend the Without AAP orchestrator', () => {
+  const data = rhbkOauthSelection({ aap: { enabled: true } });
+  const recommended = recommendedStepsForSelection(RHBK_OAUTH_PLAN, data);
+  assert.ok(!recommended.includes(RHBK_ORCHESTRATE_PLAYBOOK));
+  assert.ok(recommended.some((id) => String(id).includes('ado-deploy-and-configure')));
+  assert.ok(recommended.some((id) => String(id).includes('ado-manage-realm')));
 });
 
 test('option id oauth_rhbk matches plan component openshift_oauth_rhbk', () => {
@@ -373,4 +403,71 @@ test('option id oauth_rhbk matches plan component openshift_oauth_rhbk', () => {
     ),
     true
   );
+});
+
+test('explicit empty RHBK options never authorize Install', () => {
+  const empty = {
+    components: ['openshift'],
+    component_apps: { openshift: ['rhbk'] },
+    component_options: { rhbk: [] },
+    aap: { enabled: false }
+  };
+  assert.deepEqual(rhbkSelectedOptionsList(empty), []);
+  assert.equal(rhbkInstallSelected(empty), false);
+  assert.deepEqual(recommendedStepsForSelection(RHBK_OAUTH_PLAN, empty), []);
+});
+
+test('missing RHBK options (legacy) still authorizes Install', () => {
+  const legacy = {
+    components: ['openshift'],
+    component_apps: { openshift: ['rhbk'] },
+    component_options: {},
+    aap: { enabled: false }
+  };
+  assert.deepEqual(rhbkSelectedOptionsList(legacy), ['install']);
+  assert.equal(rhbkInstallSelected(legacy), true);
+});
+
+test('Without AAP Install+Realm dispatches parent once with no duplicate children', () => {
+  const data = {
+    components: ['openshift'],
+    component_apps: { openshift: ['rhbk'] },
+    component_options: { rhbk: ['install', 'realm'] },
+    aap: { enabled: false }
+  };
+  const dispatch = buildRhbkStandaloneDispatchPlan(RHBK_OAUTH_PLAN, data);
+  assert.equal(dispatch.parentOnce, true);
+  assert.equal(dispatch.noDuplicateChildren, true);
+  assert.deepEqual(dispatch.dispatchedStepIds, [RHBK_ORCHESTRATE_PLAYBOOK]);
+  assert.equal(dispatch.parentPlaybook, RHBK_ORCHESTRATE_PLAYBOOK);
+  assert.deepEqual(dispatch.directChildPlaybooks, []);
+});
+
+test('orchestrator outcome reporting lists individual child operations', () => {
+  const log = `
+PLAY [ADO | Deploy and Configure RHBK]
+TASK [noop] ****
+ok: [localhost]
+PLAY [ADO | Manage RHBK realm]
+TASK [noop] ****
+ok: [localhost]
+`;
+  const parsed = parseRhbkOrchestratorChildOutcomes(log, ['install', 'realm']);
+  assert.equal(parsed.outcomes.length, 2);
+  assert.equal(parsed.outcomes[0].status, 'passed');
+  assert.equal(parsed.outcomes[1].status, 'passed');
+  const outcome = describePlaybookRunOutcome({
+    data: {
+      components: ['openshift'],
+      component_apps: { openshift: ['rhbk'] },
+      component_options: { rhbk: ['install', 'realm'] },
+      aap: { enabled: false }
+    },
+    selectedStepIds: [RHBK_ORCHESTRATE_PLAYBOOK],
+    exitCode: 0,
+    logText: log
+  });
+  assert.match(outcome.message, /PASSED — Deploy RHBK/);
+  assert.match(outcome.message, /PASSED — Configure realm/);
+  assert.match(outcome.message, /parent once/i);
 });

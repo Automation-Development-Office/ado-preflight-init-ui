@@ -647,7 +647,6 @@ import {
   expandStepOptionsForRunner,
   filterPlanStepsForSelection,
   recommendedStepsForSelection,
-  rhbkInstallCoversPlaybookPath,
   validatePlaybookSelectionMatch
 } from './playbookRunnerMapping.mjs';
 import {
@@ -10884,9 +10883,8 @@ function App() {
       return null;
     }
     const plan = filterPlanStepsForSelection(rawPlan, selectionData);
-    // Auto-check only recommended steps. Deploy RHBK already covers realm/enable-realm.
-    const recommended = recommendedStepsForSelection(plan, selectionData)
-      .filter((id) => !rhbkInstallCoversPlaybookPath(id, selectionData));
+    // Auto-check only recommended steps. Install and Day-2 options are independent.
+    const recommended = recommendedStepsForSelection(plan, selectionData);
     setComponentPlan(plan);
     setComponentSteps(recommended);
     setComponentValues({});
@@ -12227,7 +12225,8 @@ function App() {
         const outcome = describePlaybookRunOutcome({
           data: buildPreflightPayload(),
           selectedStepIds: Array.isArray(selectedRun?.steps) ? selectedRun.steps : componentSteps,
-          exitCode: status === 'complete' ? 0 : (status === 'failed' ? 1 : null)
+          exitCode: status === 'complete' ? 0 : (status === 'failed' ? 1 : null),
+          logText: String(previewText !== undefined ? previewText : (preview || ''))
         });
         if (outcome.message) {
           setPreview((prev) => {

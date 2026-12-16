@@ -132,6 +132,59 @@ export const RHBK_OPTION_PLAN_COMPONENTS = Object.freeze({
   client_mappers: ['rhbk_client_mappers']
 });
 
+/** Without AAP parent — Contoller uses ADO | RHBK Workflow instead. */
+export const RHBK_ORCHESTRATE_PLAYBOOK =
+  'playbooks/rhbk/ado-rhbk-orchestrate-bootstrap.yml';
+
+function rhbkAppSelected(data = {}) {
+  const apps = openshiftApps(data);
+  const components = Array.isArray(data.components) ? data.components.map(String) : [];
+  return apps.includes('rhbk') || components.includes('rhbk');
+}
+
+/**
+ * Whether ``component_options.rhbk`` is present as an array (including []).
+ * Missing key / non-array → legacy (no explicit selection recorded).
+ */
+export function rhbkOptionsExplicitlySet(data = {}) {
+  const root = data?.component_options;
+  if (!root || typeof root !== 'object') return false;
+  return Object.prototype.hasOwnProperty.call(root, 'rhbk')
+    && Array.isArray(root.rhbk);
+}
+
+/**
+ * Authoritative Step 4 RHBK operations for this run.
+ * - Explicit nonempty array → those options only
+ * - Explicit empty array → no authorized operations (never invent Install)
+ * - Missing selection (legacy) → Install only
+ * Never Select All from config / vault.
+ */
+export function rhbkSelectedOptionsList(data = {}) {
+  if (!rhbkAppSelected(data)) return [];
+  if (rhbkOptionsExplicitlySet(data)) {
+    return data.component_options.rhbk.map(String).filter(Boolean);
+  }
+  return ['install'];
+}
+
+function isRhbkOrchestratePlaybook(playbookPath) {
+  return normPath(playbookPath).includes('/rhbk/ado-rhbk-orchestrate-bootstrap');
+}
+
+function isRhbkChildRunnablePlaybook(playbookPath) {
+  const path = normPath(playbookPath);
+  if (!path.includes('/rhbk/')) return false;
+  if (isRhbkOrchestratePlaybook(path)) return false;
+  if (path.includes('ado-rhbk-api-pre_tasks')) return false;
+  return true;
+}
+
+/** Without AAP uses the parent orchestrator; Using AAP uses Contoller Workflow. */
+export function rhbkUsesStandaloneOrchestrator(data = {}) {
+  return data?.aap?.enabled === false && rhbkSelectedOptionsList(data).length > 0;
+}
+
 const APP_OPTION_PLAN_COMPONENTS = Object.freeze({
   grafana: {
     install: ['grafana'],
@@ -187,10 +240,13 @@ export function selectionPlanComponentSet(data = {}) {
   const rhbkSelected = set.has('rhbk')
     || (Array.isArray(data.components) && data.components.includes('rhbk'));
   if (rhbkSelected) {
-    const rhbkOpts = Array.isArray(data.component_options?.rhbk)
-      ? data.component_options.rhbk.map(String)
-      : [];
-    rhbkOpts.forEach((opt) => {
+    const authorized = rhbkSelectedOptionsList(data);
+    // Parent orchestration only when at least one operation is authorized.
+    // Explicit [] must not surface rhbk_orchestrate as selected.
+    if (authorized.length > 0) {
+      set.add('rhbk_orchestrate');
+    }
+    authorized.forEach((opt) => {
       pushAll(set, RHBK_OPTION_PLAN_COMPONENTS[opt]);
       set.add(opt);
     });
@@ -216,45 +272,29 @@ function selectedAppSet(data = {}) {
 }
 
 /**
- * True when Step 4 includes RHBK Install (Deploy RHBK).
- * Prefer the explicit ``install`` option. A bare ``rhbk`` app with an empty
- * options list still means Deploy (legacy). ``rhbk`` + realm/client only
- * (no install) is day-2 and must not suppress standalone realm auto-select.
+ * True when Step 4 authorizes RHBK Install (Deploy RHBK).
+ * Explicit ``install`` required when options are set. Explicit ``[]`` never
+ * installs. Missing options (legacy) still means Install when RHBK is selected.
  */
 export function rhbkInstallSelected(data = {}) {
-  const opts = Array.isArray(data.component_options?.rhbk)
-    ? data.component_options.rhbk.map(String)
-    : [];
-  if (opts.includes('install')) return true;
-  if (opts.length > 0) return false;
-  const apps = openshiftApps(data);
-  const selected = selectionPlanComponentSet(data);
-  return apps.includes('rhbk') || selected.has('rhbk');
-}
-
-/** Deploy RHBK already runs realm / federation / mapper roles. */
-export function rhbkInstallCoversPlanComponent(component, data = {}) {
-  if (!rhbkInstallSelected(data)) return false;
-  const key = String(component || '').trim();
-  return key === 'rhbk_realm'
-    || key === 'rhbk_federation'
-    || key === 'rhbk_mapper'
-    || key === 'realm'
-    || key === 'federation'
-    || key === 'group_mapper';
+  if (!rhbkAppSelected(data)) return false;
+  if (rhbkOptionsExplicitlySet(data)) {
+    return data.component_options.rhbk.map(String).includes('install');
+  }
+  return true;
 }
 
 /**
- * Path-based duplicate check: Deploy RHBK playbook already runs realm (+ enable),
- * federation, and mapper. Standalone playbooks stay available but are not auto-checked.
+ * Install is install-only. Day-2 playbooks are never "covered" by Deploy RHBK.
+ * Kept as no-op exports so older call sites keep compiling; always false.
  */
-export function rhbkInstallCoversPlaybookPath(playbookPath, data = {}) {
-  if (!rhbkInstallSelected(data)) return false;
-  const path = normPath(playbookPath);
-  return path.includes('ado-manage-realm')
-    || path.includes('ado-enable-realm')
-    || path.includes('/rhbk/ado-realm-bootstrap')
-    || path.includes('ado-setup-mapper');
+export function rhbkInstallCoversPlanComponent(_component, _data = {}) {
+  return false;
+}
+
+/** @deprecated Install no longer covers realm/federation/mapper. Always false. */
+export function rhbkInstallCoversPlaybookPath(_playbookPath, _data = {}) {
+  return false;
 }
 
 function componentKeyFromPlaybookPath(playbookPath) {
@@ -316,6 +356,10 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
   }
 
   // RHBK paths: directory is always ``rhbk/``, so do not trust path→component alone.
+  if (isRhbkOrchestratePlaybook(path) || component === 'rhbk_orchestrate') {
+    // Without AAP parent — allowed whenever RHBK has authorized operations.
+    return rhbkSelectedOptionsList(data).length > 0;
+  }
   if (path.includes('/rhbk/ado-deploy-and-configure-bootstrap')) {
     // Deploy RHBK requires Install — realm/client-only day-2 must not auto-offer Deploy.
     return rhbkInstallSelected(data);
@@ -330,8 +374,7 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
     return selected.has('rhbk_client') || selected.has('client');
   }
   if (path.includes('/rhbk/ado-manage-realm') || path.includes('/rhbk/ado-enable-realm')) {
-    // Require the realm option (or expanded plan component). Install covers the
-    // work inside Deploy RHBK; filterPlanSteps demotes auto-select when both are on.
+    // Explicit Realm option only — Install never authorizes realm creation.
     return selected.has('rhbk_realm') || selected.has('realm');
   }
   if (path.includes('/rhbk/ado-manage-entraid-idp')) {
@@ -341,7 +384,10 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
     return selected.has('rhbk_federation') || selected.has('federation');
   }
   if (path.includes('/rhbk/ado-setup-mapper')) {
-    return selected.has('rhbk_mapper') || selected.has('group_mapper');
+    return selected.has('rhbk_mapper')
+      || selected.has('group_mapper')
+      || selected.has('rhbk_client_mappers')
+      || selected.has('client_mappers');
   }
   // Shared helper tasks for RHBK API playbooks (not a runnable selection).
   if (path.includes('ado-rhbk-api-pre_tasks')) {
@@ -351,7 +397,8 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
       || selected.has('rhbk_client_scopes')
       || selected.has('rhbk_idp')
       || selected.has('rhbk_federation')
-      || selected.has('rhbk_mapper');
+      || selected.has('rhbk_mapper')
+      || selected.has('rhbk_client_mappers');
   }
   return selected.has(component) || opts.includes(component);
 }
@@ -367,28 +414,37 @@ export function filterPlanStepsForSelection(plan, data = {}) {
       const component = String(step?.component || componentKeyFromPlaybookPath(path) || '').trim();
       const allowed = playbookAllowedForSelection(path, data, step);
       if (allowed) {
-        // Deploy RHBK already configures realm/federation/mapper — keep those
-        // playbooks available for day-2, but do not auto-select them when Install
-        // is also selected (avoids duplicate execution).
-        const coveredByInstall = rhbkInstallCoversPlanComponent(component, data)
-          || rhbkInstallCoversPlaybookPath(path, data);
+        // enable-realm is redundant when manage-realm is selected (manage enables).
         const isEnableRealm = path.includes('ado-enable-realm');
+        const useOrchestrator = rhbkUsesStandaloneOrchestrator(data);
         let recommended = step.recommended !== false && step.available !== false;
         let reason = step.reason || '';
-        if (coveredByInstall) {
+        if (isEnableRealm) {
           recommended = false;
-          reason = 'Included in ADO | Deploy RHBK when Install is selected. '
-            + 'Available here for day-2 realm-only runs; not auto-selected to avoid duplicates.';
-        } else if (isEnableRealm) {
+          reason = reason || 'Realm enable is included in Configure Realm (manage-realm).';
+        } else if (isRhbkOrchestratePlaybook(path)) {
+          if (useOrchestrator) {
+            recommended = true;
+            reason = 'Without AAP: RHBK orchestration playbook imports selected child '
+              + 'playbooks (same children Contoller JTs run).';
+          } else {
+            // Using AAP preparation-only: Contoller Workflow is the orchestrator.
+            recommended = false;
+            reason = 'Using AAP: Contoller ADO | RHBK Workflow runs selected job '
+              + 'templates. This playbook is for Without AAP / CLI orchestration.';
+          }
+        } else if (useOrchestrator && isRhbkChildRunnablePlaybook(path)) {
+          // Keep children available for Day 2 / CLI; do not auto-run beside parent.
           recommended = false;
+          reason = 'Included when the RHBK orchestration playbook runs selected '
+            + 'operations. Available here for independent Day 2 execution.';
         }
         return {
           ...step,
           available: step.available !== false,
           selectionMatch: true,
           recommended,
-          reason,
-          includedInDeploy: coveredByInstall || undefined
+          reason
         };
       }
       let reason = `Not part of the current Step 4 selection (${step.component || path}).`;
@@ -418,10 +474,15 @@ export function filterPlanStepsForSelection(plan, data = {}) {
 
 /**
  * Preferred No-AAP run order for RHBK + OpenShift OAuth.
- * Realm / enable-realm are omitted from auto-select when Install covers them.
+ * Without AAP prefers the orchestration parent; children stay for Day 2.
  */
 const RHBK_OAUTH_RECOMMENDED_ORDER = [
+  'ado-rhbk-orchestrate-bootstrap.yml',
   'ado-deploy-and-configure-bootstrap.yml',
+  'ado-manage-realm-bootstrap.yml',
+  'ado-realm-bootstrap.yml',
+  'ado-setup-mapper-bootstrap.yml',
+  'ado-manage-entraid-idp.yml',
   'ado-manage-client-scope-bootstrap.yml',
   'ado-manage-client-bootstrap.yml',
   'ado-configure-oauth-with-rhbk-bootstrap.yml'
@@ -434,18 +495,14 @@ function playbookBasename(path) {
 
 /**
  * Recommended runnable step ids after selection filter.
- * Never auto-selects RHBK realm/enable-realm when Deploy RHBK (install) is selected.
+ * Without AAP: RHBK orchestration parent (imports selected children).
+ * Using AAP: individual playbooks remain for plan parity; Contoller WF orchestrates.
+ * Day 2: a single child stays selectable when the operator unchecks the parent.
  */
 export function recommendedStepsForSelection(plan, data = {}) {
   const filtered = filterPlanStepsForSelection(plan, data);
   const ids = (filtered.steps || [])
     .filter((step) => step.available !== false && step.recommended && step.selectionMatch !== false)
-    .filter((step) => {
-      const path = normPath(step.playbook || step.id);
-      // Never auto-check playbooks whose work Deploy RHBK already performs.
-      if (rhbkInstallCoversPlaybookPath(path, data)) return false;
-      return true;
-    })
     .map((step) => step.id);
 
   const byId = Object.fromEntries(
@@ -551,19 +608,148 @@ export function validatePlaybookSelectionMatch({
 }
 
 /**
+ * Map Ansible PLAY names from imported RHBK children to Step 4 operations.
+ * Used when Without AAP dispatches the orchestration parent once.
+ */
+export const RHBK_CHILD_PLAY_MARKERS = Object.freeze([
+  { option: 'install', re: /Deploy and Configure RHBK/i, label: 'Deploy RHBK' },
+  { option: 'standalone', re: /Install RHBK|standalone/i, label: 'Install RHBK Standalone' },
+  { option: 'realm', re: /Manage RHBK realm|Configure RHBK realm/i, label: 'Configure realm' },
+  { option: 'federation', re: /LDAP federation|Configure RHBK LDAP federation/i, label: 'Configure LDAP federation' },
+  { option: 'idp', re: /Entra|identity provider|Manage.*[Ii]d[Pp]/i, label: 'Configure identity provider' },
+  { option: 'client_scopes', re: /[Cc]lient [Ss]cope/i, label: 'Configure client scopes' },
+  { option: 'group_mapper', re: /group mapper|LDAP group mapper|LDAP mappers/i, label: 'Configure group mapper' },
+  { option: 'client_mappers', re: /group mapper|LDAP group mapper|client mapper/i, label: 'Configure client mappers' },
+  { option: 'client', re: /Manage RHBK client|Deploy RHBK Client/i, label: 'Configure client' }
+]);
+
+/**
+ * Without AAP dispatch plan for RHBK: parent once, or a single Day-2 child when
+ * the operator explicitly selected only that child step (not the parent).
+ */
+export function buildRhbkStandaloneDispatchPlan(plan, data = {}) {
+  const recommended = recommendedStepsForSelection(plan, data);
+  const options = rhbkSelectedOptionsList(data);
+  const parent = recommended.find((id) => isRhbkOrchestratePlaybook(id));
+  const children = recommended.filter((id) => isRhbkChildRunnablePlaybook(id));
+  return {
+    mode: data?.aap?.enabled === false ? 'without_aap' : 'using_aap',
+    options,
+    dispatchedStepIds: recommended.filter((id) => {
+      const path = normPath(id);
+      return isRhbkOrchestratePlaybook(path) || isRhbkChildRunnablePlaybook(path)
+        || path.includes('ado-configure-oauth-with-rhbk');
+    }),
+    parentPlaybook: parent || null,
+    directChildPlaybooks: children,
+    parentOnce: Boolean(parent),
+    noDuplicateChildren: Boolean(parent) && children.length === 0,
+    authorizedChildCount: options.filter((o) => o !== 'standalone' || options.includes('standalone')).length
+  };
+}
+
+/**
+ * Parse individual child operation outcomes from an orchestrator console log.
+ */
+export function parseRhbkOrchestratorChildOutcomes(logText = '', selectedOptions = []) {
+  const text = String(logText || '');
+  const playHeaders = [...text.matchAll(/^\s*PLAY \[(.+?)\]/gim)]
+    .map((m) => String(m[1] || '').trim())
+    .filter(Boolean);
+  const fatalPlays = new Set();
+  let current = '';
+  for (const raw of text.split('\n')) {
+    const play = raw.match(/^\s*PLAY \[(.+?)\]/);
+    if (play) {
+      current = String(play[1] || '').trim();
+      continue;
+    }
+    if (/\bfatal:\s*\[/i.test(raw) || /\bFAILED!\s*=>/i.test(raw)) {
+      if (current) fatalPlays.add(current);
+    }
+  }
+  const opts = Array.isArray(selectedOptions) ? selectedOptions.map(String) : [];
+  const seenOpts = new Set();
+  const outcomes = [];
+  for (const opt of opts) {
+    if (seenOpts.has(opt)) continue;
+    const marker = RHBK_CHILD_PLAY_MARKERS.find((m) => m.option === opt);
+    if (!marker) continue;
+    seenOpts.add(opt);
+    const play = playHeaders.find((name) => marker.re.test(name));
+    if (!play) {
+      outcomes.push({
+        option: opt,
+        label: marker.label,
+        status: 'not_observed',
+        play: null
+      });
+      continue;
+    }
+    outcomes.push({
+      option: opt,
+      label: marker.label,
+      status: fatalPlays.has(play) ? 'failed' : 'passed',
+      play
+    });
+  }
+  const unauthorized = playHeaders.filter((name) => {
+    const matched = RHBK_CHILD_PLAY_MARKERS.some((m) => m.re.test(name) && opts.includes(m.option));
+    const isExporter = /login events/i.test(name);
+    if (isExporter) return false;
+    return RHBK_CHILD_PLAY_MARKERS.some((m) => m.re.test(name)) && !matched;
+  });
+  return { outcomes, unauthorizedPlays: unauthorized, playHeaders };
+}
+
+/**
  * Human-facing success wording — exit 0 is not "component deployed" unless
  * the executed playbook matches the requested outcome.
  */
 export function describePlaybookRunOutcome({
   data = {},
   selectedStepIds = [],
-  exitCode = null
+  exitCode = null,
+  logText = ''
 } = {}) {
   const intent = resolveCertManagerPlaybookIntent(data);
   const paths = (selectedStepIds || []).map((id) => normPath(id));
   const ranIngress = paths.some((p) => p.endsWith('ado-update-default-ingress-cert-bootstrap.yml'));
   const ranDeploy = paths.some((p) => p.includes('/cert-manager/') && p.endsWith('ado-deploy-and-configure-bootstrap.yml'));
+  const ranRhbkOrch = paths.some((p) => isRhbkOrchestratePlaybook(p));
   const ok = exitCode === 0 || exitCode === '0';
+
+  if (ranRhbkOrch) {
+    const options = rhbkSelectedOptionsList(data);
+    const parsed = parseRhbkOrchestratorChildOutcomes(logText, options);
+    const lines = parsed.outcomes.map((o) => {
+      if (o.status === 'passed') return `PASSED — ${o.label}`;
+      if (o.status === 'failed') return `FAILED — ${o.label}`;
+      return `NOT OBSERVED — ${o.label}`;
+    });
+    if (!ok) {
+      return {
+        status: 'failed',
+        componentDeployed: false,
+        childOutcomes: parsed.outcomes,
+        message:
+          'RHBK orchestration playbook failed. Child operations:\n'
+          + (lines.length ? lines.join('\n') : '(no child PLAY headers parsed)')
+      };
+    }
+    const unauthorized = parsed.unauthorizedPlays || [];
+    return {
+      status: 'complete',
+      componentDeployed: unauthorized.length === 0,
+      childOutcomes: parsed.outcomes,
+      message:
+        `RHBK orchestration finished (parent once). Selected operations:\n`
+        + (lines.length ? lines.join('\n') : options.join(', ') || '(none)')
+        + (unauthorized.length
+          ? `\nUnexpected plays (should not run): ${unauthorized.join('; ')}`
+          : '')
+    };
+  }
 
   if (!ok) {
     return {

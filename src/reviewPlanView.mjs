@@ -13,6 +13,7 @@ import { displayName, shortDisplayName } from './displayNames.mjs';
 import { buildReviewModel } from './reviewModel.mjs';
 import { applyStandaloneRun } from './standaloneRun.mjs';
 import { gatewayTlsIsSkipped, gatewayTlsMode, GATEWAY_TLS_MODE } from './keycloakGatewayTls.mjs';
+import { buildRhbkExecutionPlan } from './rhbkExecutionPlan.mjs';
 
 const PLATFORM_GROUPS = ['openshift', 'rhel', 'patching', 'aws', 'provision', 'satellite'];
 
@@ -415,6 +416,7 @@ export function buildReviewPlanView({
   const git = resolveGitInfo(data);
   const security = buildSecuritySection(data, flags);
   const platforms = buildPlatformSections(data, review.items);
+  const rhbkPlan = buildRhbkExecutionPlan(data);
 
   return {
     plan,
@@ -433,6 +435,7 @@ export function buildReviewPlanView({
     git,
     resolvedFlags: flagRows(flags),
     platforms,
+    rhbkPlan: rhbkPlan.applicable ? rhbkPlan : null,
     security,
     /** Fingerprint for “payload identical” checks — mirrors live flags only. */
     effectiveFlagsFingerprint: JSON.stringify({
