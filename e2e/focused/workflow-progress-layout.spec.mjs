@@ -33,6 +33,22 @@ localhost                  : ok=12   changed=4    unreachable=0    failed=0
 === ADO Bootstrap Recap ===
 `;
 
+const GEN_PUSH_OK_LOG = `${GEN_RUNNING_LOG}
+TASK [bootstrap_generate_playbook_repo : git push generated playbooks] ***
+changed: [localhost]
+PLAY RECAP *********************************************************************
+localhost                  : ok=13   changed=5    unreachable=0    failed=0
+=== ADO Bootstrap Recap ===
+`;
+
+const GEN_PUSH_FAIL_LOG = `${GEN_RUNNING_LOG}
+TASK [bootstrap_generate_playbook_repo : git push generated playbooks] ***
+fatal: [localhost]: FAILED! => {"msg": "Authentication failed for remote"}
+PLAY RECAP *********************************************************************
+localhost                  : ok=10   changed=1    unreachable=0    failed=1
+=== ADO Bootstrap Recap ===
+`;
+
 const GEN_FAILED_LOG = `Writing preflight JSON
 TASK [bootstrap_generate_env_vars : Generate env] ***
 ok: [localhost]
@@ -81,7 +97,14 @@ test.beforeEach(async () => {
 });
 
 let counter = 0;
-function writeForm({ aap = true, env = 'e2efocus', apiHost = 'https://api.ocp-a.example.test:6443' } = {}) {
+function writeForm({
+  aap = true,
+  env = 'e2efocus',
+  apiHost = 'https://api.ocp-a.example.test:6443',
+  autoPush = false,
+  gitUrl = 'https://gitlab.example.test/bootstrap-sample.git',
+  gitBranch = 'main'
+} = {}) {
   const form = JSON.parse(JSON.stringify(baseFixture));
   Object.assign(form, {
     environment: env,
@@ -89,8 +112,20 @@ function writeForm({ aap = true, env = 'e2efocus', apiHost = 'https://api.ocp-a.
     component_apps: { openshift: [] },
     component_options: { openshift: ['console_banner'] },
     component_config: {},
-    aap: { ...baseFixture.aap, enabled: aap },
-    git: { auto_push: false, vars_only: false, branch: 'main' },
+    aap: {
+      ...baseFixture.aap,
+      enabled: aap,
+      git_url: gitUrl,
+      git_branch: gitBranch
+    },
+    git: {
+      auto_push: autoPush,
+      vars_only: false,
+      branch: gitBranch,
+      url: gitUrl,
+      // HTTPS auto-push requires a PAT so Review & Validate can Continue.
+      ...(autoPush ? { token: 'CANARY-fake-e2e-git-token' } : {})
+    },
     openshift: {
       api_host: apiHost,
       token: 'CANARY-fake-e2e-token',
@@ -247,6 +282,81 @@ test('real console: failed Workflow Progress (No AAP)', async ({ page }) => {
   await expect(page.getByTestId('prior-run-notice')).toHaveCount(0);
   await assertNoInternalWorkflowScroll(page);
   await shotWorkflow(page, 'workflow-progress-failed.png');
+});
+
+test('real console: Without AAP Git Complete survives generation → playbooks', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(VIEWPORT);
+  const form = writeForm({
+    aap: false,
+    env: 'e2egit',
+    autoPush: true,
+    gitBranch: 'summit-connect'
+  });
+  await routePlan(page, form);
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await importFile(page, form);
+  await toStep6ConfigureOpenShift(page);
+
+  await harness.control('logs', { text: GEN_PUSH_OK_LOG });
+  await runButton(page).click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(1);
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+  await expect(workflow(page).getByTestId('workflow-progress-badge')).toContainText(/Complete/i, {
+    timeout: 20_000
+  });
+  const gitStage = () => workflow(page).locator('.ado-workflow-item, .ado-workflow-row, li').filter({
+    hasText: /Pushing Bootstrap repository to Git/i
+  }).first();
+  await expect(gitStage()).toBeVisible({ timeout: 10_000 });
+  await expect(gitStage()).toContainText(/Complete/i);
+  await expect(gitStage()).not.toContainText(/Not verified|Pending|Skipped/i);
+
+  const runPlaybooks = page.locator('#assistant-run-bootstrap');
+  await expect(runPlaybooks).toContainText(/Run Selected Playbooks/i, { timeout: 20_000 });
+  // Start playbooks first, then replace logs — keeps generation push evidence in-session
+  // until the playbook operation is accepted.
+  await runPlaybooks.click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(2);
+  await harness.control('logs', { text: PLAYBOOK_RUNNING_LOG });
+  await expect(workflow(page)).toContainText(/Execut(?:e|ing) selected playbooks/i);
+  // Session summary must keep the verified Git stage Completed.
+  await expect(gitStage()).toBeVisible({ timeout: 15_000 });
+  await expect(gitStage()).toContainText(/Complete/i);
+  await expect(workflow(page)).not.toContainText(/Not verified/i);
+
+  await harness.control('logs', { text: PLAYBOOK_SUCCESS_LOG });
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+  await page.waitForTimeout(1200);
+  await expect(gitStage()).toContainText(/Complete/i);
+  await expect(workflow(page)).not.toContainText(/Not verified/i);
+  await shotWorkflow(page, 'workflow-progress-git-complete-after-playbooks.png');
+});
+
+test('real console: auto-push off shows Skipped; push failure shows Failed', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(VIEWPORT);
+
+  const skippedForm = writeForm({ aap: false, env: 'e2egitskip', autoPush: false });
+  await startNoAapBootstrap(page, { form: skippedForm, logText: GEN_COMPLETE_LOG });
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+  await expect(workflow(page).getByTestId('workflow-progress-badge')).toContainText(/Complete/i, {
+    timeout: 20_000
+  });
+  await expect(workflow(page)).toContainText(/Pushing Bootstrap repository to Git/i);
+  await expect(workflow(page)).toContainText(/Skipped/i);
+  await expect(workflow(page)).not.toContainText(/Not verified/i);
+
+  await harness.control('reset');
+  const failForm = writeForm({ aap: false, env: 'e2egitfail', autoPush: true });
+  await startNoAapBootstrap(page, { form: failForm, logText: GEN_PUSH_FAIL_LOG });
+  await harness.control('outcome', { outcome: 'failed', exitCode: 2 });
+  await expect(workflow(page).getByTestId('workflow-progress-badge')).toContainText(/Failed/i, {
+    timeout: 20_000
+  });
+  await expect(workflow(page)).toContainText(/Pushing Bootstrap repository to Git/i);
+  await expect(workflow(page)).toContainText(/Failed/i);
+  await expect(workflow(page)).not.toContainText(/Not verified/i);
 });
 
 test('real console: playbook rerun shows execution-only stages', async ({ page }) => {

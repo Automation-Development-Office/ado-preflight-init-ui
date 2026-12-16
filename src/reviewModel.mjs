@@ -11,6 +11,7 @@ import {
 } from './openshiftConfigureFlow.mjs';
 import { componentReadiness } from './componentReadiness.mjs';
 import { displayName } from './displayNames.mjs';
+import { rhbkDbPasswordReviewSummary } from './rhbkDbCredentials.mjs';
 
 const GROUPS = ['openshift', 'rhel', 'patching', 'aws', 'provision', 'satellite'];
 const SECRET_RE = /pass(word|phrase)?|token|secret|private_?key|credential|api_?key/i;
@@ -34,7 +35,7 @@ function formatValue(key, value) {
   return s.length > 40 ? `${s.slice(0, 37)}...` : s;
 }
 
-function summarizeConfig(cfg, extraOptions = []) {
+function summarizeConfig(cfg, extraOptions = [], { componentId } = {}) {
   const parts = [];
   if (cfg && typeof cfg === 'object' && !Array.isArray(cfg)) {
     const scalars = Object.entries(cfg).filter(([, v]) => v == null || ['string', 'number', 'boolean'].includes(typeof v));
@@ -42,10 +43,19 @@ function summarizeConfig(cfg, extraOptions = []) {
     scalars.sort((a, b) => rank(a) - rank(b));
     for (const [k, v] of scalars) {
       const secret = SECRET_RE.test(k);
+      // RHBK db_password: show Automatically managed vs Custom — never treat blank as missing.
+      if (componentId === 'rhbk' && (k === 'db_password' || k === 'rhbk_db_password')) continue;
       if (!secret && (v === '' || v == null || v === false)) continue;
       parts.push(`${k}: ${formatValue(k, v)}`);
       if (parts.length >= MAX_SUMMARY) break;
     }
+  }
+  if (componentId === 'rhbk') {
+    const dbSummary = rhbkDbPasswordReviewSummary({
+      component_config: { rhbk: cfg },
+      component_options: { rhbk: extraOptions }
+    });
+    if (dbSummary) parts.push(dbSummary);
   }
   if (extraOptions.length) parts.push(`options: ${extraOptions.join(', ')}`);
   return parts.join('; ');
@@ -101,7 +111,7 @@ export function buildReviewModel({ data, payload, bootstrapStatus = 'idle', vali
   const makeApp = (id, platform) => ({
     id, kind: 'app', label: labelFor(id), category: categoryForComponent(id), platform,
     description: describe('app', id, platform), validation: '', validationMessage: '',
-    configSummary: summarizeConfig(config[id], list(options[id]))
+    configSummary: summarizeConfig(config[id], list(options[id]), { componentId: id })
   });
 
   GROUPS.forEach(group => {

@@ -110,7 +110,9 @@ function missingGrafana(data) {
 function missingRhbk(data) {
   const r = cfg(data, 'rhbk');
   const missing = [];
-  const standalone = !!r.standalone;
+  const opts = Array.isArray(data?.component_options?.rhbk) ? data.component_options.rhbk : [];
+  const standalone = !!r.standalone || opts.includes('standalone');
+  // Database password is Quay-style auto-managed when blank — never required here.
   if (standalone) {
     pushMissing(missing, 'Standalone admin password', filled(r.standalone_admin_password));
   } else {

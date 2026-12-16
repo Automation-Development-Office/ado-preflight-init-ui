@@ -924,15 +924,16 @@ export function markWorkflowRows(rows, logText, status, opts = {}) {
         : state === 'failed'
           ? 'Failed'
           : 'Pending';
-    // Finished workflows: Git without push evidence is Not verified, never Pending.
+    // Git without push evidence stays Pending. Authoritative session outcomes
+    // (Complete / Skipped / Failed) are applied via applySessionGitOutcomeToRows —
+    // never invent "Not verified" as a terminal status.
     if (
       row.id === 'bs-git'
       && state === 'pending'
       && (complete || failed || playbookActive)
       && !simulation
     ) {
-      state = 'skipped';
-      statusLabel = 'Not verified';
+      statusLabel = 'Pending';
     }
     let detail = row.detail;
     if (state === 'running' && currentTaskInfo.task && row.id === currentId) {

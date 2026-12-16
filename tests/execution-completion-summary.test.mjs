@@ -42,20 +42,21 @@ test('success completion summary includes playbook recaps without disclaimer clu
     duration: '40 seconds',
     exitCode: 0,
     status: 'complete',
-    gitPush: 'not-verified',
+    gitPush: 'pending',
     notes: []
   });
   assert.equal(summary.heading, 'SUCCESS');
   assert.equal(summary.totals.passed, 3);
   assert.equal(summary.totals.failed, 0);
   assert.equal(summary.totals.changedTasks, 8);
-  assert.equal(summary.gitPushLabel, 'Not verified');
+  assert.equal(summary.gitPushLabel, 'Pending');
   const text = formatExecutionCompletionSummaryText(summary);
   assert.match(text, /ADO EXECUTION COMPLETED SUCCESSFULLY|ADO EXECUTION SUCCESS/);
   assert.match(text, /\[PASS\] Configure Console Banner/);
   assert.match(text, /Tasks changed:\s+8/);
-  // Skipped / not-verified Git stays in Workflow Progress — not completion text.
-  assert.doesNotMatch(text, /Git push:\s+Not verified/);
+  // Pending Git stays in Workflow Progress — not completion text.
+  assert.doesNotMatch(text, /Git push:\s+Pending/);
+  assert.doesNotMatch(text, /Not verified/);
   assert.doesNotMatch(text, /NFS sample PVC validation was not requested/);
   assert.match(text, /\[exit code 0\]/);
   const panel = buildExecutionResultsPanelModel(summary);
@@ -145,7 +146,7 @@ test('failed and partial completion headings + evidence files for review', () =>
     duration: '35 seconds',
     exitCode: 2,
     status: 'failed',
-    gitPush: 'not-verified',
+    gitPush: 'pending',
     notes: ['Exit code 0 is not claimed; NFS CSI failed after two playbooks passed.']
   });
   assert.equal(partial.heading, 'PARTIAL SUCCESS');
@@ -235,7 +236,7 @@ test('finished No-AAP run does not leave Git Pending', () => {
   const git = rows.find((r) => r.id === 'bs-git');
   assert.ok(git);
   assert.notEqual(git.statusLabel, 'Pending');
-  assert.ok(git.state === 'skipped' || git.statusLabel === 'Skipped' || git.statusLabel === 'Not verified');
+  assert.ok(git.state === 'skipped' || git.statusLabel === 'Skipped');
   const badge = resolveWorkflowProgressBadge({
     rows,
     bootstrapStatus: 'complete',

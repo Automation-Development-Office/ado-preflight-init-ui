@@ -44,6 +44,14 @@ import {
   logHasExecutionCompletionSummary
 } from './executionCompletionSummary.mjs';
 import {
+  applySessionGitOutcomeToRows,
+  deriveSessionGitOutcome,
+  gitOutcomeToCompletionToken,
+  mergeGitIntoWorkflowSnapshot,
+  sessionGitOutcomeMatches,
+  sessionGitScope
+} from './sessionGitOutcome.mjs';
+import {
   applyBannerStateStepOptions,
   bannerActionHelp,
   normalizeBannerState
@@ -123,6 +131,7 @@ import {
   validateOpenShiftOauthSettings,
   validateRhbkClientReferences
 } from './rhbkClients.mjs';
+import { rhbkDbCredentialStatus } from './rhbkDbCredentials.mjs';
 import {
   GIT_FORM_DEFAULTS,
   applyImportedGitFlags,
@@ -2409,6 +2418,11 @@ const defaults = {
       cert_manager: false,
       admin_user: 'admin',
       admin_password: '',
+      // Quay-style DB credentials: blank = automatically managed (reuse Secret / generate once).
+      // Never reuse admin_password as the database password.
+      db_user: 'keycloak',
+      db_password: '',
+      postgres_storage_size: '',
       tls_crt: '',
       tls_key: '',
       ocp_rhbk_issuer_kind: 'ClusterIssuer',
@@ -3625,6 +3639,39 @@ function App() {
   const [workflowPanelOpen, setWorkflowPanelOpen] = useState(true);
   /** Frozen Workflow Progress after a run finishes — never reset to 0% on completion alone. */
   const [workflowProgressSnapshot, setWorkflowProgressSnapshot] = useState(null);
+  /**
+   * Authoritative Git push outcome for this execution session (fingerprint + repo + branch).
+   * Survives playbook-only log buffers so Workflow Progress keeps Complete after generation.
+   * Ref mirrors state so playbook dispatch cannot lose Complete across a render race.
+   */
+  const [sessionGitOutcome, setSessionGitOutcomeState] = useState(null);
+  const sessionGitOutcomeRef = useRef(null);
+  const setSessionGitOutcome = useCallback((update) => {
+    setSessionGitOutcomeState((prev) => {
+      let next = typeof update === 'function' ? update(prev) : update;
+      // Central guard: never demote verified Complete/Failed to Pending/Running.
+      // Explicit regeneration uses detail "Pending — regeneration required".
+      const regen = next && /regeneration required/i.test(String(next.detail || ''));
+      if (
+        prev
+        && (prev.outcome === 'complete' || prev.outcome === 'failed')
+        && next
+        && (next.outcome === 'pending' || next.outcome === 'running')
+        && !regen
+      ) {
+        next = {
+          ...prev,
+          fingerprintDigest: next.fingerprintDigest || prev.fingerprintDigest,
+          repoUrl: next.repoUrl || prev.repoUrl,
+          branch: next.branch || prev.branch,
+          environment: next.environment || prev.environment,
+          generationRunId: next.generationRunId || prev.generationRunId
+        };
+      }
+      sessionGitOutcomeRef.current = next;
+      return next;
+    });
+  }, []);
   const [deployStatus, setDeployStatus] = useState('idle');
   const [deployRuntime, setDeployRuntime] = useState('');
   const [showRawOutput, setShowRawOutput] = useState(false);
@@ -3727,10 +3774,16 @@ function App() {
   const [ocpPingResult, setOcpPingResult] = useState(null); // compact rows from connection test
   const [ocpGenerateTokenOpen, setOcpGenerateTokenOpen] = useState(false);
   const [ocpGeneratedTokenExpiry, setOcpGeneratedTokenExpiry] = useState('');
+  /**
+   * After Generate API Token: '' | 'pending' | 'failed'.
+   * Token creation alone never implies authentication — validation must succeed separately.
+   */
+  const [ocpAutoValidateState, setOcpAutoValidateState] = useState('');
   const ocpPingReqRef = useRef(0);
   const ocpPingFingerprintRef = useRef('');
   /** After Generate API Token succeeds, ping once the new token is in form state. */
   const ocpDeferPingAfterGenerateRef = useRef(false);
+  const ocpAutoValidatePendingRef = useRef(false);
   /** Read-only Install AAP existing-install discovery (never auto-deletes). */
   const [aapInstallDiscovery, setAapInstallDiscovery] = useState({
     busy: false,
@@ -3947,6 +4000,8 @@ function App() {
     setOcpPingStatus('');
     setOcpPingMessage('');
     setOcpPingResult(null);
+    setOcpAutoValidateState('');
+    ocpAutoValidatePendingRef.current = false;
   };
 
   const currentOpenShiftConnectionFingerprint = () => openshiftConnectionFingerprint({
@@ -5579,7 +5634,50 @@ function App() {
         playbooksExecutedOnce
       }
     );
-    if (!rows.some((row) => row.state === 'done' || row.state === 'failed')) return undefined;
+    const derivedGit = deriveSessionGitOutcome({
+      previous: sessionGitOutcome,
+      logText,
+      bootstrapStatus,
+      playbookExecutionStatus,
+      gitAutoPush: data.git?.auto_push === true,
+      gitUrl: data.aap?.git_url || data.git?.url || '',
+      gitBranch: data.aap?.git_branch || data.git?.branch || 'main',
+      fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
+        || lastBootstrapResult?.fingerprintDigest
+        || null,
+      environment: data.environment || data.env || null,
+      generationRunId: workflowSnapshotGenerationRunId({
+        playbookExecutionStatus,
+        playbooksExecutedOnce,
+        bootstrapRunMeta,
+        lastBootstrapResult
+      })
+    });
+    // Prefer log/session Complete; also promote when live rows already marked Git done.
+    const gitLiveDone = rows.find((row) => row.id === 'bs-git' && row.state === 'done');
+    const freezeGit = gitLiveDone && derivedGit.outcome !== 'failed'
+      ? {
+        ...derivedGit,
+        outcome: 'complete',
+        detail: derivedGit.detail || gitLiveDone.detail || '',
+        completedAt: derivedGit.completedAt || new Date().toISOString()
+      }
+      : derivedGit;
+    if (
+      freezeGit
+      && (
+        !sessionGitOutcome
+        || sessionGitOutcome.outcome !== freezeGit.outcome
+        || sessionGitOutcome.commitSha !== freezeGit.commitSha
+        || sessionGitOutcome.detail !== freezeGit.detail
+      )
+    ) {
+      setSessionGitOutcome(freezeGit);
+    }
+    const rowsWithGit = applySessionGitOutcomeToRows(rows, freezeGit, {
+      executionPhase: freezePhase
+    });
+    if (!rowsWithGit.some((row) => row.state === 'done' || row.state === 'failed')) return undefined;
     const identity = workflowSnapshotIdentity({
       fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
         || lastBootstrapResult?.fingerprintDigest
@@ -5593,17 +5691,22 @@ function App() {
         lastBootstrapResult
       })
     });
-    const frozen = freezeWorkflowSnapshot(rows, identity);
+    const frozen = freezeWorkflowSnapshot(rowsWithGit, identity);
     setWorkflowProgressSnapshot((prev) => {
+      const merged = mergeGitIntoWorkflowSnapshot(prev, frozen.rows || frozen);
+      const withIdentity = Array.isArray(merged)
+        ? freezeWorkflowSnapshot(merged, identity)
+        : { ...merged, identity: merged.identity || identity };
       const prevRows = Array.isArray(prev) ? prev : prev?.rows;
-      const nextRows = frozen.rows || frozen;
+      const nextRows = withIdentity.rows || withIdentity;
       if (prevRows && nextRows && prevRows.length === nextRows.length
-        && prev?.identity?.fingerprintDigest === frozen.identity?.fingerprintDigest
+        && prev?.identity?.fingerprintDigest === withIdentity.identity?.fingerprintDigest
         && prevRows.every((row, i) => row.id === nextRows[i].id && row.state === nextRows[i].state
-          && row.percent === nextRows[i].percent)) {
+          && row.percent === nextRows[i].percent
+          && row.statusLabel === nextRows[i].statusLabel)) {
         return prev;
       }
-      return frozen;
+      return withIdentity;
     });
     return undefined;
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -5616,10 +5719,113 @@ function App() {
     preview,
     simulationMode,
     componentPlan,
+    sessionGitOutcome,
     data.aap?.enabled,
     data.environment,
     data.git?.vars_only,
     data.git?.auto_push
+  ]);
+
+  // Authoritative Git outcome for this session — survives playbook-only log buffers.
+  useEffect(() => {
+    if (simulationMode) return undefined;
+    const fingerprintDigest = bootstrapRunMeta?.fingerprintDigest
+      || lastBootstrapResult?.fingerprintDigest
+      || null;
+    const gitUrl = data.aap?.git_url || data.git?.url || '';
+    const gitBranch = data.aap?.git_branch || data.git?.branch || 'main';
+    const environment = data.environment || data.env || null;
+    const scope = sessionGitScope({
+      fingerprintDigest,
+      repoUrl: gitUrl,
+      branch: gitBranch,
+      environment
+    });
+    // Invalidate only when the draft is stale AND we are not mid playbook session.
+    // Playbook dispatch often surfaces a draft-divergence banner; that must not
+    // erase a verified generation Git push from the session summary.
+    const playbookSessionActive = playbookExecutionStatus === 'running'
+      || playbookExecutionStatus === 'complete'
+      || playbookExecutionStatus === 'failed'
+      || playbooksExecutedOnce === true;
+    const configChangedRequiresRegen = Boolean(
+      bootstrapConfigStale
+      && !playbookSessionActive
+      && sessionGitOutcome
+      && (sessionGitOutcome.outcome === 'complete' || sessionGitOutcome.outcome === 'failed'
+        || sessionGitOutcome.outcome === 'skipped')
+    );
+    const next = deriveSessionGitOutcome({
+      previous: sessionGitOutcome,
+      logText: `${events || ''}\n${preview || ''}`,
+      bootstrapStatus,
+      playbookExecutionStatus,
+      gitAutoPush: data.git?.auto_push === true,
+      gitUrl,
+      gitBranch,
+      fingerprintDigest,
+      environment,
+      generationRunId: workflowSnapshotGenerationRunId({
+        playbookExecutionStatus,
+        playbooksExecutedOnce,
+        bootstrapRunMeta,
+        lastBootstrapResult
+      }),
+      configChangedRequiresRegen
+    });
+    setSessionGitOutcome((prev) => {
+      if (!prev) return next;
+      if (
+        prev.outcome === next.outcome
+        && prev.fingerprintDigest === next.fingerprintDigest
+        && prev.repoUrl === next.repoUrl
+        && prev.branch === next.branch
+        && prev.detail === next.detail
+        && prev.commitSha === next.commitSha
+        && prev.failureDetail === next.failureDetail
+      ) {
+        return prev;
+      }
+      // Never demote a verified Complete/Failed to Pending/Running when the
+      // current operation's log buffer no longer contains push evidence.
+      if (
+        (prev.outcome === 'complete' || prev.outcome === 'failed')
+        && (next.outcome === 'pending' || next.outcome === 'running' || next.outcome === 'skipped')
+        && !configChangedRequiresRegen
+        && data.git?.auto_push === true
+      ) {
+        return {
+          ...prev,
+          fingerprintDigest: next.fingerprintDigest || prev.fingerprintDigest,
+          repoUrl: next.repoUrl || prev.repoUrl,
+          branch: next.branch || prev.branch,
+          environment: next.environment || prev.environment,
+          generationRunId: next.generationRunId || prev.generationRunId
+        };
+      }
+      return next;
+    });
+    return undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    bootstrapStatus,
+    playbookExecutionStatus,
+    playbooksExecutedOnce,
+    events,
+    preview,
+    simulationMode,
+    data.git?.auto_push,
+    data.git?.url,
+    data.git?.branch,
+    data.aap?.git_url,
+    data.aap?.git_branch,
+    data.environment,
+    data.env,
+    bootstrapRunMeta?.fingerprintDigest,
+    bootstrapRunMeta?.runId,
+    lastBootstrapResult?.fingerprintDigest,
+    lastBootstrapResult?.runId,
+    bootstrapConfigStale
   ]);
 
   // Drop a frozen snapshot when env / cluster / config identity disagree —
@@ -5627,23 +5833,23 @@ function App() {
   // Only clear when both sides have a value and they differ (avoid wiping when
   // fingerprint arrives after freeze).
   useEffect(() => {
+    const current = workflowSnapshotIdentity({
+      fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
+        || lastBootstrapResult?.fingerprintDigest
+        || null,
+      environment: data.environment || data.env || null,
+      apiHost: data.openshift?.api_host || data.openshift?.host || null,
+      runId: workflowSnapshotGenerationRunId({
+        playbookExecutionStatus,
+        playbooksExecutedOnce,
+        bootstrapRunMeta,
+        lastBootstrapResult
+      })
+    });
     setWorkflowProgressSnapshot((prev) => {
       if (!prev) return prev;
       if (Array.isArray(prev)) return null;
       const frozen = workflowSnapshotIdentity(prev.identity || {});
-      const current = workflowSnapshotIdentity({
-        fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
-          || lastBootstrapResult?.fingerprintDigest
-          || null,
-        environment: data.environment || data.env || null,
-        apiHost: data.openshift?.api_host || data.openshift?.host || null,
-        runId: workflowSnapshotGenerationRunId({
-          playbookExecutionStatus,
-          playbooksExecutedOnce,
-          bootstrapRunMeta,
-          lastBootstrapResult
-        })
-      });
       if (frozen.environment && current.environment && frozen.environment !== current.environment) {
         return null;
       }
@@ -5661,6 +5867,44 @@ function App() {
         return null;
       }
       return prev;
+    });
+    setSessionGitOutcome((prev) => {
+      if (!prev) return prev;
+      const scope = sessionGitScope({
+        fingerprintDigest: current.fingerprintDigest,
+        repoUrl: data.aap?.git_url || data.git?.url || '',
+        branch: data.aap?.git_branch || data.git?.branch || 'main',
+        environment: data.environment || data.env || null
+      });
+      if (sessionGitOutcomeMatches(prev, scope)) {
+        // Fill in fingerprint/repo when they arrive after the push was recorded.
+        if (
+          (!prev.fingerprintDigest && scope.fingerprintDigest)
+          || (!prev.repoUrl && scope.repoUrl)
+        ) {
+          return { ...prev, ...scope, fingerprintDigest: scope.fingerprintDigest || prev.fingerprintDigest };
+        }
+        return prev;
+      }
+      // Never wipe a verified push while local playbooks are running/finished in-session.
+      if (
+        prev.outcome === 'complete'
+        || prev.outcome === 'failed'
+        || playbookExecutionStatus === 'running'
+        || playbooksExecutedOnce
+      ) {
+        return prev;
+      }
+      if (!bootstrapConfigStale) return prev;
+      return deriveSessionGitOutcome({
+        previous: prev,
+        gitAutoPush: data.git?.auto_push === true,
+        gitUrl: scope.repoUrl || prev.repoUrl || '',
+        gitBranch: scope.branch || prev.branch || 'main',
+        fingerprintDigest: scope.fingerprintDigest || prev.fingerprintDigest,
+        environment: scope.environment || prev.environment,
+        configChangedRequiresRegen: true
+      });
     });
   }, [
     data.environment,
@@ -6540,6 +6784,12 @@ function App() {
     }
   };
 
+  const finishOcpAutoValidate = (ok) => {
+    if (!ocpAutoValidatePendingRef.current) return;
+    ocpAutoValidatePendingRef.current = false;
+    setOcpAutoValidateState(ok ? '' : 'failed');
+  };
+
   const pingOpenShiftCluster = async () => {
     const requestFingerprint = currentOpenShiftConnectionFingerprint();
     const reqId = ++ocpPingReqRef.current;
@@ -6570,9 +6820,11 @@ function App() {
         if (payload.ok) {
           setOcpPingStatus('success');
           setOcpPingMessage(payload.summary || 'Connection successful');
+          finishOcpAutoValidate(true);
         } else {
           setOcpPingStatus('error');
           setOcpPingMessage(payload.summary || payload.error || 'Connection failed');
+          finishOcpAutoValidate(false);
         }
         return;
       }
@@ -6586,6 +6838,7 @@ function App() {
             ? ` — ${payload.openshiftVersion || payload.gitVersion}`
             : ''}`
       );
+      finishOcpAutoValidate(true);
     } catch (err) {
       if (reqId !== ocpPingReqRef.current
         || requestFingerprint !== currentOpenShiftConnectionFingerprint()) {
@@ -6594,6 +6847,7 @@ function App() {
       setOcpPingStatus('error');
       setOcpPingMessage(`Failed: ${err.message}`);
       setOcpPingResult(null);
+      finishOcpAutoValidate(false);
     } finally {
       if (reqId === ocpPingReqRef.current) {
         setOcpPingBusy(false);
@@ -11728,7 +11982,12 @@ function App() {
     bootstrapPollOwnerRef.current = 'submit';
     const runGeneration = bootstrapRunGenerationRef.current + 1;
     bootstrapRunGenerationRef.current = runGeneration;
-    setBootstrapStatus('running');
+    // Playbook-only dispatch is a new operation inside the same session: keep
+    // generation bootstrapStatus (Complete) so Workflow Progress stays on the
+    // session plan (including Git) instead of collapsing to playbooks-only.
+    if (!runComponents) {
+      setBootstrapStatus('running');
+    }
     setBootstrapSubmitLock(false);
     setBootstrapRuntime('');
     setBootstrapStallWarning('');
@@ -11768,11 +12027,23 @@ function App() {
       mode: runMode
     });
     // Drop prior-run exitCode / failure so FAILURES DETECTED cannot leak into Running.
-    setLastBootstrapResult(freshRunningBootstrapResult({
-      fingerprintDigest: clientFingerprint,
-      mode: runMode,
-      startedAt: runStartedAt
-    }));
+    // Playbook-only dispatch must keep the generation runId so session Git / Workflow
+    // Progress snapshots still match (Without AAP generation → component execution).
+    setLastBootstrapResult((prev) => {
+      const fresh = freshRunningBootstrapResult({
+        fingerprintDigest: clientFingerprint || prev?.fingerprintDigest || null,
+        mode: runMode,
+        startedAt: runStartedAt
+      });
+      if (!runComponents) return fresh;
+      const generationRunId = prev?.generationRunId || prev?.runId || bootstrapRunMeta?.runId || null;
+      return {
+        ...fresh,
+        runId: generationRunId,
+        generationRunId,
+        fingerprintDigest: clientFingerprint || prev?.fingerprintDigest || fresh.fingerprintDigest
+      };
+    });
     setComponentRunError('');
     beginArtifactSession(startPayload, {
       simulation: simulationMode || generateOnly,
@@ -11821,7 +12092,11 @@ function App() {
       if (bootstrapPollOwnerRef.current === 'submit') {
         bootstrapPollOwnerRef.current = null;
       }
-      setBootstrapStatus(status);
+      // Playbook finishes update playbookExecutionStatus only — do not overwrite
+      // the generation bootstrapStatus that anchors the session Git summary.
+      if (!runComponents) {
+        setBootstrapStatus(status);
+      }
       // Owned finish: keep legacy Complete / Run Bootstrap (do not demote to Ready via stale).
       if (
         status === BOOTSTRAP_STATUS.complete
@@ -11899,26 +12174,50 @@ function App() {
           playbooksExecutedOnce: runComponents || playbooksExecutedOnce
         }
       );
+      const snapFingerprint = clientFingerprint
+        || bootstrapRunMeta?.fingerprintDigest
+        || null;
+      const snapGenerationRunId = workflowSnapshotGenerationRunId({
+        playbookExecutionStatus: runComponents ? 'running' : playbookExecutionStatus,
+        playbooksExecutedOnce: runComponents || playbooksExecutedOnce,
+        bootstrapRunMeta,
+        lastBootstrapResult: runComponents
+          ? lastBootstrapResult
+          : { runId: bootstrapRunMeta?.runId || lastBootstrapResult?.runId || null }
+      });
+      const snapGit = deriveSessionGitOutcome({
+        previous: sessionGitOutcome,
+        logText: snapLog,
+        bootstrapStatus: runComponents ? bootstrapStatus : status,
+        playbookExecutionStatus: runComponents
+          ? (status === 'complete' ? 'complete' : (status === 'failed' ? 'failed' : 'running'))
+          : playbookExecutionStatus,
+        gitAutoPush: data.git?.auto_push === true,
+        gitUrl: data.aap?.git_url || data.git?.url || '',
+        gitBranch: data.aap?.git_branch || data.git?.branch || 'main',
+        fingerprintDigest: snapFingerprint,
+        environment: data.environment || data.env || null,
+        generationRunId: snapGenerationRunId
+      });
+      setSessionGitOutcome(snapGit);
       if (
         ['complete', 'failed', 'interrupted'].includes(status)
         && snapRows.some((row) => row.state === 'done' || row.state === 'failed')
       ) {
-        setWorkflowProgressSnapshot(freezeWorkflowSnapshot(snapRows, workflowSnapshotIdentity({
-          fingerprintDigest: clientFingerprint
-            || bootstrapRunMeta?.fingerprintDigest
-            || null,
+        const snapIdentity = workflowSnapshotIdentity({
+          fingerprintDigest: snapFingerprint,
           environment: data.environment || data.env || null,
           apiHost: data.openshift?.api_host || data.openshift?.host || null,
-          runId: workflowSnapshotGenerationRunId({
-            playbookExecutionStatus: runComponents ? 'running' : playbookExecutionStatus,
-            playbooksExecutedOnce: runComponents || playbooksExecutedOnce,
-            bootstrapRunMeta,
-            // Generation finish: prefer this run's id. Playbook finish: keep prior generation id.
-            lastBootstrapResult: runComponents
-              ? lastBootstrapResult
-              : { runId: bootstrapRunMeta?.runId || lastBootstrapResult?.runId || null }
-          })
-        })));
+          runId: snapGenerationRunId
+        });
+        const rowsForFreeze = applySessionGitOutcomeToRows(snapRows, snapGit, {
+          executionPhase: snapPhase
+        });
+        setWorkflowProgressSnapshot((prev) => {
+          const merged = mergeGitIntoWorkflowSnapshot(prev, rowsForFreeze);
+          const mergedRows = Array.isArray(merged) ? merged : (merged.rows || rowsForFreeze);
+          return freezeWorkflowSnapshot(mergedRows, snapIdentity);
+        });
       }
       if (runComponents) {
         setPlaybooksExecutedOnce(true);
@@ -11944,13 +12243,10 @@ function App() {
           setPreview((prev) => {
             const base = String(prev || '');
             if (logHasExecutionCompletionSummary(base)) return base;
-            const gitRow = snapRows.find((row) => row.id === 'bs-git');
-            const gitPush = gitRow?.state === 'done' ? 'complete'
-              : gitRow?.statusLabel === 'Skipped' || gitRow?.gitOutcome === 'skipped' ? 'skipped'
-                : gitRow?.statusLabel === 'Not verified' ? 'not-verified'
-                  : (data.git?.auto_push === true ? 'not-verified' : 'skipped');
+            const gitPush = gitOutcomeToCompletionToken(snapGit?.outcome)
+              || (data.git?.auto_push === true ? 'pending' : 'skipped');
             // Do not add disclaimer notes for optional unchecked actions (NFS sample PVC)
-            // or routine Git skipped/not-verified — Git status lives in Workflow Progress.
+            // or routine Git skipped/pending — Git status lives in Workflow Progress.
             return appendExecutionCompletionSummary(base, {
               operation: preferredOperation === 'configure-openshift'
                 ? 'Configure OpenShift'
@@ -15042,6 +15338,7 @@ replace: console=tty0`}</pre>
     const showInstall = rhbkShowsInstall(selected);
     const showStandalone = rhbkShowsStandalone(selected);
     const showExistingConnection = rhbkShowsExistingConnection(selected);
+    const rhbkDbStatus = rhbkDbCredentialStatus(data);
     // Default TLS: cert-manager component selected → cert_manager; else edge.
     // Explicit edge / cert_manager / manual from the form always wins.
     const storedRhbkTls = String(data.component_config?.rhbk?.tls_mode || '').trim().toLowerCase();
@@ -15077,7 +15374,41 @@ replace: console=tty0`}</pre>
           {renderTextField('Replicas', 'component_config.rhbk.replicas', 'number')}
           {renderTextField('Realm', 'component_config.rhbk.realm', 'text', rhbkHelp.realm)}
           {renderTextField('Admin user', 'component_config.rhbk.admin_user', 'text')}
-          {renderTextField('Admin password', 'component_config.rhbk.admin_password', 'password', 'Keycloak bootstrap admin password for the OpenShift install. Stored in vault_rhbk.yml.')}
+          {renderTextField('Admin password', 'component_config.rhbk.admin_password', 'password', 'Keycloak bootstrap admin password for the OpenShift install. Stored in vault_rhbk.yml. Required for a standard fresh installation.')}
+          <GridItem span={12}>
+            <FormGroup label="Database password">
+              <div style={{ color: mutedTextColor, fontSize: '13px' }} data-testid="rhbk-db-password-status">
+                {rhbkDbStatus.reviewLabel}
+                {rhbkDbStatus.mode === 'auto'
+                  ? ' — ADO reuses the existing Keycloak database Secret when present, or generates a strong password once on a fresh install. It is never the admin password. Override under Advanced settings only when you need a custom value.'
+                  : ' — Custom password from Advanced settings. Stored in vault_rhbk.yml when set.'}
+              </div>
+            </FormGroup>
+          </GridItem>
+          <GridItem span={12}>
+            <ExpandableSection toggleText="Advanced database settings" style={{ marginTop: 4 }}>
+              <Grid hasGutter>
+                {renderTextField(
+                  'Database username',
+                  'component_config.rhbk.db_user',
+                  'text',
+                  'PostgreSQL username for Keycloak (default keycloak).'
+                )}
+                {renderTextField(
+                  'Custom database password',
+                  'component_config.rhbk.db_password',
+                  'password',
+                  'Optional. Leave blank for automatic management. Do not reuse the Keycloak admin password. If a database already exists, a conflicting custom password stops the run instead of overwriting the Secret.'
+                )}
+                {renderTextField(
+                  'PostgreSQL storage size',
+                  'component_config.rhbk.postgres_storage_size',
+                  'text',
+                  'Optional PVC size for managed PostgreSQL (for example 10Gi). Leave blank for the collection default.'
+                )}
+              </Grid>
+            </ExpandableSection>
+          </GridItem>
           <GridItem span={12}>
             <Checkbox
               id="rhbk-event-metrics-user"
@@ -18489,25 +18820,22 @@ replace: console=tty0`}</pre>
       if (status === 'warn' || status === 'skipped') return mutedTextColor;
       return mutedTextColor;
     };
-    const verifiedLabel = ocpPingBusy
-      ? 'Testing…'
-      : ocpPingStatus === 'success'
+    const connectionVerified = ocpPingStatus === 'success';
+    const verifiedLabel = ocpPingBusy || ocpAutoValidateState === 'pending'
+      ? 'Validating…'
+      : connectionVerified
         ? 'Verified'
         : ocpPingStatus === 'error'
           ? 'Not verified'
           : 'Not tested';
+    const testButtonLabel = ocpPingBusy || ocpAutoValidateState === 'pending'
+      ? 'Validating…'
+      : connectionVerified
+        ? 'Retest connection'
+        : 'Test OpenShift Connection';
     return (
       <div style={{ marginTop: '12px' }} data-testid="ocp-connection-test">
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-          <Button
-            type="button"
-            variant="primary"
-            data-testid="ocp-test-connection"
-            isDisabled={ocpPingBusy || !canTest}
-            onClick={pingOpenShiftCluster}
-          >
-            {ocpPingBusy ? 'Testing…' : 'Test OpenShift Connection'}
-          </Button>
           <Button
             type="button"
             variant="secondary"
@@ -18515,6 +18843,15 @@ replace: console=tty0`}</pre>
             onClick={() => setOcpGenerateTokenOpen(true)}
           >
             {allowPasswordAuth ? 'Generate API Token' : 'Generate API Token from Kubeconfig'}
+          </Button>
+          <Button
+            type="button"
+            variant={connectionVerified ? 'link' : 'secondary'}
+            data-testid="ocp-test-connection"
+            isDisabled={ocpPingBusy || !canTest}
+            onClick={pingOpenShiftCluster}
+          >
+            {testButtonLabel}
           </Button>
           {(generatedTokenExpired || authLooksExpired) && (
             <span
@@ -18529,17 +18866,51 @@ replace: console=tty0`}</pre>
           )}
           <span
             className={`ado-tab-status ado-tab-status-${
-              ocpPingBusy ? 'busy'
+              ocpPingBusy || ocpAutoValidateState === 'pending' ? 'busy'
                 : ocpPingStatus === 'success' ? 'ready'
                   : ocpPingStatus === 'error' ? 'needs'
                     : 'not'
             }`}
             data-testid="ocp-connection-verified"
-            title="Optional check — configuration Ready means required fields are filled; Verified means a live connection test succeeded."
+            title="Configuration Ready means required fields are filled; Verified means a live connection test succeeded."
           >
             {verifiedLabel}
           </span>
         </div>
+        {ocpAutoValidateState === 'failed' && (
+          <div
+            role="alert"
+            data-testid="ocp-generate-validate-failed"
+            style={{
+              margin: '8px 0 0',
+              fontSize: 13,
+              color: '#c9190b',
+              display: 'flex',
+              flexWrap: 'wrap',
+              gap: 8,
+              alignItems: 'center'
+            }}
+          >
+            <span>
+              Token generated, but connection validation failed. The generated token is in the
+              form — authentication was not confirmed.
+            </span>
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              data-testid="ocp-retry-validation"
+              isDisabled={ocpPingBusy || !canTest}
+              onClick={() => {
+                setOcpAutoValidateState('pending');
+                ocpAutoValidatePendingRef.current = true;
+                pingOpenShiftCluster();
+              }}
+            >
+              Retry validation
+            </Button>
+          </div>
+        )}
         {ocpGeneratedTokenExpiry && (
           <p
             style={{ margin: '8px 0 0', fontSize: 12, color: mutedTextColor }}
@@ -18590,8 +18961,9 @@ replace: console=tty0`}</pre>
           </dl>
         )}
         <div style={{ fontSize: 12, color: mutedTextColor, marginTop: 6 }}>
-          Optional. Verify cluster connectivity and authentication before you run.
-          Required fields can be Ready without a live cluster check — useful when preparing offline.
+          Generating a token validates the connection automatically. Use Test / Retest for manually
+          pasted tokens or troubleshooting. Required fields can be Ready without a live check when
+          preparing offline.
         </div>
         <OpenShiftGenerateTokenModal
           isOpen={ocpGenerateTokenOpen}
@@ -18602,12 +18974,13 @@ replace: console=tty0`}</pre>
           featureScope={featureScope}
           onSuccess={(result) => {
             if (result?.token) {
-              // Keep masked; operator may use Show (30s remask). Auto-ping after commit.
-              // On failure the modal never calls onSuccess, so any existing form token stays.
-              // Invalidate stale connection validation until the deferred ping completes.
+              // Keep masked; auto-validate after commit. Modal never calls onSuccess on failure,
+              // so any existing form token stays until a new token is minted.
               setOcpPingStatus('');
               setOcpPingMessage('');
               setOcpPingResult(null);
+              ocpAutoValidatePendingRef.current = true;
+              setOcpAutoValidateState('pending');
               ocpDeferPingAfterGenerateRef.current = true;
               set('openshift.token', result.token);
               setShowOpenShiftToken(false);
@@ -28501,7 +28874,7 @@ ${vaultYaml}
     usingAap: data.aap?.enabled !== false,
     simulation: workflowSimulation
   });
-  const liveWorkflowRows = markWorkflowRows(
+  const liveWorkflowRowsRaw = markWorkflowRows(
     bootstrapWorkflowRows(data, {
       environment: data.environment || 'prod',
       usingAap: data.aap?.enabled !== false,
@@ -28528,6 +28901,19 @@ ${vaultYaml}
       playbookExecutionStatus: consolePlaybookStatus,
       playbooksExecutedOnce: consolePlaybooksOnce
     }
+  );
+  const authoritativeSessionGit = workflowSimulation
+    ? null
+    : (sessionGitOutcomeRef.current?.outcome === 'complete'
+      || sessionGitOutcomeRef.current?.outcome === 'failed'
+      || sessionGitOutcomeRef.current?.outcome === 'skipped'
+      || sessionGitOutcomeRef.current?.outcome === 'running'
+      ? sessionGitOutcomeRef.current
+      : sessionGitOutcome);
+  const liveWorkflowRows = applySessionGitOutcomeToRows(
+    liveWorkflowRowsRaw,
+    authoritativeSessionGit,
+    { executionPhase: workflowExecutionPhase }
   );
   const workflowSnapshotCurrentIdentity = workflowSnapshotIdentity({
     fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
@@ -28775,12 +29161,13 @@ ${vaultYaml}
       && (playbookRecapRows.length > 0 || consolePlaybooksOnce)
     ) {
       const gitRow = workflowRows.find((row) => row.id === 'bs-git');
-      const gitPush = gitRow?.state === 'done' ? 'complete'
-        : gitRow?.statusLabel === 'Skipped' || gitRow?.gitOutcome === 'skipped' ? 'skipped'
-          : gitRow?.statusLabel === 'Not verified' ? 'not-verified'
-            : (data.git?.auto_push === true ? 'not-verified' : 'skipped');
+      const gitPush = gitOutcomeToCompletionToken(sessionGitOutcome?.outcome)
+        || gitOutcomeToCompletionToken(gitRow?.sessionGitOutcome)
+        || (gitRow?.state === 'done' ? 'complete'
+          : gitRow?.statusLabel === 'Skipped' || gitRow?.gitOutcome === 'skipped' ? 'skipped'
+            : (data.git?.auto_push === true ? 'pending' : 'skipped'));
       // Presentation: no disclaimer notes for unchecked optional NFS PVC or routine Git
-      // skipped/not-verified (Workflow Progress owns Git stage status).
+      // skipped/pending (Workflow Progress owns Git stage status).
       const completion = buildExecutionCompletionSummary({
         logText: consoleWorkflowLog,
         operation: consoleSummary.selectionLabel || preferredOperation || 'ADO Bootstrap',

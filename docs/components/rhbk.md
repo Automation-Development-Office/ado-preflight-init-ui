@@ -30,6 +30,7 @@ RHBK is usually the identity provider for other components (Grafana, GitLab, Qua
 - OpenShift: OpenShift API URL and token, and the RHBK operator catalog.
 - RHEL / standalone: a RHEL host with `dnf`, Java 21 and `unzip`, and one zip source (HTTP or Satellite URL, git repository, or the bootstrap `files/` zip).
 - An admin password (or the standalone admin password in standalone mode).
+- Database credentials are automatically managed for OpenShift installs (reuse existing `keycloak-db-secret` or generate once). Optional custom database username/password and PostgreSQL storage size live under Advanced database settings. Do not reuse the admin password as the database password.
 
 <!-- generated:begin required-fields -->
 ## Required fields
@@ -74,6 +75,9 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Admin user | `component_config.rhbk.admin_user` | `admin` | No | — |
 | Admin password | `component_config.rhbk.admin_password` | — (secret; never shown) | Yes | Admin password for the existing Keycloak. Stored in vault_rhbk.yml. |
 | Replicas | `component_config.rhbk.replicas` | `1` | No | — |
+| Database username | `component_config.rhbk.db_user` | `keycloak` | No | PostgreSQL username for Keycloak (default keycloak). |
+| Custom database password | `component_config.rhbk.db_password` | — (secret; never shown) | No | Optional. Leave blank for automatic management. Do not reuse the Keycloak admin password. If a database already exists, a conflicting custom password stops the… |
+| PostgreSQL storage size | `component_config.rhbk.postgres_storage_size` | — | No | Optional PVC size for managed PostgreSQL (for example 10Gi). Leave blank for the collection default. |
 | Issuer kind | `component_config.rhbk.ocp_rhbk_issuer_kind` | `ClusterIssuer` | No | cert-manager Issuer or ClusterIssuer kind. Lab default: ClusterIssuer. |
 | Issuer name | `component_config.rhbk.ocp_rhbk_issuer_name` | `idm-acme` | No | Issuer name. Lab default: idm-acme. |
 | VM hostname (KC_HOSTNAME) | `component_config.rhbk.standalone_hostname` | — | No | — |

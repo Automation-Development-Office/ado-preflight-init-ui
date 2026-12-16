@@ -13,8 +13,14 @@ import {
   ModalFooter,
   ModalHeader,
   ModalVariant,
+  Popover,
   TextInput
 } from '@patternfly/react-core';
+import {
+  ExclamationTriangleIcon,
+  LockIcon,
+  OutlinedQuestionCircleIcon
+} from '@patternfly/react-icons';
 import {
   DEFAULT_CLUSTER_ROLE,
   DEFAULT_SA_NAME,
@@ -32,6 +38,48 @@ const DURATION_OPTIONS = [
 ];
 
 const SECRET_REVEAL_MS = 30000;
+
+const AUTH_HELP = (
+  <>
+    <p style={{ marginTop: 0 }}>
+      Username and password authenticate temporarily through the cluster OAuth
+      challenging-client flow (kubeadmin and IdPs that accept a password challenge).
+      Browser-only SSO or MFA is not supported — use a kubeconfig or paste a manual API token.
+    </p>
+    <p>
+      The OpenShift API URL and TLS settings come from the form connection fields.
+      Login credentials and temporary user OAuth tokens are discarded after the service
+      account token is minted. They are never saved or exported.
+    </p>
+  </>
+);
+
+const DURATION_HELP = (
+  <p style={{ marginTop: 0, marginBottom: 0 }}>
+    Actual token expiration is determined by the OpenShift API server and is shown
+    after generation. It may differ from the requested duration.
+  </p>
+);
+
+function InfoTip({ label, body, testId }) {
+  return (
+    <Popover
+      headerContent={label}
+      bodyContent={<div style={{ maxWidth: 320, fontSize: 13 }}>{body}</div>}
+      position="right"
+    >
+      <Button
+        type="button"
+        variant="plain"
+        aria-label={`${label} help`}
+        data-testid={testId}
+        className="ado-ocp-generate-info-btn"
+      >
+        <OutlinedQuestionCircleIcon />
+      </Button>
+    </Popover>
+  );
+}
 
 /**
  * Compact modal: username/password (default when enabled) or kubeconfig
@@ -359,9 +407,7 @@ export default function OpenShiftGenerateTokenModal({
     || `${parseDurationSeconds(duration)}s`;
 
   const description = step === 'upload'
-    ? (allowPasswordAuth
-      ? 'Authenticate to OpenShift to generate a service account token for automation. Username and password are used temporarily and never saved; the service account token is what automation uses.'
-      : 'Generate a service account token using an existing kubeconfig.')
+    ? 'Generate a service account token for OpenShift automation.'
     : undefined;
 
   return (
@@ -384,12 +430,12 @@ export default function OpenShiftGenerateTokenModal({
             {allowPasswordAuth && (
               <FormGroup label="Authentication method" fieldId="ocp-generate-auth-method">
                 <div
-                  style={{ display: 'flex', flexWrap: 'wrap', gap: '16px' }}
+                  className="ado-ocp-generate-auth-radios"
                   data-testid="ocp-generate-auth-method"
                   role="radiogroup"
                   aria-label="Authentication method"
                 >
-                  <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <label className="ado-ocp-generate-radio">
                     <input
                       type="radio"
                       name="ocp-generate-auth"
@@ -405,7 +451,7 @@ export default function OpenShiftGenerateTokenModal({
                     />
                     Username / Password
                   </label>
-                  <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                  <label className="ado-ocp-generate-radio">
                     <input
                       type="radio"
                       name="ocp-generate-auth"
@@ -461,59 +507,54 @@ export default function OpenShiftGenerateTokenModal({
             )}
 
             {passwordMode && (
-              <>
-                <Alert
-                  variant={AlertVariant.info}
-                  isInline
-                  isPlain
-                  title="Uses General OpenShift connection settings"
-                  data-testid="ocp-generate-password-inherits-general"
-                  className="ado-ocp-generate-alert"
-                >
-                  API URL: <code>{String(apiHost || '').trim() || '(set OpenShift API URL in General)'}</code>
-                  {skipTls ? ' · TLS verification skipped (form setting)' : ' · TLS verified'}
-                  . Supports kubeadmin and identity providers that accept a username/password
-                  challenge. Browser-only SSO or MFA is not supported here — use a kubeconfig
-                  or paste a manual API token instead.
-                </Alert>
-                <Grid hasGutter>
+              <div data-testid="ocp-generate-password-inherits-general">
+                <Grid hasGutter className="ado-ocp-generate-cred-row">
                   <GridItem span={6}>
-                    <FormGroup label="OpenShift username" isRequired>
+                    <FormGroup label="Username" isRequired>
                       <TextInput
                         data-testid="ocp-generate-username"
                         value={username}
                         onChange={(_, v) => setUsername(v)}
                         autoComplete="username"
+                        placeholder="OpenShift username"
                       />
                     </FormGroup>
                   </GridItem>
                   <GridItem span={6}>
-                    <FormGroup label="OpenShift password" isRequired>
-                      <div style={{ display: 'flex', gap: 8 }}>
+                    <FormGroup label="Password" isRequired>
+                      <div className="ado-ocp-password-field">
                         <TextInput
                           data-testid="ocp-generate-password"
                           type={showPassword ? 'text' : 'password'}
                           value={password}
                           onChange={(_, v) => setPassword(v)}
                           autoComplete="current-password"
+                          placeholder="Enter password"
+                          aria-label="OpenShift password"
                         />
-                        <Button
+                        <button
                           type="button"
-                          variant="secondary"
+                          className="ado-ocp-password-toggle"
                           data-testid="ocp-generate-password-reveal"
                           onClick={togglePasswordReveal}
+                          aria-pressed={showPassword}
                         >
                           {showPassword ? 'Hide' : 'Show'}
-                        </Button>
+                        </button>
                       </div>
                     </FormGroup>
                   </GridItem>
                 </Grid>
-                <div className="ado-kubeconfig-drop-footnote" style={{ marginBottom: 8 }}>
-                  Login credentials are used temporarily and never saved. Password and temporary
-                  user OAuth tokens are discarded after the service account token is minted.
+                <div className="ado-ocp-generate-never-saved" data-testid="ocp-generate-never-saved">
+                  <LockIcon aria-hidden className="ado-ocp-generate-lock" />
+                  <span>Login credentials are never saved.</span>
+                  <InfoTip
+                    label="Authentication details"
+                    body={AUTH_HELP}
+                    testId="ocp-generate-auth-help"
+                  />
                 </div>
-              </>
+              </div>
             )}
 
             {!passwordMode && contexts.length > 1 && (
@@ -538,87 +579,94 @@ export default function OpenShiftGenerateTokenModal({
               </p>
             )}
 
-            <Grid hasGutter className="ado-ocp-generate-fields">
-              <GridItem span={6}>
-                <FormGroup label="Service account">
-                  <TextInput
-                    data-testid="ocp-generate-token-sa"
-                    value={serviceAccount}
-                    onChange={(_, v) => setServiceAccount(v)}
-                  />
-                </FormGroup>
-              </GridItem>
-              <GridItem span={6}>
-                <FormGroup label="Namespace">
-                  <TextInput
-                    data-testid="ocp-generate-token-namespace"
-                    value={namespace}
-                    onChange={(_, v) => setNamespace(v)}
-                  />
-                </FormGroup>
-              </GridItem>
-              <GridItem span={6}>
-                <FormGroup
-                  label="Token duration"
-                  helperText="Actual token expiration is determined by the OpenShift API server and is shown after generation."
-                >
-                  <select
-                    data-testid="ocp-generate-token-duration"
-                    value={duration}
-                    onChange={(e) => setDuration(e.target.value)}
-                    className="ado-ocp-generate-select"
+            <div className="ado-ocp-generate-section">
+              <div className="ado-ocp-generate-section-title">Service account configuration</div>
+              <Grid hasGutter className="ado-ocp-generate-fields">
+                <GridItem span={6}>
+                  <FormGroup label="Service account">
+                    <TextInput
+                      data-testid="ocp-generate-token-sa"
+                      value={serviceAccount}
+                      onChange={(_, v) => setServiceAccount(v)}
+                    />
+                  </FormGroup>
+                </GridItem>
+                <GridItem span={6}>
+                  <FormGroup label="Namespace">
+                    <TextInput
+                      data-testid="ocp-generate-token-namespace"
+                      value={namespace}
+                      onChange={(_, v) => setNamespace(v)}
+                    />
+                  </FormGroup>
+                </GridItem>
+                <GridItem span={6}>
+                  <FormGroup
+                    label={(
+                      <span className="ado-ocp-generate-label-with-info">
+                        Token duration
+                        <InfoTip
+                          label="Token duration"
+                          body={DURATION_HELP}
+                          testId="ocp-generate-duration-help"
+                        />
+                      </span>
+                    )}
                   >
-                    {DURATION_OPTIONS.map((opt) => (
-                      <option key={opt.value} value={opt.value}>{opt.label}</option>
-                    ))}
-                  </select>
-                </FormGroup>
-              </GridItem>
-              <GridItem span={6}>
-                <FormGroup label="Cluster role">
-                  <TextInput
-                    data-testid="ocp-generate-token-role"
-                    value={clusterRole}
-                    onChange={(_, v) => setClusterRole(v)}
-                  />
-                </FormGroup>
-              </GridItem>
-            </Grid>
+                    <select
+                      data-testid="ocp-generate-token-duration"
+                      value={duration}
+                      onChange={(e) => setDuration(e.target.value)}
+                      className="ado-ocp-generate-select"
+                    >
+                      {DURATION_OPTIONS.map((opt) => (
+                        <option key={opt.value} value={opt.value}>{opt.label}</option>
+                      ))}
+                    </select>
+                  </FormGroup>
+                </GridItem>
+                <GridItem span={6}>
+                  <FormGroup label="Cluster role">
+                    <TextInput
+                      data-testid="ocp-generate-token-role"
+                      value={clusterRole}
+                      onChange={(_, v) => setClusterRole(v)}
+                    />
+                  </FormGroup>
+                </GridItem>
+              </Grid>
+            </div>
 
-            <Alert
-              variant={AlertVariant.warning}
-              isInline
-              isPlain
-              title="Elevated privileges"
+            <div
+              className="ado-ocp-generate-warn-block"
               data-testid="ocp-generate-token-privilege-alert"
-              className="ado-ocp-generate-alert"
             >
-              Cluster-admin grants unrestricted cluster access. Use least-privilege RBAC where possible.
-            </Alert>
-            <Checkbox
-              id="ocp-generate-confirm-role"
-              data-testid="ocp-generate-token-confirm-role"
-              className="ado-ocp-generate-check"
-              isChecked={confirmRole}
-              onChange={(_, checked) => setConfirmRole(checked)}
-              label="I acknowledge the requested privileges."
-            />
+              <div className="ado-ocp-generate-warn-title">
+                <ExclamationTriangleIcon aria-hidden />
+                <strong>Elevated privileges</strong>
+              </div>
+              <p className="ado-ocp-generate-warn-text">
+                Cluster-admin grants unrestricted cluster access.
+              </p>
+              <Checkbox
+                id="ocp-generate-confirm-role"
+                data-testid="ocp-generate-token-confirm-role"
+                className="ado-ocp-generate-check"
+                isChecked={confirmRole}
+                onChange={(_, checked) => setConfirmRole(checked)}
+                label="I acknowledge the requested privileges."
+              />
+            </div>
 
             {wantsInsecure && (
-              <>
-                <Alert
-                  variant={AlertVariant.warning}
-                  isInline
-                  isPlain
-                  title="TLS verification disabled"
-                  data-testid="ocp-generate-token-insecure-alert"
-                  className="ado-ocp-generate-alert"
-                >
-                  Certificate verification would be skipped
-                  {skipTls ? ' (form setting)' : ''}
-                  {!passwordMode && insecureSuggested ? ' (kubeconfig insecure-skip-tls-verify)' : ''}
-                  .
-                </Alert>
+              <div
+                className="ado-ocp-generate-warn-block"
+                data-testid="ocp-generate-token-insecure-alert"
+              >
+                <div className="ado-ocp-generate-warn-title">
+                  <ExclamationTriangleIcon aria-hidden />
+                  <strong>TLS verification disabled</strong>
+                </div>
                 <Checkbox
                   id="ocp-generate-confirm-insecure"
                   data-testid="ocp-generate-token-confirm-insecure"
@@ -627,7 +675,7 @@ export default function OpenShiftGenerateTokenModal({
                   onChange={(_, checked) => setConfirmInsecureTls(checked)}
                   label="I approve skipping certificate verification."
                 />
-              </>
+              </div>
             )}
 
             {!passwordMode && hostEmpty && (

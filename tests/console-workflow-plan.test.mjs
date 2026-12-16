@@ -100,7 +100,8 @@ test('badge is Complete when all applicable stages are done — never In progres
   assert.equal(marked.some((r) => r.id === 'bs-cluster-prep'), false);
   const git = marked.find((r) => r.id === 'bs-git');
   assert.ok(git, 'Git stage is listed when auto-push is off so it never stays Pending');
-  assert.ok(git.state === 'skipped' || git.statusLabel === 'Not verified' || git.statusLabel === 'Skipped');
+  assert.equal(git.state, 'skipped');
+  assert.equal(git.statusLabel, 'Skipped');
   assert.ok(
     marked
       .filter((r) => r.state !== 'skipped')

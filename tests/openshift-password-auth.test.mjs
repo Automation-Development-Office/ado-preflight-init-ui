@@ -254,6 +254,10 @@ test('unsupported IdP HTML login and invalid credentials classification via help
   assert.match(modal, /auth_mode:\s*'password'/);
   assert.match(modal, /Username \/ Password/);
   assert.match(modal, /allowPasswordAuth \? 'password' : 'kubeconfig'/);
+  assert.match(modal, /Login credentials are never saved/);
+  assert.match(modal, /Service account configuration/);
+  assert.match(modal, /ado-ocp-generate-warn-block/);
+  assert.doesNotMatch(modal, /Uses General OpenShift connection settings/);
   const app = fs.readFileSync(path.join(ROOT, 'src/App.jsx'), 'utf8');
   assert.match(app, /allowPasswordAuth:\s*true/);
   assert.match(app, /featureScope:\s*'normal-wizard'/);

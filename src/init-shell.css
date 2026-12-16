@@ -4283,7 +4283,7 @@ input[aria-invalid='true'],
   white-space: pre;
 }
 
-/* Generate API Token — compact modal (~680px) */
+/* Generate API Token — compact single-column modal (~680px), no info sidebar */
 .ado-ocp-generate-token-modal.pf-v6-c-modal-box,
 .ado-ocp-generate-token-modal.pf-v5-c-modal-box {
   --pf-v6-c-modal-box--Width: min(680px, 96vw);
@@ -4292,9 +4292,149 @@ input[aria-invalid='true'],
   max-width: min(680px, 96vw);
 }
 
+.ado-ocp-generate-token-modal .pf-v6-c-modal-box__body,
+.ado-ocp-generate-token-modal .pf-v5-c-modal-box__body {
+  overflow-y: auto !important;
+  max-height: min(62vh, 560px);
+  padding-block-end: 0.35rem;
+}
+
+.ado-ocp-generate-token-form {
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
+  --pf-v6-c-form--GridGap: 0.45rem;
+  --pf-v5-c-form--GridGap: 0.45rem;
+}
+
 .ado-ocp-generate-token-form .pf-v6-c-form__group,
 .ado-ocp-generate-token-form .pf-v5-c-form__group {
-  margin-bottom: 0.65rem;
+  margin-bottom: 0;
+  --pf-v6-c-form__group--MarginBottom: 0;
+  --pf-v5-c-form__group--MarginBottom: 0;
+}
+
+/* Never use PatternFly horizontal label/control columns in this modal. */
+.ado-ocp-generate-token-form .pf-v6-c-form__group,
+.ado-ocp-generate-token-form .pf-v5-c-form__group {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.ado-ocp-generate-token-form .pf-v6-c-form__group-label,
+.ado-ocp-generate-token-form .pf-v5-c-form__group-label {
+  width: auto;
+  max-width: none;
+  padding: 0 0 0.25rem;
+  text-align: left;
+}
+
+.ado-ocp-generate-token-form .pf-v6-c-form__group-control,
+.ado-ocp-generate-token-form .pf-v5-c-form__group-control {
+  width: 100%;
+  max-width: none;
+}
+
+.ado-ocp-generate-auth-radios {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 1rem 1.25rem;
+}
+
+.ado-ocp-generate-radio {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-size: 14px;
+  cursor: pointer;
+}
+
+.ado-ocp-generate-cred-row {
+  margin: 0;
+}
+
+/* Equal-width columns: Show sits inside the password control, not beside a shrunk input. */
+.ado-ocp-password-field {
+  display: flex;
+  align-items: stretch;
+  width: 100%;
+  min-width: 0;
+  border: 1px solid var(--pf-t--global--border--color--default, #c7c7c7);
+  border-radius: 4px;
+  background: var(--pf-t--global--background--color--control--default, #fff);
+  overflow: hidden;
+}
+
+.ado-ocp-password-field .pf-v6-c-form-control,
+.ado-ocp-password-field .pf-v5-c-form-control,
+.ado-ocp-password-field input {
+  flex: 1 1 auto;
+  min-width: 0;
+  width: 100% !important;
+  border: 0 !important;
+  box-shadow: none !important;
+  background: transparent !important;
+}
+
+.ado-ocp-password-toggle {
+  flex: 0 0 auto;
+  margin: 0;
+  padding: 0 0.75rem;
+  border: 0;
+  border-left: 1px solid var(--pf-t--global--border--color--default, #c7c7c7);
+  background: transparent;
+  color: var(--pf-t--global--text--color--link--default, #0066cc);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.ado-ocp-password-toggle:hover {
+  background: var(--pf-t--global--background--color--secondary--default, #f5f5f5);
+}
+
+.ado-ocp-generate-never-saved {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  margin-top: 0.4rem;
+  font-size: 12px;
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+}
+
+.ado-ocp-generate-lock {
+  flex: 0 0 auto;
+  width: 0.85rem;
+  height: 0.85rem;
+}
+
+.ado-ocp-generate-info-btn {
+  min-width: 1.5rem !important;
+  width: 1.5rem;
+  height: 1.5rem;
+  padding: 0 !important;
+  line-height: 1;
+  color: var(--pf-t--global--text--color--subtle, #6a6e73);
+}
+
+.ado-ocp-generate-label-with-info {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.25rem;
+}
+
+.ado-ocp-generate-section {
+  border-top: 1px solid var(--pf-t--global--border--color--default, #d2d2d2);
+  padding-top: 0.55rem;
+  margin-top: 0.1rem;
+}
+
+.ado-ocp-generate-section-title {
+  font-size: 14px;
+  font-weight: 600;
+  margin-bottom: 0.35rem;
 }
 
 .ado-kubeconfig-drop {
@@ -4353,7 +4493,7 @@ input[aria-invalid='true'],
 }
 
 .ado-ocp-generate-fields {
-  margin: 0.35rem 0 0.5rem;
+  margin: 0;
 }
 
 .ado-ocp-generate-select {
@@ -4362,17 +4502,42 @@ input[aria-invalid='true'],
 }
 
 .ado-ocp-generate-server {
-  margin: 0 0 0.35rem;
+  margin: 0;
   font-size: 12px;
   color: var(--pf-t--global--text--color--subtle, #6a6e73);
 }
 
+.ado-ocp-generate-warn-block {
+  margin: 0;
+  padding: 0.35rem 0 0;
+}
+
+.ado-ocp-generate-warn-title {
+  display: flex;
+  align-items: center;
+  gap: 0.4rem;
+  color: var(--pf-t--global--icon--color--status--warning--default, #f0ab00);
+  font-size: 13px;
+}
+
+.ado-ocp-generate-warn-title svg {
+  flex: 0 0 auto;
+  width: 0.9rem;
+  height: 0.9rem;
+}
+
+.ado-ocp-generate-warn-text {
+  margin: 0.15rem 0 0.25rem;
+  font-size: 13px;
+  color: var(--pf-t--global--text--color--regular, #151515);
+}
+
 .ado-ocp-generate-alert {
-  margin: 0.45rem 0 0.25rem;
+  margin: 0.25rem 0;
 }
 
 .ado-ocp-generate-check {
-  margin: 0.15rem 0 0.35rem;
+  margin: 0.15rem 0 0;
 }
 
 .ado-ocp-generate-review-dl {
@@ -4394,6 +4559,29 @@ input[aria-invalid='true'],
 
 .ado-init-app.is-dark .ado-kubeconfig-drop {
   background: rgba(255, 255, 255, 0.04);
+}
+
+.ado-init-app.is-dark .ado-ocp-generate-section {
+  border-top-color: #4f5255;
+}
+
+.ado-init-app.is-dark .ado-ocp-generate-warn-text {
+  color: #f0f0f0;
+}
+
+@media (max-width: 640px) {
+  .ado-ocp-generate-token-modal.pf-v6-c-modal-box,
+  .ado-ocp-generate-token-modal.pf-v5-c-modal-box {
+    --pf-v6-c-modal-box--Width: 96vw;
+    --pf-v5-c-modal-box--Width: 96vw;
+    width: 96vw;
+    max-width: 96vw;
+  }
+
+  .ado-ocp-generate-cred-row > [class*='pf-v'],
+  .ado-ocp-generate-fields > [class*='pf-v'] {
+    grid-column: 1 / -1;
+  }
 }
 
 /* Tight inventory (under ~520px): shorter action and status columns; the actions wrap, never clip. */

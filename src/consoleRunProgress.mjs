@@ -67,10 +67,21 @@ export function workflowSnapshotGenerationRunId({
     || pb === 'failed'
     || pb === 'complete'
     || playbooksExecutedOnce === true;
-  if (playbookActive && lastBootstrapResult?.runId) {
-    return String(lastBootstrapResult.runId).trim() || null;
+  // Prefer an explicit generationRunId kept across playbook dispatch.
+  const generationId = String(
+    lastBootstrapResult?.generationRunId
+    || lastBootstrapResult?.runId
+    || ''
+  ).trim() || null;
+  if (playbookActive && generationId) {
+    return generationId;
   }
-  return String(bootstrapRunMeta?.runId || lastBootstrapResult?.runId || '').trim() || null;
+  return String(
+    bootstrapRunMeta?.runId
+    || lastBootstrapResult?.generationRunId
+    || lastBootstrapResult?.runId
+    || ''
+  ).trim() || null;
 }
 
 /**
@@ -92,10 +103,11 @@ export function workflowSnapshotIdentityMatches(frozenIdentity, currentIdentity)
     if (frozen.apiHost !== current.apiHost) return false;
   }
   // Generation identity: a new Bootstrap run with the same config must not
-  // inherit a prior generation's frozen progress.
-  if (frozen.runId || current.runId) {
-    if (!frozen.runId || !current.runId) return false;
-    if (frozen.runId !== current.runId) return false;
+  // inherit a prior generation's frozen progress. When both sides have a runId
+  // and they differ, reject. If playbook dispatch briefly clears current.runId,
+  // still allow restore when fingerprint/env/API already matched above.
+  if (frozen.runId && current.runId && frozen.runId !== current.runId) {
+    return false;
   }
   return true;
 }
@@ -117,7 +129,9 @@ export function freezeWorkflowSnapshot(rows = [], identity = null) {
     expected: row.expected,
     state: row.state || 'pending',
     percent: Number.isFinite(Number(row.percent)) ? Number(row.percent) : 0,
-    statusLabel: row.statusLabel || ''
+    statusLabel: row.statusLabel || '',
+    ...(row.gitOutcome ? { gitOutcome: row.gitOutcome } : {}),
+    ...(row.sessionGitOutcome ? { sessionGitOutcome: row.sessionGitOutcome } : {})
   }));
   if (identity && typeof identity === 'object') {
     return {
@@ -176,19 +190,22 @@ export function resolveDisplayedWorkflowRows({
     if (row.state === 'running' || row.state === 'failed') return row;
     if (isRunning && row.state === 'done' && (row.percent || 0) > 0) return row;
     // Preserve verified generation-phase Git across playbook execution. The
-    // playbook phase often has no push evidence (or surfaces Skipped) and must
-    // not erase a matching snapshot Complete / Failed.
+    // playbook phase often has no push evidence (or surfaces Pending/Skipped)
+    // and must not erase a matching snapshot Complete / Failed.
+    // Never restore a prior Complete over a live Failed push in this operation.
     if (
       row.id === 'bs-git'
       && (prev.state === 'done' || prev.state === 'failed')
       && (row.state === 'pending' || row.state === 'skipped')
+      && row.state !== 'failed'
     ) {
       return {
         ...row,
         ...prev,
         id: row.id,
         label: row.label,
-        detail: row.detail || prev.detail
+        detail: prev.detail || row.detail,
+        statusLabel: prev.statusLabel || row.statusLabel
       };
     }
     // Hub / apply / sync still require live evidence before claiming Complete.

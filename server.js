@@ -2395,7 +2395,11 @@ function defaultComponentConfig(component) {
       standalone_tls_crt: '',
       standalone_tls_key: '',
       standalone_rhn_org_id: '',
-      standalone_rhn_activation_key: ''
+      standalone_rhn_activation_key: '',
+      // Quay-style: blank db_password → role reuses Secret or generates once.
+      db_user: 'keycloak',
+      db_password: '',
+      postgres_storage_size: ''
     });
   }
 

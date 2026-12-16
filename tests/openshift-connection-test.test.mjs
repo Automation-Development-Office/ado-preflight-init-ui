@@ -190,11 +190,14 @@ test('server ping route uses runOpenShiftConnectionTest', () => {
 test('shared OpenShift form exposes Test OpenShift Connection under the token', () => {
   const app = fs.readFileSync(path.join(ROOT, 'src/App.jsx'), 'utf8');
   assert.match(app, /Test OpenShift Connection/);
+  assert.match(app, /Retest connection/);
   assert.match(app, /data-testid="ocp-test-connection"/);
   assert.match(app, /data-testid="ocp-connection-verified"/);
-  // Install OpenShift workflow must not own this shared connection test gate.
-  assert.match(app, /Optional\. Verify cluster connectivity and authentication before you run/);
-  assert.match(app, /Required fields can be Ready without a live cluster check/);
+  assert.match(app, /ocpDeferPingAfterGenerateRef/);
+  assert.match(app, /ocp-generate-validate-failed/);
+  assert.match(app, /Retry validation/);
+  // Generate auto-validates; Test/Retest remains for manual tokens.
+  assert.match(app, /Generating a token validates the connection automatically/);
   // Install AAP reuses the same shared controls (not a second engine).
   assert.match(app, /renderOpenShiftConnectionTestControls/);
   // Shared controls are rendered at least twice (Platform + Install AAP / Configure OpenShift).

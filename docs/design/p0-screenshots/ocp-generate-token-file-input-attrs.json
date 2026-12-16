@@ -1,5 +1,5 @@
 {
-  "verifiedAt": "2026-12-16T18:14:24.641Z",
+  "verifiedAt": "2026-12-16T18:27:29.371Z",
   "beforeRootCause": "Browse used window.showOpenFilePicker({ types:[{ description:\"Kubeconfig\", accept:{ \"*/*\":[\".yaml\",\".yml\",\".json\",...] } }], excludeAcceptAllOption:true }). Chromium treated the extension list as File type: Kubeconfig and hid extensionless files.",
   "afterRenderedInput": {
     "tag": "INPUT",

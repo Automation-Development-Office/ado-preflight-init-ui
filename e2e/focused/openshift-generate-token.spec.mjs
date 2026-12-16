@@ -310,6 +310,9 @@ test('successful generate keeps token masked and auto-tests connection', async (
   await expect(page.getByTestId('ocp-connection-summary')).toContainText(/Connection successful/i, {
     timeout: 10_000
   });
+  // Auto-validation succeeded — retest is available; no second primary "Test" click required.
+  await expect(page.getByTestId('ocp-test-connection')).toContainText(/Retest connection/i);
+  await expect(page.getByTestId('ocp-connection-verified')).toContainText(/Verified/i);
 
   await page.getByTestId('ocp-connection-test').scrollIntoViewIfNeeded();
   await page.screenshot({
@@ -357,7 +360,10 @@ test('Configure OpenShift defaults to username/password; successful password gen
   await expect(modal).toBeVisible();
   await expect(page.getByTestId('ocp-generate-auth-method')).toBeVisible();
   await expect(page.getByTestId('ocp-generate-auth-password')).toBeChecked();
-  await expect(page.getByTestId('ocp-generate-password-inherits-general')).toBeVisible();
+  await expect(page.getByTestId('ocp-generate-never-saved')).toContainText(/never saved/i);
+  await expect(page.getByTestId('ocp-generate-auth-help')).toBeVisible();
+  // No permanent technical explanation column / OAuth essay in the body.
+  await expect(page.getByTestId('ocp-generate-token-modal')).not.toContainText(/challenging-client/i);
   const duration = page.getByTestId('ocp-generate-token-duration');
   await expect(duration).toHaveValue('8h');
   await expect(duration.locator('option')).toHaveCount(5);
@@ -365,6 +371,10 @@ test('Configure OpenShift defaults to username/password; successful password gen
   await page.getByTestId('ocp-generate-password').fill('CANARY-ocp-password');
   await page.getByTestId('ocp-generate-token-confirm-role').check();
   await page.getByTestId('ocp-generate-token-confirm-insecure').check();
+  // Privilege ack sits directly under its warning block.
+  const privilege = page.getByTestId('ocp-generate-token-privilege-alert');
+  await expect(privilege).toContainText(/Elevated privileges/i);
+  await expect(privilege.getByTestId('ocp-generate-token-confirm-role')).toBeVisible();
   await page.getByTestId('ocp-generate-token-continue').click();
   await expect(page.getByTestId('ocp-generate-token-review')).toBeVisible({ timeout: 10_000 });
   await expect(page.getByTestId('ocp-review-auth-method')).toContainText(/Username and password/i);
@@ -374,6 +384,9 @@ test('Configure OpenShift defaults to username/password; successful password gen
   await expect(token).toHaveValue('sha256~GENERATEDFAKETOKENFORUITESTONLY888');
   await expect(token).toHaveAttribute('type', 'password');
   await expect(page.getByTestId('ocp-generated-token-expiry')).toContainText('2099-06-01');
+  await expect(page.getByTestId('ocp-connection-summary')).toContainText(/Connection successful/i, {
+    timeout: 10_000
+  });
 });
 
 test('password generate failure preserves existing form token', async ({ page }) => {
@@ -416,6 +429,39 @@ test('Install AAP Generate Token offers username/password (default) and kubeconf
   await expect(page.getByTestId('ocp-generate-username')).toBeVisible();
   await page.getByTestId('ocp-generate-auth-kubeconfig').check();
   await expect(page.getByTestId('ocp-generate-token-upload')).toBeVisible();
+});
+
+test('compact modal layout screenshots at common viewports', async ({ page }) => {
+  await mockGenerateApis(page);
+  // Open the form once at a comfortable desktop size, then resize + reopen the modal.
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await openSharedOpenShiftForm(page);
+  const viewports = [
+    { name: '1440x900', width: 1440, height: 900 },
+    { name: '1280x800', width: 1280, height: 800 },
+    { name: '1024x700', width: 1024, height: 700 }
+  ];
+  for (const vp of viewports) {
+    await page.setViewportSize({ width: vp.width, height: vp.height });
+    await page.getByTestId('ocp-generate-token').scrollIntoViewIfNeeded();
+    await page.getByTestId('ocp-generate-token').click();
+    const modal = page.getByTestId('ocp-generate-token-modal');
+    await expect(modal).toBeVisible();
+    await expect(page.getByTestId('ocp-generate-auth-password')).toBeChecked();
+    await expect(page.getByTestId('ocp-generate-username')).toBeVisible();
+    await expect(page.getByTestId('ocp-generate-password')).toBeVisible();
+    await expect(page.getByTestId('ocp-generate-never-saved')).toBeVisible();
+    await expect(page.getByText('Service account configuration')).toBeVisible();
+    await expect(page.getByTestId('ocp-generate-token-privilege-alert')).toBeVisible();
+    const box = await modal.boundingBox();
+    expect(box).toBeTruthy();
+    expect(box.width).toBeLessThanOrEqual(Math.min(720, vp.width) + 40);
+    await modal.screenshot({
+      path: path.join(SHOT_DIR, `ocp-generate-token-layout-${vp.name}.png`)
+    });
+    await page.getByRole('button', { name: 'Cancel' }).click();
+    await expect(modal).toBeHidden();
+  }
 });
 
 test('Normal wizard OpenShift defaults to username/password auth', async ({ page }) => {

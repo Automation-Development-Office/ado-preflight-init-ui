@@ -54,7 +54,7 @@ export function completionTone(heading) {
  *   duration?: string,
  *   exitCode?: number|null,
  *   status?: string,
- *   gitPush?: 'complete'|'failed'|'skipped'|'not-verified'|'pending'|null,
+ *   gitPush?: 'complete'|'failed'|'skipped'|'pending'|null,
  *   notes?: string[],
  *   cancelled?: boolean,
  *   interrupted?: boolean
@@ -79,13 +79,15 @@ export function buildExecutionCompletionSummary(opts = {}) {
   ), 0);
   const hasChangedEvidence = rows.some((r) => r.changed != null);
 
-  let gitPush = opts.gitPush;
-  if (!gitPush) gitPush = 'not-verified';
+  // Never default to "Not verified". Omit Git from the completion block unless
+  // the caller supplied an authoritative Complete / Failed / Skipped / Pending.
+  let gitPush = opts.gitPush || null;
+  if (gitPush === 'not-verified') gitPush = 'pending';
   const gitLabel = gitPush === 'complete' ? 'Complete'
     : gitPush === 'failed' ? 'Failed'
       : gitPush === 'skipped' ? 'Skipped'
         : gitPush === 'pending' ? 'Pending'
-          : 'Not verified';
+          : '';
 
   return {
     heading,
@@ -158,7 +160,7 @@ export function formatExecutionCompletionSummaryText(summary) {
   if (summary.totals.changedTasks != null) {
     lines.push(`Tasks changed:      ${summary.totals.changedTasks}`);
   }
-  // Git skipped / not-verified belongs in Workflow Progress, not as completion clutter.
+  // Git skipped / pending belongs in Workflow Progress, not as completion clutter.
   // Keep Complete/Failed here when push actually ran or failed.
   if (summary.gitPush === 'complete' || summary.gitPush === 'failed') {
     lines.push(`Git push:           ${summary.gitPushLabel}`);

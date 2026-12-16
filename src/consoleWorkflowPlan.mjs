@@ -103,9 +103,16 @@ export function resolveWorkflowProgressBadge({
     return 'running';
   }
 
-  // Terminal playbook/bootstrap success: do not require Git Not verified rows to be "done".
+  // Terminal playbook/bootstrap success: Pending Git without session evidence must
+  // not block the badge when every other applicable stage is done (session Git is
+  // restored separately). Explicit Failed Git still fails the badge above.
   if (pb === 'complete' || presented === 'complete') {
-    const blocking = list.filter((row) => row.state !== 'done' && row.statusLabel !== 'Not verified');
+    const blocking = list.filter((row) => {
+      if (row.state === 'done' || row.state === 'skipped') return false;
+      // Unconfirmed Git (Pending) is not a hard failure of the overall session.
+      if (row.id === 'bs-git' && row.state === 'pending') return false;
+      return true;
+    });
     if (blocking.length === 0 && list.length > 0) return 'complete';
   }
 
