@@ -24,10 +24,13 @@ For a finished or interrupted run, open **Run History** (sidebar, SUPPORT), pick
 | Symptom | Check |
 |---|---|
 | Run does not start or stops at validation | Step 1 **Vault password** is set. Step 2 Git URL is set when you need a repository. Step 5 shows no **Attention Needed** items. |
-| Git clone or push fails | Step 2 token, branch, and the **Skip Git TLS certificate verification** checkbox. Use **Test Git Connection** and **Verify Branch** under Git Tools. See [Git configuration](git-configuration.md) and [Git TLS](../troubleshooting/git-tls.md). |
+| Git clone or push fails | Step 2 token, branch, and **Skip Preflight Git TLS certificate verification**. Use **Test Git Connection** and **Verify Branch** under Git Tools. See [Git configuration](git-configuration.md) and [TLS-001 Git TLS](../troubleshooting/git-tls.md). |
+| Contoller project sync fails with Git SSL / self-signed certificate | Preflight Git and Contoller Git TLS are separate. See [TLS-001](../troubleshooting/git-tls.md) and [TLS layers](../troubleshooting/tls-layers.md). |
+| Contoller project sync fails on Galaxy / Hub collection install (certificate) | See [TLS-002](../troubleshooting/tls-002-galaxy-ssl.md). |
+| Contoller job ImagePullBackOff / EE pull x509 | OpenShift must trust the Hub registry CA. See [TLS-003](../troubleshooting/tls-003-ee-imagepull.md). |
 | Controller job fails with "Playbook not found" | The generated playbooks are not on the project's Git branch yet, or the Controller project has not synced. See [preflight Controller playbook SCM](../troubleshooting/preflight-controller-playbook-scm.md) and [Controller SCM credential](../troubleshooting/controller-scm-credential.md). |
 | AAP connection test fails | Step 3 AAP tab: hostname, token or admin password, and the TLS checkbox. See [Platform configuration](platforms.md#aap-tab). |
-| Collection or Galaxy dependency errors | See [AAP Galaxy API cache stale](../troubleshooting/aap-galaxy-api-cache-stale.md) and [Preflight collection restart](../troubleshooting/preflight-collection-restart.md). |
+| Collection or Galaxy dependency errors (not TLS) | See [AAP Galaxy API cache stale](../troubleshooting/aap-galaxy-api-cache-stale.md) and [Preflight collection restart](../troubleshooting/preflight-collection-restart.md). |
 | A component's playbook fails | Open that component's guide under [Component guides](../components/README.md) and its **Troubleshooting** section. |
 
 ### What does it change?

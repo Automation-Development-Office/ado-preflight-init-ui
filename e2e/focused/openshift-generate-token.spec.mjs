@@ -179,10 +179,18 @@ function mockGenerateApis(page, { failPartial = false } = {}) {
   ]);
 }
 
+async function selectKubeconfigAuth(page) {
+  const passwordDefault = page.getByTestId('ocp-generate-auth-method');
+  if (await passwordDefault.isVisible().catch(() => false)) {
+    await page.getByTestId('ocp-generate-auth-kubeconfig').check();
+  }
+}
+
 async function uploadAndConfirmPrivileges(page) {
   await page.getByTestId('ocp-generate-token').click();
   const modal = page.getByTestId('ocp-generate-token-modal');
   await expect(modal).toBeVisible();
+  await selectKubeconfigAuth(page);
   // Extensionless name — mirrors real ~/kubeconfig / ~/.kube/config picks.
   await modal.getByTestId('ocp-generate-token-file').setInputFiles({
     name: 'kubeconfig',
@@ -212,6 +220,7 @@ test('rendered file input has no accept; upload and review screenshots', async (
   await page.getByTestId('ocp-generate-token').click();
   const modal = page.getByTestId('ocp-generate-token-modal');
   await expect(modal).toBeVisible();
+  await selectKubeconfigAuth(page);
 
   // Prove the live DOM cannot filter by extension (native picker uses these attrs).
   const fileAttrs = await page.getByTestId('ocp-generate-token-file').evaluate((el) => ({
@@ -338,7 +347,7 @@ test('Install OpenShift does not show Generate API Token', async ({ page }) => {
   await expect(page.getByTestId('ocp-generate-token')).toHaveCount(0);
 });
 
-test('Configure OpenShift offers username/password; successful password generate populates masked token', async ({ page }) => {
+test('Configure OpenShift defaults to username/password; successful password generate populates masked token', async ({ page }) => {
   await mockGenerateApis(page);
   await openSharedOpenShiftForm(page);
   // Seed an existing token that must be preserved if generation fails, and replaced on success.
@@ -347,8 +356,11 @@ test('Configure OpenShift offers username/password; successful password generate
   const modal = page.getByTestId('ocp-generate-token-modal');
   await expect(modal).toBeVisible();
   await expect(page.getByTestId('ocp-generate-auth-method')).toBeVisible();
-  await page.getByTestId('ocp-generate-auth-password').check();
+  await expect(page.getByTestId('ocp-generate-auth-password')).toBeChecked();
   await expect(page.getByTestId('ocp-generate-password-inherits-general')).toBeVisible();
+  const duration = page.getByTestId('ocp-generate-token-duration');
+  await expect(duration).toHaveValue('8h');
+  await expect(duration.locator('option')).toHaveCount(5);
   await page.getByTestId('ocp-generate-username').fill('kubeadmin');
   await page.getByTestId('ocp-generate-password').fill('CANARY-ocp-password');
   await page.getByTestId('ocp-generate-token-confirm-role').check();
@@ -369,7 +381,7 @@ test('password generate failure preserves existing form token', async ({ page })
   await openSharedOpenShiftForm(page);
   await page.locator('#field-openshift-api-token').fill('sha256~FAKE-EXISTING-FORM-TOKEN-KEEP-ON-FAIL');
   await page.getByTestId('ocp-generate-token').click();
-  await page.getByTestId('ocp-generate-auth-password').check();
+  await expect(page.getByTestId('ocp-generate-auth-password')).toBeChecked();
   await page.getByTestId('ocp-generate-username').fill('kubeadmin');
   await page.getByTestId('ocp-generate-password').fill('CANARY-ocp-password');
   await page.getByTestId('ocp-generate-token-confirm-role').check();
@@ -382,7 +394,7 @@ test('password generate failure preserves existing form token', async ({ page })
   await expect(page.locator('#field-openshift-api-token')).toHaveValue('sha256~FAKE-EXISTING-FORM-TOKEN-KEEP-ON-FAIL');
 });
 
-test('Install AAP Generate Token stays kubeconfig-only (no password method)', async ({ page }) => {
+test('Install AAP Generate Token offers username/password (default) and kubeconfig', async ({ page }) => {
   await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
   await expect(page.getByRole('button', { name: /^Import JSON$/i })).toBeVisible({ timeout: 30_000 });
   await page.locator('.ado-tool-link', { hasText: 'Install AAP' }).first().click();
@@ -396,9 +408,36 @@ test('Install AAP Generate Token stays kubeconfig-only (no password method)', as
   }
   await expect(page.getByText('OpenShift connection', { exact: true })).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('ocp-generate-token')).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByTestId('ocp-generate-token')).toContainText(/Kubeconfig/i);
+  await expect(page.getByTestId('ocp-generate-token')).toHaveText(/^Generate API Token$/);
   await page.getByTestId('ocp-generate-token').click();
   await expect(page.getByTestId('ocp-generate-token-modal')).toBeVisible();
-  await expect(page.getByTestId('ocp-generate-auth-method')).toHaveCount(0);
+  await expect(page.getByTestId('ocp-generate-auth-method')).toBeVisible();
+  await expect(page.getByTestId('ocp-generate-auth-password')).toBeChecked();
+  await expect(page.getByTestId('ocp-generate-username')).toBeVisible();
+  await page.getByTestId('ocp-generate-auth-kubeconfig').check();
   await expect(page.getByTestId('ocp-generate-token-upload')).toBeVisible();
+});
+
+test('Normal wizard OpenShift defaults to username/password auth', async ({ page }) => {
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await expect(page.getByRole('button', { name: /^Import JSON$/i })).toBeVisible({ timeout: 30_000 });
+  const nav = page.getByRole('navigation', { name: 'Preflight Init' });
+  await nav.getByRole('button', { name: /Environment & Platform Selection/i }).click();
+  const ocpTarget = page.locator('#profile-target-openshift');
+  await expect(ocpTarget).toBeVisible({ timeout: 10_000 });
+  if (!(await ocpTarget.isChecked())) {
+    await ocpTarget.click();
+  }
+  await expect(ocpTarget).toBeChecked({ timeout: 10_000 });
+  await nav.getByRole('button', { name: /Platform Configuration/i }).click();
+  // Tab accessible name may include status text (Attention Needed / Ready).
+  await page.getByRole('tab', { name: /OpenShift/i }).click();
+  const generate = page.getByTestId('ocp-generate-token');
+  await expect(generate).toBeVisible({ timeout: 20_000 });
+  await expect(generate).toHaveText(/^Generate API Token$/);
+  await generate.click();
+  await expect(page.getByTestId('ocp-generate-token-modal')).toBeVisible();
+  await expect(page.getByTestId('ocp-generate-auth-password')).toBeChecked();
+  await expect(page.getByTestId('ocp-generate-username')).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
 });

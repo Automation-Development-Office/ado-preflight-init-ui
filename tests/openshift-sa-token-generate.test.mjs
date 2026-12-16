@@ -392,6 +392,9 @@ test('token help uses 8h; App keeps generated token masked', () => {
   assert.match(modal, /disposeKubeconfig/);
   assert.match(modal, /ocp-generate-token-review/);
   assert.match(modal, /Confirm and generate token/);
+  assert.match(modal, /value: '7d'/);
+  assert.match(modal, /value: '30d'/);
+  assert.match(modal, /useState\('8h'\)/);
   const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
   assert.match(server, /\/api\/openshift\/generate-sa-token\/preview/);
   assert.match(server, /sanitizeCreated/);

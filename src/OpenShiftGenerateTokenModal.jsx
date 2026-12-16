@@ -26,13 +26,15 @@ import {
 const DURATION_OPTIONS = [
   { label: '1 hour', value: '1h' },
   { label: '8 hours', value: '8h' },
-  { label: '24 hours', value: '24h' }
+  { label: '24 hours', value: '24h' },
+  { label: '7 days', value: '7d' },
+  { label: '30 days', value: '30d' }
 ];
 
 const SECRET_REVEAL_MS = 30000;
 
 /**
- * Compact modal: kubeconfig and (Configure OpenShift only) username/password
+ * Compact modal: username/password (default when enabled) or kubeconfig
  * → review → generate SA token.
  * Credentials stay in React state only; cleared on close/success/failure/cancel.
  */
@@ -42,11 +44,16 @@ export default function OpenShiftGenerateTokenModal({
   apiHost = '',
   skipTls = false,
   onSuccess,
-  /** When true (Configure OpenShift), offer username/password. Install AAP stays kubeconfig-only. */
-  allowPasswordAuth = false
+  /**
+   * When true (normal wizard OpenShift, Configure OpenShift, Install AAP),
+   * offer username/password (default) and kubeconfig. Install OpenShift never enables this.
+   */
+  allowPasswordAuth = false,
+  /** Server defense-in-depth scope for password auth (see OPENSHIFT_PASSWORD_AUTH_SCOPES). */
+  featureScope = 'configure-openshift'
 }) {
   const [step, setStep] = useState('upload'); // upload | review
-  const [authMethod, setAuthMethod] = useState('kubeconfig'); // kubeconfig | password
+  const [authMethod, setAuthMethod] = useState(allowPasswordAuth ? 'password' : 'kubeconfig');
   const [kubeconfigText, setKubeconfigText] = useState('');
   const [fileName, setFileName] = useState('');
   const [contexts, setContexts] = useState([]);
@@ -75,6 +82,7 @@ export default function OpenShiftGenerateTokenModal({
   const passwordRevealTimer = useRef(null);
 
   const passwordMode = allowPasswordAuth && authMethod === 'password';
+  const defaultAuthMethod = allowPasswordAuth ? 'password' : 'kubeconfig';
 
   const disposeKubeconfig = () => {
     setKubeconfigText('');
@@ -105,7 +113,7 @@ export default function OpenShiftGenerateTokenModal({
     }
     disposeKubeconfig();
     disposePassword();
-    setAuthMethod('kubeconfig');
+    setAuthMethod(defaultAuthMethod);
     setStep('upload');
     setServiceAccount(DEFAULT_SA_NAME);
     setNamespace(DEFAULT_SA_NAMESPACE);
@@ -240,7 +248,7 @@ export default function OpenShiftGenerateTokenModal({
       return {
         ...base,
         auth_mode: 'password',
-        feature_scope: 'configure-openshift',
+        feature_scope: featureScope,
         username,
         password,
         populate_api_host: false
@@ -352,7 +360,7 @@ export default function OpenShiftGenerateTokenModal({
 
   const description = step === 'upload'
     ? (allowPasswordAuth
-      ? 'Generate a service account token using a kubeconfig or OpenShift username and password. The OpenShift API URL and TLS settings come from General.'
+      ? 'Authenticate to OpenShift to generate a service account token for automation. Username and password are used temporarily and never saved; the service account token is what automation uses.'
       : 'Generate a service account token using an existing kubeconfig.')
     : undefined;
 
@@ -385,21 +393,6 @@ export default function OpenShiftGenerateTokenModal({
                     <input
                       type="radio"
                       name="ocp-generate-auth"
-                      value="kubeconfig"
-                      checked={authMethod === 'kubeconfig'}
-                      data-testid="ocp-generate-auth-kubeconfig"
-                      onChange={() => {
-                        setAuthMethod('kubeconfig');
-                        disposePassword();
-                        setError('');
-                      }}
-                    />
-                    Kubeconfig file
-                  </label>
-                  <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
-                    <input
-                      type="radio"
-                      name="ocp-generate-auth"
                       value="password"
                       checked={authMethod === 'password'}
                       data-testid="ocp-generate-auth-password"
@@ -410,7 +403,22 @@ export default function OpenShiftGenerateTokenModal({
                         setPreviewError('');
                       }}
                     />
-                    Username and password
+                    Username / Password
+                  </label>
+                  <label style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+                    <input
+                      type="radio"
+                      name="ocp-generate-auth"
+                      value="kubeconfig"
+                      checked={authMethod === 'kubeconfig'}
+                      data-testid="ocp-generate-auth-kubeconfig"
+                      onChange={() => {
+                        setAuthMethod('kubeconfig');
+                        disposePassword();
+                        setError('');
+                      }}
+                    />
+                    Kubeconfig
                   </label>
                 </div>
               </FormGroup>
@@ -470,7 +478,7 @@ export default function OpenShiftGenerateTokenModal({
                 </Alert>
                 <Grid hasGutter>
                   <GridItem span={6}>
-                    <FormGroup label="Username" isRequired>
+                    <FormGroup label="OpenShift username" isRequired>
                       <TextInput
                         data-testid="ocp-generate-username"
                         value={username}
@@ -480,7 +488,7 @@ export default function OpenShiftGenerateTokenModal({
                     </FormGroup>
                   </GridItem>
                   <GridItem span={6}>
-                    <FormGroup label="Password" isRequired>
+                    <FormGroup label="OpenShift password" isRequired>
                       <div style={{ display: 'flex', gap: 8 }}>
                         <TextInput
                           data-testid="ocp-generate-password"
@@ -502,7 +510,8 @@ export default function OpenShiftGenerateTokenModal({
                   </GridItem>
                 </Grid>
                 <div className="ado-kubeconfig-drop-footnote" style={{ marginBottom: 8 }}>
-                  Password and temporary user OAuth tokens are never saved by Preflight.
+                  Login credentials are used temporarily and never saved. Password and temporary
+                  user OAuth tokens are discarded after the service account token is minted.
                 </div>
               </>
             )}
@@ -549,7 +558,10 @@ export default function OpenShiftGenerateTokenModal({
                 </FormGroup>
               </GridItem>
               <GridItem span={6}>
-                <FormGroup label="Token duration">
+                <FormGroup
+                  label="Token duration"
+                  helperText="Actual token expiration is determined by the OpenShift API server and is shown after generation."
+                >
                   <select
                     data-testid="ocp-generate-token-duration"
                     value={duration}
@@ -677,8 +689,12 @@ export default function OpenShiftGenerateTokenModal({
               <dd data-testid="ocp-review-sa"><code>{reviewed.serviceAccount}</code></dd>
               <dt>Cluster role</dt>
               <dd data-testid="ocp-review-role"><code>{reviewed.clusterRole}</code></dd>
-              <dt>Token duration</dt>
+              <dt>Requested token duration</dt>
               <dd data-testid="ocp-review-duration">{durationLabel} ({reviewed.durationSeconds}s)</dd>
+              <dt>Actual expiration</dt>
+              <dd data-testid="ocp-review-actual-expiry">
+                Returned by the OpenShift API after generation (may differ from the requested duration).
+              </dd>
               <dt>TLS</dt>
               <dd data-testid="ocp-review-tls">
                 {reviewed.skipTls ? 'Skip verification (operator approved)' : 'Verify certificates'}

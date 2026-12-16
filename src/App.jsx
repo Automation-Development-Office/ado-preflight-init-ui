@@ -90,6 +90,7 @@ import {
   evaluateHubPreflightDependencySatisfaction,
   hubCollectionInventoryFingerprint
 } from './hubCollectionDependencySatisfaction.mjs';
+import { summarizeHubCollectionInventory } from './hubCollectionInventorySummary.mjs';
 import { VAULT_PASSWORD_HELP, VAULT_PASSWORD_REPLACE_CONFIRM, replaceVaultPassword } from './vaultPasswordGenerator.mjs';
 import { CredentialProtectionPanel } from './CredentialProtectionPanel.jsx';
 import { useConfirmDialog } from './useConfirmDialog.jsx';
@@ -246,6 +247,7 @@ import {
 } from './aapExecutionEnvironmentCheck.mjs';
 import ShellCommandBlock from './ShellCommandBlock.jsx';
 import OpenShiftGenerateTokenModal from './OpenShiftGenerateTokenModal.jsx';
+import { isOpenShiftTokenExpired } from './openshiftSaTokenGenerate.mjs';
 import {
   COMPONENT_RUN_FOCUSED_MESSAGE,
   REVIEW_STATUS,
@@ -3491,7 +3493,8 @@ function App() {
     collections: {},
     fingerprint: '',
     error: '',
-    busy: false
+    busy: false,
+    detailsOpen: false
   });
   const [activeGalaxyCredTab, setActiveGalaxyCredTab] = useState(0);
   const [activeAapAuthTab, setActiveAapAuthTab] = useState('keycloak');
@@ -6338,7 +6341,14 @@ function App() {
   const hubInventoryBound = hubCollectionInventory.fingerprint
     && hubCollectionInventory.fingerprint === hubInventoryFingerprintNow
     ? hubCollectionInventory
-    : { status: 'unchecked', collections: {}, fingerprint: '', error: '', busy: false };
+    : {
+      status: 'unchecked',
+      collections: {},
+      fingerprint: '',
+      error: '',
+      busy: false,
+      detailsOpen: false
+    };
 
   useEffect(() => {
     if (
@@ -6350,7 +6360,8 @@ function App() {
         collections: {},
         fingerprint: '',
         error: '',
-        busy: false
+        busy: false,
+        detailsOpen: false
       });
     }
   }, [hubInventoryFingerprintNow, hubCollectionInventory.fingerprint]);
@@ -6361,7 +6372,8 @@ function App() {
       ...prev,
       busy: true,
       error: '',
-      fingerprint
+      fingerprint,
+      detailsOpen: false
     }));
     try {
       const response = await fetch('/api/aap/hub-collections/inventory', {
@@ -6387,7 +6399,9 @@ function App() {
           collections: {},
           fingerprint,
           error: payload.error || 'Hub collection inventory unavailable',
-          busy: false
+          busy: false,
+          detailsOpen: false,
+          count: 0
         });
         return;
       }
@@ -6397,6 +6411,7 @@ function App() {
         fingerprint,
         error: '',
         busy: false,
+        detailsOpen: false,
         count: payload.count || 0
       });
     } catch (err) {
@@ -6405,7 +6420,9 @@ function App() {
         collections: {},
         fingerprint,
         error: String(err?.message || 'Hub collection inventory check failed'),
-        busy: false
+        busy: false,
+        detailsOpen: false,
+        count: 0
       });
     }
   };
@@ -12909,7 +12926,6 @@ function App() {
     const showValidation = required && !resolved.satisfied;
     return (
       <div data-testid={`${idPrefix}-auth-controls`}>
-        <div style={{ fontWeight: 600, marginBottom: '6px' }}>Registry authentication</div>
         <Radio
           id={`${idPrefix}-auth-admin`}
           name={`${idPrefix}-auth-mode`}
@@ -13730,26 +13746,35 @@ replace: console=tty0`}</pre>
     ),
     hubTabAuth: (
       <>
+        <p>Publish collections and/or the ADO execution environment into Private Automation Hub.</p>
         <p>
-          Hub collection publish and EE push use Contoller OAuth or admin username/password from
-          General. ansible.hub tries Hub / Galaxy API token, then Contoller OAuth, then admin basic
-          until one works.
+          Uses Contoller OAuth or admin credentials from General. Same-instance Hub can inherit the
+          General OAuth token for Hub API calls. Container registry credentials stay separate and
+          never use OAuth.
         </p>
+        <p>On Review, choose Configure AAP only to apply Hub settings without component playbooks.</p>
+      </>
+    ),
+    hubHostname: (
+      <>
+        <p>API/registry host for Private Automation Hub (host only, no path).</p>
+        <p>Defaults from General → AAP Hostname when blank. Set a different host only for an external Hub.</p>
+      </>
+    ),
+    hubCollections: (
+      <>
+        <p>Publish or refresh vendored collections in Hub validated content.</p>
         <p>
-          Same-instance Hub inherits the General OAuth token for Galaxy/Hub API use. Set an explicit
-          Galaxy → Hub / Galaxy API token only for external Hub or when Hub User Access tokens are
-          required. Container registry credentials stay separate (EE pull/push), never OAuth.
-        </p>
-        <p>
-          Hub hostname defaults from General → AAP hostname when left blank.
+          <code>infra.automation_development_office</code> is separate from additional playbook
+          requirement tarballs. Existing versions are skipped unless Force is enabled for ADO.
         </p>
       </>
     ),
     hubPublishCollection: (
       <>
         <p>
-          Publishes <code>infra.automation_development_office</code> into Private Automation Hub validated content when it is
-          missing, or refreshes it when you also enable force below.
+          Publishes <code>infra.automation_development_office</code> into Hub validated content when
+          missing, or refreshes it when Force is enabled.
         </p>
         <p>Leave off if Hub already has the collection Controller should use.</p>
       </>
@@ -13757,64 +13782,86 @@ replace: console=tty0`}</pre>
     hubPublishPreflightCollections: (
       <>
         <p>
-          Publishes selected preflight-baked collection tarballs into Hub
-          validated when missing. Does not include <code>infra.automation_development_office</code>.
+          Publishes selected preflight-baked collection tarballs into Hub validated when missing.
+          Does not include <code>infra.automation_development_office</code>.
         </p>
         <p>
-          Use the dropdown to pick which collections to upload. Already-installed
-          versions are skipped when they exist in validated, published,
-          rh-certified, or pulp (no force for these — only <code>infra.automation_development_office</code>
-          has a force checkbox).
-        </p>
-        <p>
-          The reserved <code>redhat</code> namespace is not created or
-          overwritten. If Hub already has that namespace or the certified
-          collections, those selections skip.
+          Already-installed versions are skipped. The reserved <code>redhat</code> namespace is not
+          overwritten.
         </p>
       </>
     ),
     hubForceCollectionUpdate: (
       <>
         <p>
-          Overwrites an existing <code>infra.automation_development_office</code> in Hub validated content.
-          Additional playbook collections always skip when the version already exists.
+          Overwrites an existing <code>infra.automation_development_office</code> in Hub validated
+          content. Additional playbook collections always skip when the version already exists.
         </p>
-        <p>Without this, an already-installed <code>infra.automation_development_office</code> is left as-is.</p>
+      </>
+    ),
+    hubInventoryCheck: (
+      <>
+        <p>
+          Reads installed collections from Hub (versions and missing ADO dependencies). Use this so
+          you do not need to select every collection when Hub already has compatible versions.
+        </p>
+        <p>Read-only — does not publish or change Hub content.</p>
       </>
     ),
     containerRegistryCredential: (
       <>
         <p>
-          Contoller <strong>Container Registry</strong> credential used to pull execution
-          environment images (for example the ADO EE from Private Automation Hub).
+          Contoller Container Registry credential used to pull EE images (for example ADO EE from
+          Hub). Without it, jobs can fail with <code>ImagePullBackOff</code>.
         </p>
         <p>
-          Without this, Contoller jobs can fail with <code>ImagePullBackOff</code> when the EE
-          lives on Hub. Galaxy credentials above are for collection sync; this one is for
-          container image pull.
-        </p>
-        <p>
-          Host is usually the same Hub/AAP hostname. Username/password are optional when the
-          registry allows anonymous pull or uses the Hub token path your Contoller already has.
+          Prefer administrator credentials for the same AAP/Hub instance. Use custom credentials
+          only for a different registry host.
         </p>
       </>
     ),
     hubExecutionEnvironment: (
       <>
         <p>
-          Pushes ADO EE into Private Automation Hub with <code>skopeo</code> inside this pod, then
-          optionally creates a Controller execution environment (default{' '}
+          Pushes the ADO EE into Private Automation Hub, then optionally creates a Contoller
+          execution environment (default{' '}
           <code>{defaultOrgEeName(data.aap?.organization || 'ADO')}</code>).
         </p>
+      </>
+    ),
+    hubEePullSource: (
+      <>
         <p>
-          The UI image ships a baked archive at{' '}
-          <code>docker-archive:/opt/ado-ee/ado-ee.docker.tar</code> — no host podman socket and no
-          runtime internet. Registry login uses Galaxy → Hub / Galaxy API token.
+          Default source is the baked archive at{' '}
+          <code>{HUB_EE_BAKED_SOURCE}</code> (disconnected-safe).
         </p>
         <p>
-          Without ADO EE, Controller jobs need Galaxy credentials already on the organization so
-          project sync can install vendored <code>infra.automation_development_office</code> (Galaxy tab creates them if
-          missing; leave it off if they already exist in Controller).
+          Enable only when this pod can reach ghcr.io or an internal mirror
+          ({' '}<code>{HUB_EE_REGISTRY_SOURCE}</code>).
+        </p>
+      </>
+    ),
+    hubEeSourceImage: (
+      <>
+        <p>Container image reference passed to skopeo (docker-archive or docker://).</p>
+      </>
+    ),
+    hubEeImageName: (
+      <>
+        <p>Image repository name in Private Automation Hub (default <code>ado-ee</code>).</p>
+        <p>Controller EE object name is set separately below.</p>
+      </>
+    ),
+    hubEeRegistryHost: (
+      <>
+        <p>Registry host for the pushed EE image. Defaults to Hub hostname when empty.</p>
+      </>
+    ),
+    hubEeControllerName: (
+      <>
+        <p>
+          Contoller execution environment object name (default{' '}
+          <code>{defaultOrgEeName(data.aap?.organization || 'ADO')}</code>).
         </p>
       </>
     )
@@ -18424,12 +18471,18 @@ replace: console=tty0`}</pre>
     );
   };
 
-  /** Shared Test Connection + Generate Token for Configure OpenShift and Install AAP. */
-  const renderOpenShiftConnectionTestControls = ({ allowPasswordAuth = false } = {}) => {
+  /** Shared Test Connection + Generate Token for wizard OpenShift, Configure OpenShift, Install AAP. */
+  const renderOpenShiftConnectionTestControls = ({
+    allowPasswordAuth = false,
+    featureScope = 'configure-openshift'
+  } = {}) => {
     const canTest = Boolean(
       String(data.openshift?.api_host || '').trim()
       && usableToken(data.openshift?.token)
     );
+    const generatedTokenExpired = isOpenShiftTokenExpired(ocpGeneratedTokenExpiry);
+    const authLooksExpired = ocpPingStatus === 'error'
+      && /invalid or expired/i.test(String(ocpPingMessage || ''));
     const rowStatusColor = (status) => {
       if (status === 'pass') return '#3e8635';
       if (status === 'fail') return '#c9190b';
@@ -18463,6 +18516,17 @@ replace: console=tty0`}</pre>
           >
             {allowPasswordAuth ? 'Generate API Token' : 'Generate API Token from Kubeconfig'}
           </Button>
+          {(generatedTokenExpired || authLooksExpired) && (
+            <span
+              data-testid="ocp-token-expired-hint"
+              role="status"
+              style={{ fontSize: 12, color: '#c9190b', fontWeight: 600 }}
+            >
+              {generatedTokenExpired
+                ? `Token expired (${ocpGeneratedTokenExpiry}). Generate a replacement — other OpenShift settings are kept.`
+                : 'OpenShift rejected this API token (invalid or expired). Generate a replacement — other OpenShift settings are kept.'}
+            </span>
+          )}
           <span
             className={`ado-tab-status ado-tab-status-${
               ocpPingBusy ? 'busy'
@@ -18535,10 +18599,15 @@ replace: console=tty0`}</pre>
           apiHost={data.openshift?.api_host || ''}
           skipTls={data.openshift?.skip_tls_verify === true}
           allowPasswordAuth={allowPasswordAuth === true}
+          featureScope={featureScope}
           onSuccess={(result) => {
             if (result?.token) {
               // Keep masked; operator may use Show (30s remask). Auto-ping after commit.
               // On failure the modal never calls onSuccess, so any existing form token stays.
+              // Invalidate stale connection validation until the deferred ping completes.
+              setOcpPingStatus('');
+              setOcpPingMessage('');
+              setOcpPingResult(null);
               ocpDeferPingAfterGenerateRef.current = true;
               set('openshift.token', result.token);
               setShowOpenShiftToken(false);
@@ -18558,7 +18627,11 @@ replace: console=tty0`}</pre>
     );
   };
 
-  const renderOpenShiftIntegration = ({ showIntro = true, allowPasswordAuth = false } = {}) => {
+  const renderOpenShiftIntegration = ({
+    showIntro = true,
+    allowPasswordAuth = false,
+    featureScope = 'configure-openshift'
+  } = {}) => {
     const ocpMissing = openshiftConnectionMissing(data);
     const hostMissing = ocpMissing.includes('OpenShift API URL') || ocpMissing.includes('OpenShift API Host');
     const tokenMissing = ocpMissing.includes('OpenShift API Token');
@@ -18829,7 +18902,16 @@ replace: console=tty0`}</pre>
                 : 'OpenShift API Token is required.'}
             </div>
           )}
-          {renderOpenShiftConnectionTestControls({ allowPasswordAuth })}
+          {isOpenShiftTokenExpired(ocpGeneratedTokenExpiry) && (
+            <div className="ado-field-error" role="alert" data-testid="ocp-token-field-expired">
+              This OpenShift API token expired
+              {' '}
+              ({ocpGeneratedTokenExpiry})
+              . Use Generate API Token to mint a replacement without re-entering unrelated platform settings.
+              The current token is kept if generation fails.
+            </div>
+          )}
+          {renderOpenShiftConnectionTestControls({ allowPasswordAuth, featureScope })}
         </GridItem>
       </Grid>
       {(data.component_apps?.openshift || []).includes('cert_manager') && (
@@ -24156,7 +24238,19 @@ replace: console=tty0`}</pre>
                               { inlineToggle: true }
                             )}
                           </FormGroup>
-                          {renderOpenShiftConnectionTestControls()}
+                          {isOpenShiftTokenExpired(ocpGeneratedTokenExpiry) && (
+                            <div className="ado-field-error" role="alert" data-testid="ocp-token-field-expired">
+                              This OpenShift API token expired
+                              {' '}
+                              ({ocpGeneratedTokenExpiry})
+                              . Use Generate API Token to mint a replacement without re-entering unrelated
+                              Install AAP settings. The current token is kept if generation fails.
+                            </div>
+                          )}
+                          {renderOpenShiftConnectionTestControls({
+                            allowPasswordAuth: true,
+                            featureScope: 'install-aap'
+                          })}
                         </GridItem>
                       </Grid>
                     </div>
@@ -25543,7 +25637,11 @@ replace: console=tty0`}</pre>
           <div style={{ marginTop: '16px' }}>
             <div className="ado-aap-general-section">
               <div className="ado-git-section-title" style={{ marginBottom: '10px' }}>Cluster Connection</div>
-              {renderOpenShiftIntegration({ showIntro: false, allowPasswordAuth: true })}
+              {renderOpenShiftIntegration({
+                showIntro: false,
+                allowPasswordAuth: true,
+                featureScope: 'configure-openshift'
+              })}
             </div>
             <div style={{ marginTop: '16px' }}>
               <div style={{ fontWeight: 700, marginBottom: '8px' }}>Configuration profile</div>
@@ -30179,7 +30277,11 @@ ${vaultYaml}
                         {activePlatformTab === 'openshift' && (
                           <>
                             {renderStepHelpLinks('platform.openshift', { troubleshooting: 'ado-preflight-ui/docs/preflight-user-guide/troubleshooting.md' })}
-                            {renderOpenShiftIntegration({ showIntro: false })}
+                            {renderOpenShiftIntegration({
+                              showIntro: false,
+                              allowPasswordAuth: true,
+                              featureScope: 'normal-wizard'
+                            })}
                           </>
                         )}
                         {['rhel', 'satellite', 'patching', 'aws', 'provision'].includes(activePlatformTab) && (
@@ -30320,14 +30422,14 @@ ${vaultYaml}
                   {activeAapConfigTab === 'hub' && (
                     <Grid hasGutter>
                       <GridItem span={12}>
-                        <div style={{ color: mutedTextColor, fontSize: '13px', marginBottom: '8px', marginTop: '8px' }}>
-                          <div style={{ marginBottom: '6px' }}>
-                            {labelWithHelp('Hub authentication', aapHelp.hubTabAuth)}
-                          </div>
-                          Publish the <code>infra.automation_development_office</code> collection and/or push the ADO execution
-                          environment image into Private Automation Hub. On the next screen choose
-                          {' '}<strong>Configure AAP only</strong> to apply just the AAP settings you enabled
-                          (Hub, Galaxy, Authentication, Onboard) without OpenShift/RHEL component playbooks.
+                        <div style={{ marginBottom: '8px', marginTop: '4px' }}>
+                          {labelWithHelp(
+                            'Hub settings',
+                            aapHelp.hubTabAuth,
+                            '',
+                            '',
+                            { required: false }
+                          )}
                         </div>
                         {(() => {
                           const hubReadiness = evaluateConfigureAapHubReadiness(data);
@@ -30378,13 +30480,18 @@ ${vaultYaml}
                       </GridItem>
                       <GridItem span={12}>
                         <FormGroup
-                          label={(
-                            <span>
-                              Hub hostname
-                              <span style={{ color: mutedTextColor, fontWeight: 400 }}>
-                                {' — required to publish to Hub; defaults from General AAP Hostname URL'}
-                              </span>
-                            </span>
+                          label={labelWithHelp(
+                            'Hub hostname',
+                            aapHelp.hubHostname,
+                            '',
+                            'aap.hub_hostname',
+                            {
+                              required: Boolean(
+                                data.aap.hub_publish_ado_collection
+                                || data.aap.hub_publish_preflight_collections
+                                || data.aap.hub_push_ee
+                              )
+                            }
                           )}
                         >
                           <TextInput
@@ -30400,12 +30507,6 @@ ${vaultYaml}
                               || data.aap.hub_push_ee
                             )}
                           />
-                          <div style={{ color: mutedTextColor, fontSize: '13px', margin: '4px 0 0' }}>
-                            API/registry host for Private Automation Hub (host only, no path). Used for
-                            collection publish and EE push. Defaults from General AAP Hostname; leave
-                            blank or matching Contoller host for auto-discover. Only a different Hub
-                            host counts as a manual override.
-                          </div>
                         </FormGroup>
                       </GridItem>
                       <GridItem span={12}>
@@ -30419,25 +30520,19 @@ ${vaultYaml}
                       </GridItem>
                       {activeHubSubTab === 'collections' && (
                         <GridItem span={12}>
-                          <FormGroup label={labelWithHelp('Collections', (
-                            <>
-                              <p>Publish or refresh vendored collections in Private Automation Hub validated content.</p>
-                              <p><code>infra.automation_development_office</code> is separate from the additional playbook-requirement tarballs.</p>
-                              <p>Everything skips when the version already exists unless Force is checked for <code>infra.automation_development_office</code> only.</p>
-                            </>
-                          ))}>
+                          <FormGroup label={labelWithHelp('Collections', aapHelp.hubCollections)}>
                             <Checkbox
                               label={labelWithHelp(
-                                'Install or update infra.automation_development_office collection in Hub validated content (optional)',
+                                'Install or update infra.automation_development_office',
                                 aapHelp.hubPublishCollection
                               )}
                               isChecked={data.aap.hub_publish_ado_collection === true}
                               onChange={(_, v) => setAapHubValidated(v)}
                             />
-                            <div style={{ marginTop: '12px' }}>
+                            <div style={{ marginTop: '10px' }}>
                               <Checkbox
                                 label={labelWithHelp(
-                                  'Force infra.automation_development_office collection update if already installed',
+                                  'Force update if already installed',
                                   aapHelp.hubForceCollectionUpdate
                                 )}
                                 isChecked={data.aap.hub_force_ado_collection_update}
@@ -30445,11 +30540,11 @@ ${vaultYaml}
                                 onChange={(_, v) => set('aap.hub_force_ado_collection_update', v)}
                               />
                             </div>
-                            <div style={{ marginTop: '12px' }}>
+                            <div style={{ marginTop: '10px' }}>
                               <Checkbox
                                 id="aap-hub-publish-preflight-collections"
                                 label={labelWithHelp(
-                                  'Install additional collections that are requirements for playbooks',
+                                  'Install additional playbook requirement collections',
                                   aapHelp.hubPublishPreflightCollections
                                 )}
                                 isChecked={data.aap.hub_publish_preflight_collections === true}
@@ -30486,9 +30581,6 @@ ${vaultYaml}
                                   >
                                     Clear all
                                   </Button>
-                                  <span style={{ fontSize: '13px', color: mutedTextColor }}>
-                                    Skip if version already on Hub (no force). Reserved redhat namespace is not overwritten.
-                                  </span>
                                   <Button
                                     variant="secondary"
                                     isSmall
@@ -30496,27 +30588,33 @@ ${vaultYaml}
                                     onClick={() => { checkHubCollectionInventory(); }}
                                     data-testid="hub-collection-inventory-check"
                                   >
-                                    {hubInventoryBound.busy ? 'Checking Hub…' : 'Check Hub inventory'}
+                                    {hubInventoryBound.busy
+                                      ? 'Checking…'
+                                      : 'Check installed collections'}
                                   </Button>
+                                  <span style={{ fontSize: '13px' }}>
+                                    {labelWithHelp('', aapHelp.hubInventoryCheck)}
+                                  </span>
                                 </div>
                                 {(() => {
+                                  const inventorySummary = summarizeHubCollectionInventory({
+                                    inventory: hubInventoryBound,
+                                    requirements: HUB_ADO_REQUIRED_CONSTRAINTS,
+                                    busy: hubInventoryBound.busy === true
+                                  });
                                   const depEval = evaluateHubPreflightDependencySatisfaction({
                                     selectedNames: data.aap.hub_publish_preflight_collection_names,
                                     inventory: hubInventoryBound,
                                     requirements: HUB_ADO_REQUIRED_CONSTRAINTS
                                   });
-                                  if (depEval.status === HUB_DEP_STATUS.IDLE
-                                    || depEval.status === HUB_DEP_STATUS.SATISFIED) {
-                                    return null;
-                                  }
-                                  // Unchecked inventory: no banner (unknown ≠ missing).
-                                  // After a failed check, show a neutral status — still not "missing".
-                                  if (depEval.status === HUB_DEP_STATUS.UNKNOWN) {
-                                    if (hubInventoryBound.status !== 'unavailable') return null;
-                                    return (
+
+                                  const panels = [];
+                                  if (inventorySummary.kind === 'loading') {
+                                    panels.push(
                                       <div
+                                        key="inv-loading"
                                         role="status"
-                                        data-testid="hub-collection-deps-unknown"
+                                        data-testid="hub-collection-inventory-loading"
                                         style={{
                                           marginBottom: '8px',
                                           padding: '8px 10px',
@@ -30527,32 +30625,124 @@ ${vaultYaml}
                                           fontSize: '13px'
                                         }}
                                       >
-                                        {depEval.message}
-                                        {hubInventoryBound.error
-                                          ? ` (${hubInventoryBound.error})`
-                                          : ''}
+                                        {inventorySummary.headline}
+                                      </div>
+                                    );
+                                  } else if (inventorySummary.kind === 'error') {
+                                    panels.push(
+                                      <div
+                                        key="inv-error"
+                                        role="alert"
+                                        data-testid="hub-collection-inventory-error"
+                                        style={{
+                                          marginBottom: '8px',
+                                          padding: '8px 10px',
+                                          borderRadius: '6px',
+                                          border: `1px solid ${borderColor}`,
+                                          background: isDark ? '#1f1f1f' : '#f5f5f5',
+                                          color: mutedTextColor,
+                                          fontSize: '13px'
+                                        }}
+                                      >
+                                        <div style={{ fontWeight: 600 }}>{inventorySummary.headline}</div>
+                                        <div style={{ marginTop: '4px' }}>{inventorySummary.detail}</div>
+                                        {inventorySummary.error ? (
+                                          <div style={{ marginTop: '4px' }}>{inventorySummary.error}</div>
+                                        ) : null}
+                                      </div>
+                                    );
+                                  } else if (inventorySummary.kind === 'ok') {
+                                    panels.push(
+                                      <div
+                                        key="inv-ok"
+                                        role="status"
+                                        data-testid="hub-collection-inventory-result"
+                                        style={{
+                                          marginBottom: '8px',
+                                          padding: '8px 10px',
+                                          borderRadius: '6px',
+                                          border: `1px solid ${borderColor}`,
+                                          background: isDark ? '#1f1f1f' : '#f5f5f5',
+                                          fontSize: '13px'
+                                        }}
+                                      >
+                                        <div style={{ fontWeight: 600 }}>{inventorySummary.headline}</div>
+                                        {inventorySummary.detail ? (
+                                          <div style={{ marginTop: '4px', color: mutedTextColor }}>
+                                            {inventorySummary.detail}
+                                          </div>
+                                        ) : null}
+                                        <Button
+                                          variant="link"
+                                          isInline
+                                          isSmall
+                                          style={{ marginTop: '4px', paddingLeft: 0 }}
+                                          data-testid="hub-collection-inventory-details-toggle"
+                                          onClick={() => {
+                                            setHubCollectionInventory((prev) => ({
+                                              ...prev,
+                                              detailsOpen: !prev.detailsOpen
+                                            }));
+                                          }}
+                                        >
+                                          {hubInventoryBound.detailsOpen
+                                            ? 'Hide installed versions'
+                                            : 'Show installed versions'}
+                                        </Button>
+                                        {hubInventoryBound.detailsOpen ? (
+                                          <ul
+                                            data-testid="hub-collection-inventory-details"
+                                            style={{ margin: '6px 0 0 18px', padding: 0 }}
+                                          >
+                                            {inventorySummary.installedRows.length === 0 ? (
+                                              <li style={{ color: mutedTextColor }}>
+                                                No required collections found on Hub.
+                                              </li>
+                                            ) : inventorySummary.installedRows.map((row) => (
+                                              <li key={row.name}>
+                                                <code>{row.name}</code>
+                                                {': '}
+                                                {row.versions.join(', ')}
+                                              </li>
+                                            ))}
+                                            {inventorySummary.missing.length ? (
+                                              <li style={{ marginTop: '4px' }}>
+                                                Missing:
+                                                {' '}
+                                                {inventorySummary.missing.map((name) => (
+                                                  <code key={name} style={{ marginRight: '6px' }}>{name}</code>
+                                                ))}
+                                              </li>
+                                            ) : null}
+                                          </ul>
+                                        ) : null}
                                       </div>
                                     );
                                   }
-                                  return (
-                                    <div
-                                      role="alert"
-                                      data-testid="hub-collection-deps-warning"
-                                      style={{
-                                        marginBottom: '8px',
-                                        padding: '8px 10px',
-                                        borderRadius: '6px',
-                                        border: '1px solid #c9190b',
-                                        background: 'rgba(201, 25, 11, 0.06)',
-                                        color: isDark ? '#f5c6c2' : '#5c1a14',
-                                        fontSize: '13px'
-                                      }}
-                                    >
-                                      {depEval.message}
-                                      {' '}
-                                      Select those collections for publication, or leave them unselected if a compatible version is already on Hub.
-                                    </div>
-                                  );
+
+                                  // Selection-aware warning (confirmed missing only after inventory).
+                                  if (depEval.status === HUB_DEP_STATUS.WARNING) {
+                                    panels.push(
+                                      <div
+                                        key="dep-warn"
+                                        role="alert"
+                                        data-testid="hub-collection-deps-warning"
+                                        style={{
+                                          marginBottom: '8px',
+                                          padding: '8px 10px',
+                                          borderRadius: '6px',
+                                          border: '1px solid #c9190b',
+                                          background: 'rgba(201, 25, 11, 0.06)',
+                                          color: isDark ? '#f5c6c2' : '#5c1a14',
+                                          fontSize: '13px'
+                                        }}
+                                      >
+                                        {depEval.message}
+                                      </div>
+                                    );
+                                  }
+
+                                  return panels;
                                 })()}
                                 <div
                                   style={{
@@ -30592,7 +30782,7 @@ ${vaultYaml}
                             <FormGroup label={labelWithHelp('Execution environment (optional)', aapHelp.hubExecutionEnvironment)}>
                               <Checkbox
                                 id="aap-hub-push-ee"
-                                label="Push ADO EE image to AAP Hub (optional)"
+                                label="Push ADO EE image to AAP Hub"
                                 isChecked={data.aap.hub_push_ee === true}
                                 onChange={(_, v) => setAapHubPushEe(v)}
                               />
@@ -30601,36 +30791,32 @@ ${vaultYaml}
                           {data.aap.hub_push_ee && (
                             <>
                               <GridItem span={12}>
-                                <Checkbox
-                                  id="aap-hub-ee-pull"
-                                  label="Pull source from a registry instead of the baked archive (needs network)"
-                                  isChecked={data.aap.hub_ee_pull === true}
-                                  onChange={(_, v) => {
-                                    setData(prev => {
-                                      const copy = JSON.parse(JSON.stringify(prev));
-                                      if (!copy.aap) copy.aap = {};
-                                      copy.aap.hub_ee_pull = v === true;
-                                      copy.aap.hub_ee_source_image = v
-                                        ? HUB_EE_REGISTRY_SOURCE
-                                        : HUB_EE_BAKED_SOURCE;
-                                      return copy;
-                                    });
-                                  }}
-                                />
-                                <p style={{ color: mutedTextColor, marginTop: '4px', marginBottom: 0 }}>
-                                  Leave unchecked for disconnected labs (default
-                                  {' '}<code>{HUB_EE_BAKED_SOURCE}</code>). Only enable when this
-                                  pod can reach ghcr.io or an internal mirror
-                                  ({' '}<code>{HUB_EE_REGISTRY_SOURCE}</code>).
+                                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', flexWrap: 'wrap' }}>
+                                  <Checkbox
+                                    id="aap-hub-ee-pull"
+                                    label="Pull source from a registry"
+                                    isChecked={data.aap.hub_ee_pull === true}
+                                    onChange={(_, v) => {
+                                      setData(prev => {
+                                        const copy = JSON.parse(JSON.stringify(prev));
+                                        if (!copy.aap) copy.aap = {};
+                                        copy.aap.hub_ee_pull = v === true;
+                                        copy.aap.hub_ee_source_image = v
+                                          ? HUB_EE_REGISTRY_SOURCE
+                                          : HUB_EE_BAKED_SOURCE;
+                                        return copy;
+                                      });
+                                    }}
+                                  />
+                                  {labelWithHelp('', aapHelp.hubEePullSource)}
+                                </div>
+                                <p style={{ color: mutedTextColor, marginTop: '4px', marginBottom: 0, fontSize: '13px' }}>
+                                  Leave unchecked for disconnected labs.
                                 </p>
                               </GridItem>
                               <GridItem span={8}>
                                 <FormGroup
-                                  label={
-                                    data.aap.hub_ee_pull
-                                      ? 'Source image (registry pull)'
-                                      : 'Source image (baked archive in this pod)'
-                                  }
+                                  label={labelWithHelp('Source image', aapHelp.hubEeSourceImage)}
                                 >
                                   <TextInput
                                     value={data.aap.hub_ee_source_image || (data.aap.hub_ee_pull ? HUB_EE_REGISTRY_SOURCE : HUB_EE_BAKED_SOURCE)}
@@ -30641,23 +30827,15 @@ ${vaultYaml}
                               </GridItem>
                               <GridItem span={4}>
                                 <FormGroup
-                                  label={(
-                                    <span>
-                                      Hub image name
-                                      <span style={{ color: mutedTextColor, fontWeight: 400 }}>
-                                        {' — container name in Private Automation Hub'}
-                                      </span>
-                                    </span>
-                                  )}
+                                  label={labelWithHelp('Registry image name', aapHelp.hubEeImageName)}
                                 >
                                   <TextInput
                                     value={data.aap.hub_ee_name}
                                     onChange={(_, v) => setAapHubEeNameField('hub_ee_name', normalizeHubImageName(v))}
                                     placeholder={defaultHubImageName()}
                                   />
-                                  <p style={{ color: mutedTextColor, marginTop: '4px', marginBottom: 0 }}>
-                                    Registry image name must be lowercase (default <code>ado-ee</code>).
-                                    Display label remains &quot;ADO EE&quot;; Contoller EE object name is separate below.
+                                  <p style={{ color: mutedTextColor, marginTop: '4px', marginBottom: 0, fontSize: '13px' }}>
+                                    Registry image name must be lowercase.
                                   </p>
                                 </FormGroup>
                               </GridItem>
@@ -30671,14 +30849,7 @@ ${vaultYaml}
                               </GridItem>
                               <GridItem span={8}>
                                 <FormGroup
-                                  label={(
-                                    <span>
-                                      Hub registry host
-                                      <span style={{ color: mutedTextColor, fontWeight: 400 }}>
-                                        {' — Defaults to Hub hostname when empty'}
-                                      </span>
-                                    </span>
-                                  )}
+                                  label={labelWithHelp('Hub registry host', aapHelp.hubEeRegistryHost)}
                                 >
                                   <TextInput
                                     value={data.aap.hub_ee_registry}
@@ -30694,7 +30865,7 @@ ${vaultYaml}
                               <GridItem span={12}>
                                 <FormGroup
                                   label={labelWithHelp(
-                                    'Container registry login (skopeo / Contoller EE pull)',
+                                    'Registry authentication',
                                     aapHelp.containerRegistryCredential
                                   )}
                                 >
@@ -30731,13 +30902,9 @@ ${vaultYaml}
                               {data.aap.hub_ee_create_execution_environment !== false && (
                                 <GridItem span={6}>
                                   <FormGroup
-                                    label={(
-                                      <span>
-                                        Contoller EE name
-                                        <span style={{ color: mutedTextColor, fontWeight: 400 }}>
-                                          {` — defaults to ${defaultOrgEeName(data.aap.organization || 'ADO')} (ORG-ee)`}
-                                        </span>
-                                      </span>
+                                    label={labelWithHelp(
+                                      'Controller EE name',
+                                      aapHelp.hubEeControllerName
                                     )}
                                   >
                                     <TextInput
@@ -30749,11 +30916,11 @@ ${vaultYaml}
                                 </GridItem>
                               )}
                               <GridItem span={12}>
-                                <FormGroup label="Hub / Contoller EE description">
+                                <FormGroup label="Description">
                                   <textarea
                                     value={data.aap.hub_ee_description}
                                     onChange={e => set('aap.hub_ee_description', e.target.value)}
-                                    rows={4}
+                                    rows={3}
                                     style={{ width: '100%', padding: '8px' }}
                                   />
                                 </FormGroup>

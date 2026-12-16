@@ -30,11 +30,18 @@ Guided workflows still cover:
 
 Ask / search also covers curated topics such as ACM Fleet Management, **OpenShift OIDC / Keycloak read
 failures**, **RHBK Client-only playbook selection**, **MinIO OIDC / Keycloak
-client failures**, and the collection-wide **Ansible `no_log` overrides** audit
-via `docs/troubleshooting/`. Questions about **Configure Default Ingress
-Certificate** and **NFS CSI / NFS StorageClass** are answered from the matching
-component guides in `docs/components/` and cite the role README as a second
-source, so the wording always matches the form.
+client failures**, the collection-wide **Ansible `no_log` overrides** audit,
+and **TLS / certificate trust** entries (**TLS-001** Contoller Git sync,
+**TLS-002** Galaxy/Hub SSL, **TLS-003** EE ImagePullBackOff / OpenShift registry
+trust, plus the independent TLS layers matrix) via `docs/troubleshooting/`.
+Paste exact error lines (for example `ImagePullBackOff`, `GIT_SSL_NO_VERIFY`,
+`GALAXY_IGNORE_CERTS`, `CERTIFICATE_VERIFY_FAILED`) for offline retrieval.
+Secure CA-based resolutions are documented first; lab TLS bypasses are labelled
+as alternatives. The Assistant does not apply Contoller or OpenShift security
+changes. Questions about **Configure Default Ingress Certificate** and **NFS CSI
+/ NFS StorageClass** are answered from the matching component guides in
+`docs/components/` and cite the role README as a second source, so the wording
+always matches the form.
 
 ### Sources open the cited section
 

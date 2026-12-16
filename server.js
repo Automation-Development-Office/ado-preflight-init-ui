@@ -7492,13 +7492,16 @@ function openshiftSaTokenAuthFromBody(body = {}) {
   const authMethod = String(body.auth_mode || body.authMethod || 'kubeconfig').trim() === 'password'
     ? 'password'
     : 'kubeconfig';
-  // Password auth is only offered in Configure OpenShift UI. Reject unless the
-  // client declares that scope (defense in depth; Install AAP never sends this).
-  if (authMethod === 'password' && body.feature_scope !== 'configure-openshift') {
+  // Password auth is offered for normal wizard OpenShift, Configure OpenShift, and
+  // Install AAP. Reject other scopes (Install OpenShift never sends password auth).
+  const passwordScopes = new Set(['configure-openshift', 'install-aap', 'normal-wizard']);
+  if (authMethod === 'password' && !passwordScopes.has(String(body.feature_scope || '').trim())) {
     return {
       ok: false,
       code: 'password-auth-scope',
-      error: 'Username/password token generation is only available for Configure OpenShift.'
+      error:
+        'Username/password token generation is only available for the OpenShift platform '
+        + 'wizard, Configure OpenShift, and Install AAP on an existing cluster.'
     };
   }
   if (authMethod === 'kubeconfig' && !String(body.kubeconfig || '').trim()) {

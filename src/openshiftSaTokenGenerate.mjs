@@ -45,13 +45,34 @@ export function parseDurationSeconds(raw, fallback = DEFAULT_TOKEN_DURATION_SECO
   if (raw == null || raw === '') return fallback;
   if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
   const text = String(raw).trim().toLowerCase();
-  const match = text.match(/^(\d+)(s|m|h)?$/);
+  const match = text.match(/^(\d+)(s|m|h|d)?$/);
   if (!match) return fallback;
   const n = Number(match[1]);
   const unit = match[2] || 's';
+  if (unit === 'd') return n * 86400;
   if (unit === 'h') return n * 3600;
   if (unit === 'm') return n * 60;
   return n;
+}
+
+/** True when a TokenRequest expirationTimestamp is in the past (or unparsable → false). */
+export function isOpenShiftTokenExpired(expirationTimestamp, nowMs = Date.now()) {
+  const text = String(expirationTimestamp || '').trim();
+  if (!text) return false;
+  const ms = Date.parse(text);
+  if (!Number.isFinite(ms)) return false;
+  return ms <= nowMs;
+}
+
+/** Allowed feature_scope values for username/password SA token generation. */
+export const OPENSHIFT_PASSWORD_AUTH_SCOPES = Object.freeze([
+  'configure-openshift',
+  'install-aap',
+  'normal-wizard'
+]);
+
+export function isOpenShiftPasswordAuthScope(scope) {
+  return OPENSHIFT_PASSWORD_AUTH_SCOPES.includes(String(scope || '').trim());
 }
 
 export function bindingName(saName, clusterRole) {

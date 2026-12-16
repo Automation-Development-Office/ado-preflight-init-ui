@@ -20,6 +20,9 @@ import {
   buildReviewedTarget,
   generateOpenShiftSaToken,
   previewOpenShiftSaTokenPlan,
+  parseDurationSeconds,
+  isOpenShiftTokenExpired,
+  isOpenShiftPasswordAuthScope,
   DEFAULT_SA_NAME,
   DEFAULT_SA_NAMESPACE,
   DEFAULT_CLUSTER_ROLE
@@ -27,6 +30,25 @@ import {
 import { ERROR_KIND } from '../src/ocpApiTransport.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+
+test('parseDurationSeconds supports hour and day units; eight-hour default', () => {
+  assert.equal(parseDurationSeconds('8h'), 28800);
+  assert.equal(parseDurationSeconds('1h'), 3600);
+  assert.equal(parseDurationSeconds('24h'), 86400);
+  assert.equal(parseDurationSeconds('7d'), 7 * 86400);
+  assert.equal(parseDurationSeconds('30d'), 30 * 86400);
+  assert.equal(parseDurationSeconds(''), 28800);
+});
+
+test('isOpenShiftTokenExpired and password auth scopes', () => {
+  assert.equal(isOpenShiftTokenExpired(''), false);
+  assert.equal(isOpenShiftTokenExpired('2099-01-01T00:00:00Z'), false);
+  assert.equal(isOpenShiftTokenExpired('2000-01-01T00:00:00Z'), true);
+  assert.equal(isOpenShiftPasswordAuthScope('configure-openshift'), true);
+  assert.equal(isOpenShiftPasswordAuthScope('install-aap'), true);
+  assert.equal(isOpenShiftPasswordAuthScope('normal-wizard'), true);
+  assert.equal(isOpenShiftPasswordAuthScope('install-openshift'), false);
+});
 
 test('cluster identity and trusted OAuth endpoint policy', () => {
   assert.equal(
@@ -228,10 +250,15 @@ test('unsupported IdP HTML login and invalid credentials classification via help
   const modal = fs.readFileSync(path.join(ROOT, 'src/OpenShiftGenerateTokenModal.jsx'), 'utf8');
   assert.match(modal, /allowPasswordAuth/);
   assert.match(modal, /ocp-generate-auth-password/);
-  assert.match(modal, /feature_scope:\s*'configure-openshift'/);
+  assert.match(modal, /feature_scope:\s*featureScope/);
   assert.match(modal, /auth_mode:\s*'password'/);
+  assert.match(modal, /Username \/ Password/);
+  assert.match(modal, /allowPasswordAuth \? 'password' : 'kubeconfig'/);
   const app = fs.readFileSync(path.join(ROOT, 'src/App.jsx'), 'utf8');
   assert.match(app, /allowPasswordAuth:\s*true/);
+  assert.match(app, /featureScope:\s*'normal-wizard'/);
+  assert.match(app, /featureScope:\s*'install-aap'/);
+  assert.match(app, /featureScope:\s*'configure-openshift'/);
 });
 
 test('password authMethod is part of reviewed target', () => {
@@ -312,7 +339,10 @@ test('generateOpenShiftSaToken password mode uses ephemeral kubeconfig transport
 test('preview password scope rejection is enforced in server helper contract (source)', () => {
   const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
   assert.match(server, /password-auth-scope/);
-  assert.match(server, /feature_scope !== 'configure-openshift'/);
+  assert.match(server, /configure-openshift/);
+  assert.match(server, /install-aap/);
+  assert.match(server, /normal-wizard/);
+  assert.match(server, /passwordScopes/);
   assert.match(server, /clearOpenShiftTokenSecrets/);
 });
 

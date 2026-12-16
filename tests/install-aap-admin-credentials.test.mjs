@@ -83,20 +83,19 @@ test('Install AAP form requires Admin Password with clear inline error copy', ()
   assert.doesNotMatch(app, /Automatically generate admin password/);
 });
 
-test('Install AAP OpenShift connection reuses shared Test Connection + Generate Token', () => {
+test('Install AAP OpenShift connection reuses shared Test Connection + Generate Token with password auth', () => {
   const app = fs.readFileSync(path.join(ROOT, 'src/App.jsx'), 'utf8');
   const helperIdx = app.indexOf('const renderOpenShiftConnectionTestControls');
   assert.ok(helperIdx > 0);
   const installConnIdx = app.indexOf('ado-install-aap-section-title">OpenShift connection');
   assert.ok(installConnIdx > 0);
-  const afterConn = app.slice(installConnIdx, installConnIdx + 2500);
-  assert.match(afterConn, /renderOpenShiftConnectionTestControls\(\)/);
-  assert.doesNotMatch(afterConn, /allowPasswordAuth:\s*true/);
-  assert.match(app, /Generate API Token from Kubeconfig/);
+  const afterConn = app.slice(installConnIdx, installConnIdx + 3500);
+  assert.match(afterConn, /renderOpenShiftConnectionTestControls\(\{/);
+  assert.match(afterConn, /allowPasswordAuth:\s*true/);
+  assert.match(afterConn, /featureScope:\s*'install-aap'/);
+  assert.match(app, /Generate API Token/);
   assert.match(app, /pingOpenShiftCluster/);
   assert.match(app, /OpenShiftGenerateTokenModal/);
-  // Password auth is Configure OpenShift only — Install AAP keeps kubeconfig workflow.
-  assert.match(app, /allowPasswordAuth:\s*true/);
 });
 
 test('blank Admin Password is a Step 5 / secret-gap blocker for install-aap', () => {

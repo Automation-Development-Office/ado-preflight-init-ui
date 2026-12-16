@@ -56,12 +56,20 @@ before rebuilding the knowledge bundle when the sibling `ado` collection changes
 | `minio-oidc-deployment-merge-patch.md` | source-fixed | MinIO OIDC JSON merge patch invalidates Deployment containers |
 | `minio-oidc-empty-config-url.md` | source-fixed | Empty `MINIO_IDENTITY_OPENID_CONFIG_URL` / unexpected scheme found |
 
+### TLS / certificate trust
+
+| Entry | Status | Subject |
+| --- | --- | --- |
+| `tls-layers.md` | resolved | Independent TLS verification layers (matrix) |
+| `git-tls.md` (TLS-001) | resolved | Contoller Git project sync vs Preflight Git TLS |
+| `tls-002-galaxy-ssl.md` (TLS-002) | resolved | Galaxy / Hub SSL during Contoller project sync |
+| `tls-003-ee-imagepull.md` (TLS-003) | resolved | EE ImagePullBackOff / OpenShift registry trust |
+
 ### Storage / Git / other apps
 
 | Entry | Status | Subject |
 | --- | --- | --- |
 | `git-credential-clean-remote.md` | source-fixed | Remote URL without a token; credential file |
-| `git-tls.md` | source-fixed | Git TLS verification |
 | `gitlab-saml-username.md` | source-fixed | GitLab account name plus a personal access token |
 | `gitlab-unused-keycloak-client.md` | source-fixed | Unused GitLab Keycloak client |
 | `grafana-postgres.md` | source-fixed | SQLite default, PostgreSQL, and data reset |

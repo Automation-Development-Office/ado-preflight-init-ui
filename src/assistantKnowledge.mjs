@@ -34,6 +34,21 @@ const SYNONYM_GROUPS = [
   ['roadmap', 'product roadmap', 'ado roadmap', 'virtualization networking', 'multus', 'nmstate', 'acm policy', 'tabled', 'gap analysis'],
   ['install aap', 'configure aap', 'install openshift', 'configure openshift', 'onboard', 'git configuration', 'git integration', 'auto-push', 'review and publish'],
   ['galaxy cache', 'galaxy_cache', 'api.json', 'dependencies map', 'failed to resolve the requested dependencies map', 'middleware_automation.keycloak'],
+  [
+    'git_ssl_no_verify', 'awx_task_env', 'git ls-remote', 'controller project synchronization',
+    'gitlab certificate', 'github enterprise certificate', 'preflight git works but aap git fails',
+    'controller-wide git tls', 'tls-001'
+  ],
+  [
+    'galaxy_ignore_certs', 'ignore ansible galaxy ssl', 'ignore galaxy/hub tls',
+    'certificate_verify_failed', 'ansible-galaxy ssl', 'private automation hub ssl', 'tls-002'
+  ],
+  [
+    'imagepullbackoff', 'errimagepull', 'receptor detail', 'additionaltrustedca', 'insecureregistries',
+    'x509: certificate signed by unknown authority', 'cri-o', 'ado-ee', 'skopeo push succeeds',
+    'execution environment registry', 'tls-003'
+  ],
+  ['tls layers', 'independent tls', 'trust my internal automation hub certificate', 'controller git ssl'],
   ['ingress', 'ingress certificate', 'default ingress', 'update_default_ingress', 'ocp_default_ingress_cert', 'router', 'wildcard'],
   ['nfs', 'nfs csi', 'nfs-csi', 'ocp_nfs_storage', 'storage class', 'storage_class'],
   ['generate only', 'controller apply', 'simulation mode', 'apply_aap_configs', 'review and publish'],
@@ -392,7 +407,33 @@ function scoreDoc(doc, question, needles, sessionNeedles = new Set()) {
     'rhbk_no_log',
     'ansible no_log overrides',
     'disable no_log',
-    'hardcoded no_log'
+    'hardcoded no_log',
+    'git_ssl_no_verify',
+    'awx_task_env',
+    'git ls-remote',
+    'self-signed certificate in certificate chain',
+    'unable to get local issuer certificate',
+    'preflight can clone git but aap cannot',
+    'preflight git works but aap git fails',
+    'gitlab project sync self-signed',
+    'gitlab project sync self-signed certificate',
+    'project sync self-signed',
+    'where do i configure controller git ssl',
+    'galaxy_ignore_certs',
+    'ignore ansible galaxy ssl certificate verification',
+    'certificate_verify_failed',
+    'ansible-galaxy certificate_verify_failed',
+    'failed to connect to galaxy server',
+    'error when finding available api versions',
+    'imagepullbackoff',
+    'receptor detail: error creating pod',
+    'error creating pod: container failed to start',
+    'x509: certificate signed by unknown authority',
+    'additionaltrustedca',
+    'insecureregistries',
+    'skopeo pushed successfully but my aap job',
+    'aap cannot pull my execution environment',
+    'how do i trust my internal automation hub certificate'
   ].forEach(phrase => {
     if (q.includes(phrase) && (keywords.includes(phrase) || body.includes(phrase))) extra += 90;
   });
