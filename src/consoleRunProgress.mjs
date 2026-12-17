@@ -823,6 +823,7 @@ export function expandPlaybookWorkflowRows(rows = [], opts = {}) {
   }
 
   let runningAssigned = false;
+  let failureAssigned = false;
   const children = selected.map((step, index) => {
     const label = displayNameForPlaybookStep(step);
     const evidence = evidenceByStep[index] || null;
@@ -835,6 +836,8 @@ export function expandPlaybookWorkflowRows(rows = [], opts = {}) {
     } else if (evidence?.status === 'failed') {
       state = 'failed';
       statusLabel = 'Failed';
+      detail = currentTask ? `Failed task: ${currentTask}` : detail;
+      failureAssigned = true;
     } else if (playbookExec === 'running' && !runningAssigned) {
       const priorSettled = selected.slice(0, index).every((_, priorIdx) => {
         const priorEv = evidenceByStep[priorIdx];
@@ -859,6 +862,28 @@ export function expandPlaybookWorkflowRows(rows = [], opts = {}) {
       // Keep Pending when complete status has no RECAP evidence at all.
       state = 'pending';
       statusLabel = 'Pending';
+    } else if (
+      playbookExec === 'failed'
+      && !evidence
+    ) {
+      // Terminal failure: do not leave trailing steps Pending / Running.
+      // If no failed evidence yet, the first unsettled step is the failure;
+      // later ones were not executed.
+      if (!failureAssigned) {
+        state = 'failed';
+        statusLabel = 'Failed';
+        detail = currentTask ? `Failed task: ${currentTask}` : '';
+        failureAssigned = true;
+      } else {
+        state = 'skipped';
+        statusLabel = 'Not executed — stopped on failure';
+      }
+    } else if (playbookExec === 'cancelled' && !evidence) {
+      state = 'skipped';
+      statusLabel = 'Not executed — cancelled';
+    } else if (playbookExec === 'interrupted' && !evidence) {
+      state = 'skipped';
+      statusLabel = 'Not executed — interrupted';
     }
     return {
       id: `pb-${String(step.id || index)}`,
@@ -868,7 +893,9 @@ export function expandPlaybookWorkflowRows(rows = [], opts = {}) {
       parentId: 'bs-playbooks',
       expected: 1,
       state,
-      percent: state === 'done' ? 100 : state === 'running' ? 50 : state === 'failed' ? 100 : 0,
+      percent: state === 'done' || state === 'failed' || state === 'skipped'
+        ? 100
+        : state === 'running' ? 50 : 0,
       statusLabel,
       recap: evidence || null
     };

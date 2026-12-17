@@ -99,10 +99,16 @@ async function hubCollectionToReview(page) {
   if (await galaxy.isChecked()) await galaxy.uncheck();
   await page.getByRole('tab', { name: /^Hub$/i }).click();
   await page.getByRole('tab', { name: /^Collections$/i }).click();
+  // Current UI label (Dec 16 Hub inventory): "Install or update infra.automation_development_office"
+  // (no trailing "collection"). PatternFly check input may lack an accessible name, so match by
+  // visible label text on the check wrapper.
   const hubCollection = page.locator('div.pf-v6-c-check, div.pf-v5-c-check, .pf-m-standalone, div[class*="-c-check"]')
-    .filter({ hasText: /Install or update infra\.automation_development_office collection/i })
+    .filter({ hasText: /Install or update infra\.automation_development_office/i })
     .locator('input[type="checkbox"]').first();
+  await expect(hubCollection).toBeVisible({ timeout: 15_000 });
+  await expect(hubCollection).toBeEnabled();
   await hubCollection.check();
+  await expect(hubCollection).toBeChecked();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
   await chooseQuickOnly(page);
 }

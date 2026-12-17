@@ -359,10 +359,10 @@ test('real console: auto-push off shows Skipped; push failure shows Failed', asy
   await expect(workflow(page)).not.toContainText(/Not verified/i);
 });
 
-test('real console: playbook rerun shows execution-only stages', async ({ page }) => {
+test('real console: first in-session playbooks preserve generation and Git stages', async ({ page }) => {
   test.setTimeout(180_000);
   await page.setViewportSize(VIEWPORT);
-  const form = writeForm({ aap: false });
+  const form = writeForm({ aap: false, autoPush: false });
   await routePlan(page, form);
   await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
   await importFile(page, form);
@@ -376,7 +376,7 @@ test('real console: playbook rerun shows execution-only stages', async ({ page }
     timeout: 20_000
   });
 
-  // Primary action becomes Run Selected Playbooks after No-AAP generation.
+  // First "Run Selected Playbooks" after generation — same bootstrap session (not a Day-2 rerun).
   const runPlaybooks = page.locator('#assistant-run-bootstrap');
   await expect(runPlaybooks).toContainText(/Run Selected Playbooks/i, { timeout: 20_000 });
 
@@ -385,20 +385,19 @@ test('real console: playbook rerun shows execution-only stages', async ({ page }
   await expect.poll(async () => (await harness.state()).accepted.length).toBe(2);
   await expect(workflow(page)).toBeVisible();
   await expect(workflow(page)).toContainText(/Execut(?:e|ing) selected playbooks/i);
-  // Current Ansible task while the selected playbook is running (no RECAP yet).
   await expect(workflow(page)).toContainText(/Waiting for OAuth rollout|OAuth rollout|Running/i);
-  // Rerun must not re-list generation stages. Git may remain from the generation
-  // snapshot (Skipped when auto_push is off, Complete when a push was verified).
-  await expect(workflow(page)).not.toContainText(/Writ(?:e|ing) Preflight JSON/i);
-  await expect(workflow(page)).not.toContainText(/Generat(?:e|ing) environment/i);
+  // Accepted session contract: generation + Git evidence stay visible.
+  await expect(workflow(page)).toContainText(/Writ(?:e|ing) Preflight JSON/i);
+  await expect(workflow(page)).toContainText(/Generat(?:e|ing) environment/i);
+  await expect(workflow(page)).toContainText(/Pushing Bootstrap repository to Git/i);
+  await expect(workflow(page)).toContainText(/Skipped|Complete/i);
   await assertNoInternalWorkflowScroll(page);
-  await shotWorkflow(page, 'workflow-progress-playbook-rerun.png');
+  await shotWorkflow(page, 'workflow-progress-first-in-session-playbooks.png');
   await page.screenshot({
     path: path.join(SHOT_DIR, 'workflow-progress-running-current-task.png'),
     fullPage: false
   });
 
-  // Inject successful RECAP evidence for the results panel (stub may keep badge Running).
   await harness.control('logs', { text: PLAYBOOK_SUCCESS_LOG });
   await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
   await page.waitForTimeout(1500);
@@ -410,12 +409,65 @@ test('real console: playbook rerun shows execution-only stages', async ({ page }
       fullPage: false
     });
   } else {
-    // Still capture console state for operator review; unit fixtures cover terminal text.
     await page.screenshot({
       path: path.join(SHOT_DIR, 'workflow-progress-complete-with-results.png'),
       fullPage: false
     });
   }
+});
+
+test('real console: true second playbook run shows execution-only stages', async ({ page }) => {
+  test.setTimeout(180_000);
+  await page.setViewportSize(VIEWPORT);
+  const form = writeForm({ aap: false, autoPush: false });
+  await routePlan(page, form);
+  await page.goto(`${harness.url}/`, { waitUntil: 'domcontentloaded' });
+  await importFile(page, form);
+  await toStep6ConfigureOpenShift(page);
+
+  // Generation
+  await harness.control('logs', { text: GEN_COMPLETE_LOG });
+  await runButton(page).click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(1);
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+
+  const runPlaybooks = page.locator('#assistant-run-bootstrap');
+  await expect(runPlaybooks).toContainText(/Run Selected Playbooks/i, { timeout: 20_000 });
+
+  // First playbook execution completes via real UI transitions (sets playbooksExecutedOnce).
+  await harness.control('logs', { text: PLAYBOOK_RUNNING_LOG });
+  await runPlaybooks.click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(2);
+  await harness.control('logs', { text: PLAYBOOK_SUCCESS_LOG });
+  await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
+  await expect(runPlaybooks).not.toContainText(/Running…|Running\.\.\./i, { timeout: 25_000 });
+  await expect(runPlaybooks).toContainText(/Run Selected Playbooks/i, { timeout: 20_000 });
+
+  // Re-select via the Generated Playbooks panel (selection may be empty after the first run).
+  const panel = page.getByTestId('generated-playbooks-runner');
+  await expect(panel).toBeVisible({ timeout: 20_000 });
+  const toggle = panel.locator('button.ado-playbook-panel-toggle, #playbook-runner');
+  if (await toggle.count()) {
+    const expanded = await toggle.first().getAttribute('aria-expanded');
+    if (expanded !== 'true') await toggle.first().click();
+  }
+  const checks = panel.locator('input[type="checkbox"]:not([disabled])');
+  await expect(checks.first()).toBeVisible({ timeout: 15_000 });
+  if (!(await checks.evaluateAll((els) => els.some((el) => el.checked)))) {
+    await checks.first().check();
+  }
+  await expect(runPlaybooks).toBeEnabled({ timeout: 15_000 });
+
+  // True second run — product should collapse to execution-only stages.
+  await harness.control('logs', { text: PLAYBOOK_RUNNING_LOG });
+  await runPlaybooks.click();
+  await expect.poll(async () => (await harness.state()).accepted.length).toBe(3);
+  await expect(workflow(page)).toContainText(/Execut(?:e|ing) selected playbooks/i);
+  await expect(workflow(page)).toContainText(/Waiting for OAuth rollout|OAuth rollout|Running/i);
+  await expect(workflow(page)).not.toContainText(/Writ(?:e|ing) Preflight JSON/i);
+  await expect(workflow(page)).not.toContainText(/Generat(?:e|ing) environment/i);
+  await assertNoInternalWorkflowScroll(page);
+  await shotWorkflow(page, 'workflow-progress-playbook-rerun.png');
 });
 
 test('real console: Workflow preview — No AAP vs Using AAP', async ({ page }) => {

@@ -136,7 +136,8 @@ test('App clears lastBootstrapResult and bumps run generation on new Bootstrap',
   assert.match(appSrc, /pollUpdateBelongsToActiveRun/);
   assert.match(appSrc, /shouldShowActiveFailureUi/);
   assert.match(appSrc, /activeRunExitCode/);
-  assert.match(appSrc, /setLastBootstrapResult\(freshRunningBootstrapResult/);
+  assert.match(appSrc, /freshRunningBootstrapResult\(\{/);
+  assert.match(appSrc, /setLastBootstrapResult\(\(prev\)/);
 });
 
 test('overlapping Run AAP Install is blocked while UI or submitted status is running', () => {

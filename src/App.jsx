@@ -71,7 +71,13 @@ import {
   activeRunExitCode,
   bootstrapRunStartBlocked,
   freshRunningBootstrapResult,
+  isTerminalExecutionStatus,
+  playbookSelectionLocked,
   pollUpdateBelongsToActiveRun,
+  resolveBootstrapStatusAfterPlaybookFinish,
+  resolveConsolePlaybookStatusForChips,
+  shouldApplyInProgressPollUpdate,
+  shouldPromoteIdleSyncToBootstrapRunning,
   shouldShowActiveFailureUi
 } from './bootstrapRunIsolation.mjs';
 import {
@@ -3622,6 +3628,19 @@ function App() {
   };
   /** Monotonic generation so delayed polls from a prior run cannot update the new console. */
   const bootstrapRunGenerationRef = useRef(0);
+  /** True after finishRun terminalizes the active submit generation (blocks late 202). */
+  const runTerminalizedRef = useRef(false);
+  /** Generation bootstrapStatus captured when playbook dispatch starts (Complete stays Complete). */
+  const generationBootstrapStatusRef = useRef(null);
+  /** Refs for Step 6 idle sync — avoid stale closures when deciding 202 promotion. */
+  const activeRunKindRef = useRef('bootstrap');
+  const playbookExecutionStatusRef = useRef('idle');
+  useEffect(() => {
+    activeRunKindRef.current = activeRunKind;
+  }, [activeRunKind]);
+  useEffect(() => {
+    playbookExecutionStatusRef.current = playbookExecutionStatus;
+  }, [playbookExecutionStatus]);
   const [downloadSecretsNotice, setDownloadSecretsNotice] = useState('');
   /** Step 6 Simulation Mode — UI-only; never written into exported preflight JSON. */
   const [simulationMode, setSimulationMode] = useState(false);
@@ -4876,6 +4895,24 @@ function App() {
         if (cancelled) return;
         if (response.status === 202) {
           const body = await response.json().catch(() => ({}));
+          const promoteBootstrap = shouldPromoteIdleSyncToBootstrapRunning({
+            activeRunKind: activeRunKindRef.current,
+            playbookExecutionStatus: playbookExecutionStatusRef.current,
+            pollOwner: bootstrapPollOwnerRef.current,
+            bootstrapStatus
+          });
+          // Component/playbook HTTP 202 must not reopen a terminalized console or
+          // promote generation Complete → Running (P0 stuck-Running race).
+          const applyInProgress = shouldApplyInProgressPollUpdate({
+            keepPolling: !runTerminalizedRef.current,
+            terminalized: runTerminalizedRef.current,
+            lastBootstrapStatus: null,
+            playbookExecutionStatus: playbookExecutionStatusRef.current,
+            activeGeneration: bootstrapRunGenerationRef.current,
+            callbackGeneration: bootstrapRunGenerationRef.current,
+            activeRunId: null,
+            updateRunId: body?.runId || null
+          });
           if (body?.runId || body?.fingerprintDigest) {
             rememberBootstrapRunId(body.runId);
             setBootstrapRunMeta((prev) => ({
@@ -4886,16 +4923,38 @@ function App() {
               mode: body.mode || prev?.mode || null,
               preflightWritten: body.preflightWritten === true
             }));
-            setLastBootstrapResult((prev) => ({
-              ...(prev && prev.status === 'running' ? prev : {}),
-              status: 'running',
-              runId: body.runId || prev?.runId || null,
-              fingerprintDigest: body.fingerprintDigest || prev?.fingerprintDigest || null,
-              exitCode: null,
-              mode: body.mode || prev?.mode || 'bootstrap'
-            }));
+            if (applyInProgress && promoteBootstrap) {
+              setLastBootstrapResult((prev) => {
+                if (isTerminalExecutionStatus(prev?.status)) return prev;
+                return {
+                  ...(prev && prev.status === 'running' ? prev : {}),
+                  status: 'running',
+                  runId: body.runId || prev?.runId || null,
+                  fingerprintDigest: body.fingerprintDigest || prev?.fingerprintDigest || null,
+                  exitCode: null,
+                  mode: body.mode || prev?.mode || 'bootstrap'
+                };
+              });
+            } else if (applyInProgress && !promoteBootstrap) {
+              // Playbook-owned 202: keep correlation ids, never rewrite terminal status.
+              setLastBootstrapResult((prev) => {
+                if (isTerminalExecutionStatus(prev?.status)) return prev;
+                if (prev?.status === 'running') {
+                  return {
+                    ...prev,
+                    runId: body.runId || prev?.runId || null,
+                    fingerprintDigest: body.fingerprintDigest || prev?.fingerprintDigest || null
+                  };
+                }
+                return prev;
+              });
+            }
           }
-          if (bootstrapStatus !== BOOTSTRAP_STATUS.running) {
+          if (
+            promoteBootstrap
+            && applyInProgress
+            && bootstrapStatus !== BOOTSTRAP_STATUS.running
+          ) {
             setBootstrapStatus(BOOTSTRAP_STATUS.running);
             setImportStatus(body?.runId
               ? `Bootstrap running (${body.runId})`
@@ -5007,8 +5066,26 @@ function App() {
             || body.status === 'interrupted'
             || body.status === 'running'
           ) {
-            // UI was running: always take the server terminal/active status.
-            setBootstrapStatus(body.status);
+            // Playbook/component runs must not overwrite generation bootstrapStatus
+            // (Complete stays Complete when selected playbooks fail).
+            const playbookOwned = activeRunKindRef.current === 'playbooks'
+              || playbookExecutionStatusRef.current === 'running'
+              || isTerminalExecutionStatus(playbookExecutionStatusRef.current);
+            if (!playbookOwned) {
+              setBootstrapStatus(body.status);
+            } else if (body.status === 'failed' || body.status === 'complete' || body.status === 'interrupted') {
+              setPlaybookExecutionStatus(body.status);
+              setLastBootstrapResult((prev) => ({
+                ...(prev && typeof prev === 'object' ? prev : {}),
+                ...body,
+                status: body.status
+              }));
+              setBootstrapStatus((prev) => resolveBootstrapStatusAfterPlaybookFinish({
+                currentBootstrapStatus: prev,
+                generationBootstrapStatus: generationBootstrapStatusRef.current || prev
+              }));
+              runTerminalizedRef.current = true;
+            }
             if (body.status === 'interrupted') {
               setBootstrapInterruptMessage(body.error || '');
             }
@@ -5022,23 +5099,40 @@ function App() {
     sync();
     // Idle Step 6 only: keep looking for a live server run. While UI is Running, the submit
     // poller owns continuous updates — a second interval raced complete→stale→Ready on legacy.
-    const timer = (initStep === 'execution' && !uiIsRunning)
+    // Also poll while playbooks run with generation Complete (bootstrapStatus not running).
+    const playbookLive = playbookExecutionStatusRef.current === 'running'
+      || activeRunKindRef.current === 'playbooks';
+    const timer = (initStep === 'execution' && (!uiIsRunning || playbookLive) && !runTerminalizedRef.current)
       ? setInterval(sync, 2000)
       : null;
     return () => {
       cancelled = true;
       if (timer) clearInterval(timer);
     };
-  }, [initStep, bootstrapStatus]);
+  }, [initStep, bootstrapStatus, playbookExecutionStatus, activeRunKind]);
 
   // Reconnect poller after refresh / browser return when submit path is not owning the interval.
   useEffect(() => {
     if (bootstrapStatus !== BOOTSTRAP_STATUS.running) return undefined;
     if (bootstrapPollOwnerRef.current === 'submit') return undefined;
+    // Playbook-owned activity keeps generation bootstrapStatus Complete — do not
+    // treat a sync-polluted Running as a Bootstrap reconnect target.
+    if (
+      activeRunKindRef.current === 'playbooks'
+      || playbookExecutionStatusRef.current === 'running'
+      || isTerminalExecutionStatus(playbookExecutionStatusRef.current)
+    ) {
+      setBootstrapStatus((prev) => resolveBootstrapStatusAfterPlaybookFinish({
+        currentBootstrapStatus: prev,
+        generationBootstrapStatus: generationBootstrapStatusRef.current || 'complete'
+      }));
+      return undefined;
+    }
     bootstrapPollOwnerRef.current = 'reconnect';
     let cancelled = false;
     const tick = async () => {
       if (cancelled || bootstrapPollOwnerRef.current !== 'reconnect') return;
+      if (runTerminalizedRef.current) return;
       try {
         const text = await fetch('/api/logs').then((r) => r.text()).catch(() => '');
         if (cancelled) return;
@@ -5048,6 +5142,15 @@ function App() {
         const resultResp = await fetch('/api/bootstrap/result');
         if (cancelled) return;
         if (resultResp.status === 202) {
+          if (!shouldApplyInProgressPollUpdate({
+            keepPolling: true,
+            terminalized: runTerminalizedRef.current,
+            playbookExecutionStatus: playbookExecutionStatusRef.current,
+            activeGeneration: bootstrapRunGenerationRef.current,
+            callbackGeneration: bootstrapRunGenerationRef.current
+          })) {
+            return;
+          }
           const runningBody = await resultResp.json().catch(() => ({}));
           if (runningBody?.runId) rememberBootstrapRunId(runningBody.runId);
           if (runningBody?.startedAt) setBootstrapRuntime(formatElapsedMs(runningBody.startedAt));
@@ -5073,6 +5176,7 @@ function App() {
               reconcile.message
             ));
             setBootstrapStatus(BOOTSTRAP_STATUS.interrupted);
+            runTerminalizedRef.current = true;
             setRunFinished(true);
           }
           return;
@@ -5094,6 +5198,7 @@ function App() {
             }
             setBootstrapStatus(result.status);
             setBootstrapRuntime(result.bootstrapRuntime || formatElapsedMs(result.startedAt) || '');
+            runTerminalizedRef.current = true;
             setRunFinished(true);
           }
         }
@@ -11980,11 +12085,15 @@ function App() {
     bootstrapPollOwnerRef.current = 'submit';
     const runGeneration = bootstrapRunGenerationRef.current + 1;
     bootstrapRunGenerationRef.current = runGeneration;
+    runTerminalizedRef.current = false;
     // Playbook-only dispatch is a new operation inside the same session: keep
     // generation bootstrapStatus (Complete) so Workflow Progress stays on the
     // session plan (including Git) instead of collapsing to playbooks-only.
     if (!runComponents) {
+      generationBootstrapStatusRef.current = null;
       setBootstrapStatus('running');
+    } else {
+      generationBootstrapStatusRef.current = bootstrapStatus;
     }
     setBootstrapSubmitLock(false);
     setBootstrapRuntime('');
@@ -12090,10 +12199,19 @@ function App() {
       if (bootstrapPollOwnerRef.current === 'submit') {
         bootstrapPollOwnerRef.current = null;
       }
+      if (isTerminalExecutionStatus(status)) {
+        runTerminalizedRef.current = true;
+      }
       // Playbook finishes update playbookExecutionStatus only — do not overwrite
       // the generation bootstrapStatus that anchors the session Git summary.
+      // If idle sync wrongly promoted generation Complete → Running, restore it.
       if (!runComponents) {
         setBootstrapStatus(status);
+      } else if (isTerminalExecutionStatus(status)) {
+        setBootstrapStatus((prev) => resolveBootstrapStatusAfterPlaybookFinish({
+          currentBootstrapStatus: prev,
+          generationBootstrapStatus: generationBootstrapStatusRef.current || prev
+        }));
       }
       // Owned finish: keep legacy Complete / Run Bootstrap (do not demote to Ready via stale).
       if (
@@ -12436,7 +12554,10 @@ function App() {
         const resultResp = await fetch('/api/bootstrap/result');
         if (resultResp.status === 202) {
           const runningBody = await resultResp.json().catch(() => ({}));
-          if (!pollUpdateBelongsToActiveRun({
+          if (!shouldApplyInProgressPollUpdate({
+            keepPolling,
+            terminalized: runTerminalizedRef.current,
+            playbookExecutionStatus: playbookExecutionStatusRef.current,
             activeGeneration: bootstrapRunGenerationRef.current,
             callbackGeneration: runGeneration,
             activeRunId: null,
@@ -12454,17 +12575,20 @@ function App() {
               mode: runningBody.mode || prev?.mode || null,
               preflightWritten: runningBody.preflightWritten === true
             }));
-            setLastBootstrapResult((prev) => ({
-              ...(prev && prev.status === 'running' ? prev : freshRunningBootstrapResult({
-                fingerprintDigest: runningBody.fingerprintDigest || clientFingerprint,
-                mode: runningBody.mode || runMode,
-                startedAt: runningBody.startedAt || runStartedAt
-              })),
-              status: 'running',
-              exitCode: null,
-              runId: runningBody.runId || prev?.runId || null,
-              fingerprintDigest: runningBody.fingerprintDigest || prev?.fingerprintDigest || clientFingerprint
-            }));
+            setLastBootstrapResult((prev) => {
+              if (isTerminalExecutionStatus(prev?.status)) return prev;
+              return {
+                ...(prev && prev.status === 'running' ? prev : freshRunningBootstrapResult({
+                  fingerprintDigest: runningBody.fingerprintDigest || clientFingerprint,
+                  mode: runningBody.mode || runMode,
+                  startedAt: runningBody.startedAt || runStartedAt
+                })),
+                status: 'running',
+                exitCode: null,
+                runId: runningBody.runId || prev?.runId || null,
+                fingerprintDigest: runningBody.fingerprintDigest || prev?.fingerprintDigest || clientFingerprint
+              };
+            });
           }
           const reconcile = reconcileBootstrapUiStatus({
             uiStatus: BOOTSTRAP_STATUS.running,
@@ -29087,9 +29211,11 @@ ${vaultYaml}
       playbooksExecutedOnce: staleOrHidden ? false : playbooksExecutedOnce,
       playbookExecutionStatus: staleOrHidden
         ? 'idle'
-        : (bootstrapStatus === 'running' && activeRunKind === 'playbooks'
-          ? 'running'
-          : playbookExecutionStatus),
+        : resolveConsolePlaybookStatusForChips({
+          bootstrapStatus,
+          activeRunKind,
+          playbookExecutionStatus
+        }),
       simulationMode
     }), ...(data.aap?.enabled === false && !simulationMode
       ? [{
@@ -34605,8 +34731,22 @@ ${vaultYaml}
                           textColor={textColor}
                           mutedTextColor={mutedTextColor}
                           borderColor={borderColor}
-                          bootstrapStatus={bootstrapStatus}
-                          selectionLocked={bootstrapStatus === 'running' && activeRunKind === 'playbooks'}
+                          bootstrapStatus={
+                            playbookSelectionLocked({
+                              activeRunKind,
+                              playbookExecutionStatus,
+                              bootstrapStatus
+                            })
+                              ? 'running'
+                              : (isTerminalExecutionStatus(playbookExecutionStatus)
+                                ? playbookExecutionStatus
+                                : bootstrapStatus)
+                          }
+                          selectionLocked={playbookSelectionLocked({
+                            activeRunKind,
+                            playbookExecutionStatus,
+                            bootstrapStatus
+                          })}
                           componentPlan={componentPlan}
                           componentSteps={componentSteps}
                           setComponentSteps={setComponentSteps}

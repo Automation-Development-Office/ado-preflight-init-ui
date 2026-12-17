@@ -20,7 +20,7 @@
  *
  * Test controls (harness only, not part of the app):
  *   GET  /__harness/state      what the fake engine has seen
- *   POST /__harness/outcome    { outcome: 'running'|'complete'|'failed'|'lost', exitCode? }
+ *   POST /__harness/outcome    { outcome: 'running'|'complete'|'failed'|'lost'|'interrupted'|'cancelled', exitCode? }
  *   POST /__harness/busy       { busy: boolean }
  *   POST /__harness/restart    forget every review token (a server restart)
  *   POST /__harness/drop       close the next Bootstrap request without an answer
@@ -100,6 +100,7 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
     fingerprintDigest: null,
     outcome: 'idle',
     exitCode: null,
+    interruptMessage: null,
     accepted: [],
     refused: [],
     requests: [],
@@ -317,9 +318,10 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
     }
     if (route === 'POST /__harness/outcome') {
       const body = JSON.parse(raw.toString('utf8') || '{}');
-      const { outcome, exitCode, runId, fingerprintDigest } = body;
+      const { outcome, exitCode, runId, fingerprintDigest, error } = body;
       engine.outcome = outcome;
       engine.exitCode = exitCode ?? (outcome === 'complete' ? 0 : (outcome === 'failed' ? 2 : null));
+      engine.interruptMessage = typeof error === 'string' ? error : null;
       if (typeof runId === 'string' && runId) engine.runId = runId;
       if (typeof fingerprintDigest === 'string' && fingerprintDigest) {
         engine.fingerprintDigest = fingerprintDigest;
@@ -341,6 +343,7 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
         fingerprintDigest: null,
         outcome: 'idle',
         exitCode: null,
+        interruptMessage: null,
         accepted: [],
         refused: [],
         requests: [],
@@ -419,8 +422,18 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       if (route === 'POST /api/bootstrap') return handleBootstrap(req, res, raw);
       if (route === 'GET /api/bootstrap/result') {
         if (engine.outcome === 'running') return sendJson(res, 202, { status: 'running', runId: engine.runId, startedAt: Date.now(), mode: 'bootstrap', fingerprintDigest: engine.fingerprintDigest });
-        if (engine.outcome === 'complete' || engine.outcome === 'failed') {
-          return sendJson(res, 200, { status: engine.outcome, exitCode: engine.exitCode, runId: engine.runId, mode: 'bootstrap', fingerprintDigest: engine.fingerprintDigest });
+        if (engine.outcome === 'complete' || engine.outcome === 'failed'
+          || engine.outcome === 'interrupted' || engine.outcome === 'cancelled') {
+          return sendJson(res, 200, {
+            status: engine.outcome,
+            exitCode: engine.exitCode,
+            runId: engine.runId,
+            mode: 'bootstrap',
+            fingerprintDigest: engine.fingerprintDigest,
+            error: engine.outcome === 'interrupted' || engine.outcome === 'cancelled'
+              ? (engine.interruptMessage || 'Run was stopped before completion.')
+              : undefined
+          });
         }
         if (engine.outcome === 'lost') return sendJson(res, 404, { status: 'idle' });
         return sendJson(res, 404, { status: 'idle' });
@@ -432,16 +445,17 @@ async function startFocusedHarness({ mode = 'stub', ttlSeconds = 600 } = {}) {
       }
       if (route === 'POST /api/components/run') {
         // Same fake engine contract as bootstrap — used for No-AAP playbook reruns.
+        // Preserve the generation fingerprint (real server keeps runSnapshot digest).
+        // Recomputing from the playbook body incorrectly marks the console stale and
+        // hides Generated Playbooks after the first successful playbook run.
         let body = {};
         try { body = JSON.parse(raw.toString('utf8') || '{}'); } catch { /* ignore */ }
         engine.outcome = 'running';
         engine.runId = `harness-playbooks-${engine.accepted.length + 1}`;
-        try {
-          engine.fingerprintDigest = configurationFingerprintDigest(
-            stripExecutionControlKeys(plain(body))
-          );
-        } catch {
-          engine.fingerprintDigest = engine.fingerprintDigest || `harness-pb-${Date.now()}`;
+        if (typeof body.fingerprintDigest === 'string' && body.fingerprintDigest) {
+          engine.fingerprintDigest = body.fingerprintDigest;
+        } else if (!engine.fingerprintDigest) {
+          engine.fingerprintDigest = `harness-pb-${Date.now()}`;
         }
         engine.exitCode = null;
         engine.accepted.push({
