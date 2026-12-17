@@ -38,7 +38,7 @@
       "prefix": "infra-automation_development_office",
       "version": "2.1.4",
       "filename": "infra-automation_development_office-2.1.4.tar.gz",
-      "sha256": "9d8fe0ea928673b21ed0dc6a7c85fceae025ca45f3f7bde5c7bbf868e6420afd",
+      "sha256": "621fa75858f9234d390ff97e681c7ee4af0855436ca2dfa347e7dcf33614de8b",
       "required": true,
       "local_rebuild": true,
       "galaxy": "infra.automation_development_office:==2.1.4",

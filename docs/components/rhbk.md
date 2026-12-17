@@ -187,7 +187,7 @@ Controller job templates the bundled collection maps to this component. Bootstra
 
 | Job template | Playbook seed | Roles |
 | --- | --- | --- |
-| ADO \| Deploy RHBK | `playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml` | `install_rhbk`, `ocp_routes`, `rhbk_realm`, `keycloak_login_events_exporter`, `rhbk_manage_federation`, `rhbk_setup_mapper` |
+| ADO \| Deploy RHBK | `playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml` | `install_rhbk`, `ocp_routes` |
 | ADO \| Install RHBK Standalone | `playbooks/rhbk/ado-install-rhbk-standalone-bootstrap.yml` | `install_rhbk` |
 | ADO \| Deploy RHBK Client | `playbooks/rhbk/ado-manage-client-bootstrap.yml` | `rhbk_client` |
 | ADO \| RHBK EntraID | `playbooks/rhbk/ado-manage-entraid-idp.yml` | `rhbk_manage_idp` |

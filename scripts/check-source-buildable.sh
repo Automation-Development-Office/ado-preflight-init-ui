@@ -42,6 +42,15 @@ node scripts/check-docs-fresh.mjs --drift=warn || fail "documentation is stale o
 echo "Checking retired security identifiers (S1 plaintext export / Pod Terminal)…"
 node scripts/check-retired-identifiers.mjs || fail "retired identifier still referenced in src/"
 
+# When the sibling ado collection is present, catch Jinja '#' regressions that
+# unit/Playwright/npm build cannot see (shared bootstrap_generate_env_vars).
+ADO_SIBLING="$(cd "$ROOT/../ado" 2>/dev/null && pwd || true)"
+if [[ -n "${ADO_SIBLING}" && -f "${ADO_SIBLING}/scripts/check-jinja-folded-comments.py" ]]; then
+  echo "Checking sibling ado Jinja folded-scalar comments (bootstrap generate)…"
+  python3 "${ADO_SIBLING}/scripts/check-jinja-folded-comments.py" \
+    || fail "ado Jinja # comment gate failed — bootstrap generation would crash at runtime"
+fi
+
 echo "Running npm run build…"
 npm run build
 
