@@ -148,6 +148,18 @@ export default function ReviewExecutionPlan({ view }) {
             <KvRow label="Bootstrap scope" value={execution?.bootstrapScope} />
             <KvRow label="Playbook execution" value={execution?.playbookExecution} />
             <KvRow label="Controller apply" value={execution?.controllerApply} />
+            {execution?.organization ? (
+              <KvRow label="AAP organization" value={execution.organization} />
+            ) : null}
+            {execution?.executionEnvironment ? (
+              <KvRow label="Execution Environment" value={execution.executionEnvironment} />
+            ) : null}
+            {execution?.hubPushEe ? (
+              <>
+                <KvRow label="Hub image name" value={execution.hubImageName} />
+                <KvRow label="Hub Controller EE name" value={execution.hubControllerEeName} />
+              </>
+            ) : null}
           </div>
         </Tile>
 

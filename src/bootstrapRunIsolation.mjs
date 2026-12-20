@@ -59,6 +59,10 @@ export function pollUpdateBelongsToActiveRun({
   return true;
 }
 
+export {
+  terminalResultBelongsToAcceptedRun
+} from './bootstrapAdmissionOwnership.mjs';
+
 /**
  * Idle Step 6 sync sees HTTP 202 during component runs too (shared busy flag).
  * Promoting bootstrapStatus → running then leaves generation Complete stuck as

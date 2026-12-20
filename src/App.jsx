@@ -78,7 +78,8 @@ import {
   resolveConsolePlaybookStatusForChips,
   shouldApplyInProgressPollUpdate,
   shouldPromoteIdleSyncToBootstrapRunning,
-  shouldShowActiveFailureUi
+  shouldShowActiveFailureUi,
+  terminalResultBelongsToAcceptedRun
 } from './bootstrapRunIsolation.mjs';
 import {
   RHEL_SYSTEM_ROLES,
@@ -584,6 +585,15 @@ import {
   resolvePostImportWizardStep,
   STEP_STATUS
 } from './wizardArchitecture.mjs';
+import {
+  acknowledgeExecutionModeFromBootstrap,
+  applyExecutionModeAckResponse,
+  beginExecutionModeAck,
+  nextExecutionModeNotifySeq,
+  executionModeAckBlockReason,
+  executionModeAuthorizationCurrent,
+  idleExecutionModeAck
+} from './executionModeAck.mjs';
 import {
   initialWizardFormState,
   initialWizardUiState,
@@ -2155,6 +2165,9 @@ function wizardRequirements(source, readinessHelpers = {}) {
   if (aap.enabled !== false) {
     if (!String(aap.hostname || '').trim()) pushPlatform('AAP Hostname URL');
     if (!String(aap.organization || '').trim()) pushPlatform('Organization Name');
+    if (!String(aap.execution_environment || '').trim()) {
+      if (!isStandaloneRun(source)) pushPlatform('Execution Environment');
+    }
     const authWorkflow = resolveAapAuthWorkflow({
       data: source,
       preferredOperation: preferred
@@ -3600,6 +3613,11 @@ function App() {
    * run shown in this console. History is kept; current runner/results are isolated.
    */
   const [bootstrapConfigStale, setBootstrapConfigStale] = useState(false);
+  const [executionModeAck, setExecutionModeAck] = useState(() => idleExecutionModeAck());
+  const executionModeAckRef = useRef(executionModeAck);
+  executionModeAckRef.current = executionModeAck;
+  const executionModeNotifySeqRef = useRef(0);
+  const selectedAapEnabledRef = useRef(true);
   /** Non-secret correlation for the active/last Bootstrap (runId + fingerprint). */
   const [bootstrapRunMeta, setBootstrapRunMeta] = useState(null);
   /**
@@ -3628,6 +3646,10 @@ function App() {
   };
   /** Monotonic generation so delayed polls from a prior run cannot update the new console. */
   const bootstrapRunGenerationRef = useRef(0);
+  /** Run ID accepted by the server for the in-flight submit. Terminal polls must match this. */
+  const acceptedRunIdRef = useRef(null);
+  const acceptedFingerprintRef = useRef(null);
+  const requestAcceptedRef = useRef(false);
   /** True after finishRun terminalizes the active submit generation (blocks late 202). */
   const runTerminalizedRef = useRef(false);
   /** Generation bootstrapStatus captured when playbook dispatch starts (Complete stays Complete). */
@@ -4462,26 +4484,29 @@ function App() {
                 <div style={{ display: 'flex', gap: '8px', alignItems: 'flex-start' }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
                     {data.aap.hub_push_ee ? (() => {
-                      const hubEe = resolveHubExecutionEnvironmentName(data.aap);
+                      const saved = String(data.aap.execution_environment || '');
+                      const available = eeCheckBound?.available || [];
                       const options = [...new Set([
-                        hubEe,
-                        DEFAULT_AAP_EXECUTION_ENVIRONMENT,
-                        data.aap.execution_environment,
-                        ...(eeCheckBound?.available || []).map((row) => row.name)
+                        saved,
+                        ...available.map((row) => row.name)
                       ].filter(Boolean))];
-                      const selected = options.includes(data.aap.execution_environment)
-                        ? data.aap.execution_environment
-                        : hubEe;
                       return (
                         <select
-                          value={selected}
+                          value={saved}
                           onChange={e => set('aap.execution_environment', e.target.value)}
                           style={{ width: '100%', padding: '8px' }}
                           data-testid="aap-execution-environment"
                         >
-                          {options.map(option => (
-                            <option key={option} value={option}>{option}</option>
-                          ))}
+                          {!saved && <option value="">Select an execution environment</option>}
+                          {options.map(option => {
+                            const row = available.find((item) => item.name === option);
+                            const label = row?.organization
+                              ? `${option} (${row.organization})`
+                              : option;
+                            return (
+                              <option key={option} value={option}>{label}</option>
+                            );
+                          })}
                         </select>
                       );
                     })() : (
@@ -4548,7 +4573,7 @@ function App() {
                         <option value="" disabled>Choose an EE…</option>
                         {eeCheckBound.available.map((row) => (
                           <option key={row.name} value={row.name}>
-                            {row.name}{row.image ? ` — ${row.image}` : ''}
+                            {row.name}{row.organization ? ` (${row.organization})` : ''}{row.image ? ` — ${row.image}` : ''}
                           </option>
                         ))}
                       </select>
@@ -4910,7 +4935,7 @@ function App() {
             playbookExecutionStatus: playbookExecutionStatusRef.current,
             activeGeneration: bootstrapRunGenerationRef.current,
             callbackGeneration: bootstrapRunGenerationRef.current,
-            activeRunId: null,
+            activeRunId: acceptedRunIdRef.current,
             updateRunId: body?.runId || null
           });
           if (body?.runId || body?.fingerprintDigest) {
@@ -5013,6 +5038,20 @@ function App() {
             formData: formPayload,
             runFingerprintDigest: body.fingerprintDigest || null
           });
+          // A terminal result from a previous run must never finish the current execution.
+          if (
+            uiIsRunning
+            && (body.status === 'failed' || body.status === 'complete' || body.status === 'interrupted')
+            && !terminalResultBelongsToAcceptedRun({
+              requestAccepted: requestAcceptedRef.current,
+              acceptedRunId: acceptedRunIdRef.current,
+              resultRunId: body.runId,
+              acceptedFingerprint: acceptedFingerprintRef.current,
+              resultFingerprint: body.fingerprintDigest
+            })
+          ) {
+            return;
+          }
           // Always keep metadata for history correlation; never adopt a mismatched
           // complete run into the current Step 6 console.
           setLastBootstrapResult(body);
@@ -5147,12 +5186,21 @@ function App() {
             terminalized: runTerminalizedRef.current,
             playbookExecutionStatus: playbookExecutionStatusRef.current,
             activeGeneration: bootstrapRunGenerationRef.current,
-            callbackGeneration: bootstrapRunGenerationRef.current
+            callbackGeneration: bootstrapRunGenerationRef.current,
+            activeRunId: acceptedRunIdRef.current,
+            updateRunId: null
           })) {
             return;
           }
           const runningBody = await resultResp.json().catch(() => ({}));
-          if (runningBody?.runId) rememberBootstrapRunId(runningBody.runId);
+          if (runningBody?.runId) {
+            rememberBootstrapRunId(runningBody.runId);
+            acceptedRunIdRef.current = String(runningBody.runId);
+            requestAcceptedRef.current = true;
+            if (runningBody.fingerprintDigest) {
+              acceptedFingerprintRef.current = String(runningBody.fingerprintDigest);
+            }
+          }
           if (runningBody?.startedAt) setBootstrapRuntime(formatElapsedMs(runningBody.startedAt));
           return;
         }
@@ -5185,6 +5233,15 @@ function App() {
           const result = await resultResp.json().catch(() => null);
           if (!result) return;
           if (result.status === 'complete' || result.status === 'failed' || result.status === 'interrupted') {
+            if (!terminalResultBelongsToAcceptedRun({
+              requestAccepted: requestAcceptedRef.current,
+              acceptedRunId: acceptedRunIdRef.current,
+              resultRunId: result.runId,
+              acceptedFingerprint: acceptedFingerprintRef.current,
+              resultFingerprint: result.fingerprintDigest
+            })) {
+              return;
+            }
             setLastBootstrapResult(result);
             if (result.runId) rememberBootstrapRunId(result.runId);
             if (result.status === 'interrupted') {
@@ -7071,7 +7128,6 @@ function App() {
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
       if (!copy.aap) copy.aap = {};
-      const previousHubEe = resolveHubExecutionEnvironmentName(copy.aap);
       copy.aap.hub_push_ee = value === true;
       if (copy.aap.hub_push_ee) {
         const org = copy.aap.organization || 'ADO';
@@ -7109,14 +7165,6 @@ function App() {
         }
         if (copy.aap.hub_ee_pull === undefined) copy.aap.hub_ee_pull = false;
         syncHubEeSourceImage(copy.aap);
-        copy.aap.execution_environment = resolveHubExecutionEnvironmentName(copy.aap);
-      } else {
-        if (
-          !copy.aap.execution_environment
-          || copy.aap.execution_environment === previousHubEe
-        ) {
-          copy.aap.execution_environment = DEFAULT_AAP_EXECUTION_ENVIRONMENT;
-        }
       }
       return copy;
     });
@@ -7168,18 +7216,7 @@ function App() {
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
       if (!copy.aap) copy.aap = {};
-      const previousHubEe = resolveHubExecutionEnvironmentName(copy.aap);
       copy.aap[field] = value;
-      if (copy.aap.hub_push_ee) {
-        const nextHubEe = resolveHubExecutionEnvironmentName(copy.aap);
-        if (
-          !copy.aap.execution_environment
-          || copy.aap.execution_environment === previousHubEe
-          || copy.aap.execution_environment === DEFAULT_AAP_EXECUTION_ENVIRONMENT
-        ) {
-          copy.aap.execution_environment = nextHubEe;
-        }
-      }
       return copy;
     });
   };
@@ -7245,17 +7282,6 @@ function App() {
           value
         );
       }
-      if (copy.aap.hub_push_ee) {
-        const previousHubEe = oldEe;
-        if (
-          !copy.aap.execution_environment
-          || copy.aap.execution_environment === previousHubEe
-          || copy.aap.execution_environment === DEFAULT_AAP_EXECUTION_ENVIRONMENT
-        ) {
-          copy.aap.execution_environment = resolveHubExecutionEnvironmentName(copy.aap);
-        }
-      }
-
       const oldPrefix = (previous || 'ADO').trim() || 'ADO';
       const newPrefix = (value || 'ADO').trim() || 'ADO';
       if (!Array.isArray(copy.aap.galaxy_credentials) || copy.aap.galaxy_credentials.length === 0) {
@@ -9292,9 +9318,70 @@ function App() {
     return () => { cancelled = true; };
   }, [pendingFieldFocus, activeConfigPanel, activePlatformTab, activeGrafanaDetailTab, initStep]);
 
+  const notifyExecutionMode = async (usingAap) => {
+    const selected = usingAap === true;
+    selectedAapEnabledRef.current = selected;
+    const requestSeq = nextExecutionModeNotifySeq(executionModeNotifySeqRef.current);
+    executionModeNotifySeqRef.current = requestSeq;
+    setExecutionModeAck((prev) => beginExecutionModeAck(prev, selected));
+    try {
+      const response = await fetch('/api/execution-mode', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ aapEnabled: selected, seq: requestSeq })
+      });
+      const body = await response.json().catch(() => ({}));
+      const next = applyExecutionModeAckResponse({
+        requestSeq,
+        latestSeq: executionModeNotifySeqRef.current,
+        selectedAapEnabled: selectedAapEnabledRef.current,
+        responseOk: response.ok === true && body?.aapEnabled === selected,
+        responseAapEnabled: body?.aapEnabled,
+        error: body?.error || (!response.ok ? `Execution mode confirmation failed (${response.status}).` : '')
+      });
+      if (!next) return;
+      setExecutionModeAck(next);
+    } catch (err) {
+      const next = applyExecutionModeAckResponse({
+        requestSeq,
+        latestSeq: executionModeNotifySeqRef.current,
+        selectedAapEnabled: selectedAapEnabledRef.current,
+        responseOk: false,
+        error: `The server did not confirm the selected execution mode (${err.message || err}). Retry before running automation.`
+      });
+      if (!next) return;
+      setExecutionModeAck(next);
+    }
+  };
+
+  const retryExecutionModeAck = () => {
+    notifyExecutionMode(selectedAapEnabledRef.current === true);
+  };
+
+  const markExecutionModeFromAcceptedBootstrap = (acceptedAapEnabled) => {
+    const next = acknowledgeExecutionModeFromBootstrap({
+      selectedAapEnabled: selectedAapEnabledRef.current === true,
+      acceptedAapEnabled
+    });
+    setExecutionModeAck(next);
+  };
+
   const setAapEnabled = (value, options = {}) => {
     // Execution mode only — never clear platforms, components, Git, or credentials.
-    setData(prev => applyAapExecutionMode(prev, value !== false));
+    const usingAap = value !== false;
+    setData(prev => applyAapExecutionMode(prev, usingAap));
+    // Previous-mode Review, generation freshness, plans, and local dispatch are not
+    // current authorization after a mode switch. Historical runs stay in Run History.
+    setFocusedReview(initialReview());
+    setComponentPlan(null);
+    setComponentSteps([]);
+    setComponentCommandPreview('');
+    setComponentPreviewCommands([]);
+    setPlaybookPanelExpanded(false);
+    setPlaybooksExecutedOnce(false);
+    setPlaybookExecutionStatus('idle');
+    setBootstrapConfigStale(true);
+    notifyExecutionMode(usingAap);
     // Keep the AAP panel open when switching to Not using AAP so Credentials
     // (Vault) stay reachable; vault is also shown inline under Not using AAP.
     setAapOpen(true);
@@ -9302,6 +9389,17 @@ function App() {
       openWizard(wizardStepNumber('aap'), 'aap');
     }
   };
+
+  useEffect(() => {
+    const selected = data.aap?.enabled !== false;
+    selectedAapEnabledRef.current = selected;
+    const ack = executionModeAckRef.current;
+    if (ack.status === 'idle' || ack.selectedAapEnabled !== selected) {
+      // Refresh, import, or any other form restore must reconfirm the selected mode.
+      notifyExecutionMode(selected);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data.aap?.enabled]);
 
   const setCoreAapChoice = choice => {
     if (choice === 'install') {
@@ -10968,6 +11066,15 @@ function App() {
   };
 
   const loadComponentPlan = async () => {
+    const modeBlock = executionModeAckBlockReason(
+      executionModeAckRef.current,
+      selectedAapEnabledRef.current
+    );
+    if (modeBlock) {
+      setComponentPlan(null);
+      setComponentSteps([]);
+      return null;
+    }
     const response = await fetch('/api/components/plan');
     if (!response.ok) {
       setComponentPlan(null);
@@ -11216,6 +11323,16 @@ function App() {
 
     if (bootstrapConfigStale) {
       setComponentRunError(BOOTSTRAP_CONFIG_CHANGED_BODY);
+      setPlaybookPanelExpanded(false);
+      return;
+    }
+
+    const modeBlock = executionModeAckBlockReason(
+      executionModeAckRef.current,
+      selectedAapEnabledRef.current
+    );
+    if (modeBlock) {
+      setComponentRunError(modeBlock);
       setPlaybookPanelExpanded(false);
       return;
     }
@@ -11759,6 +11876,14 @@ function App() {
       );
       return;
     }
+    const modeBlock = executionModeAckBlockReason(
+      executionModeAckRef.current,
+      selectedAapEnabledRef.current
+    );
+    if (modeBlock) {
+      surfaceBootstrapBlock('Execution mode not confirmed', modeBlock, { admission: true });
+      return;
+    }
     // O1: Bootstrap does not install OpenShift. No Bootstrap request starts from Install OpenShift.
     if (!runComponents && installOpenShiftOwned) {
       surfaceBootstrapBlock(
@@ -12072,6 +12197,9 @@ function App() {
         return;
       }
       setBootstrapSubmitLock(false);
+      markExecutionModeFromAcceptedBootstrap(
+        focusedRequestPayload()?.aap?.enabled !== false
+      );
       // Accepted is not done. The review is used up now; the run's own status says the rest.
       setFocusedReview((prev) => reduceReview(prev, { type: 'accepted' }));
       focusedAcceptedResponse = early;
@@ -12086,6 +12214,9 @@ function App() {
     const runGeneration = bootstrapRunGenerationRef.current + 1;
     bootstrapRunGenerationRef.current = runGeneration;
     runTerminalizedRef.current = false;
+    acceptedRunIdRef.current = null;
+    acceptedFingerprintRef.current = null;
+    requestAcceptedRef.current = false;
     // Playbook-only dispatch is a new operation inside the same session: keep
     // generation bootstrapStatus (Complete) so Workflow Progress stays on the
     // session plan (including Git) instead of collapsing to playbooks-only.
@@ -12118,6 +12249,7 @@ function App() {
       return;
     }
     const clientFingerprint = configurationFingerprintDigest(startPayload);
+    acceptedFingerprintRef.current = clientFingerprint;
     const runStartedAt = Date.now();
     const runMode = simulationMode ? 'simulation' : (generateOnly ? 'generate_only' : 'bootstrap');
     setBootstrapConfigStale(false);
@@ -12469,6 +12601,15 @@ function App() {
     };
 
     const showCompletedOutput = async (logText, result) => {
+      if (!terminalResultBelongsToAcceptedRun({
+        requestAccepted: requestAcceptedRef.current,
+        acceptedRunId: acceptedRunIdRef.current,
+        resultRunId: result?.runId,
+        acceptedFingerprint: acceptedFingerprintRef.current,
+        resultFingerprint: result?.fingerprintDigest
+      })) {
+        return;
+      }
       const text = logText ?? await fetch('/api/logs').then(r => r.text()).catch(() => '');
       const eventsText = await fetch('/api/events').then(r => r.text()).catch(() => '');
       const exitCode = resolveBootstrapExitCode(result, eventsText);
@@ -12560,7 +12701,7 @@ function App() {
             playbookExecutionStatus: playbookExecutionStatusRef.current,
             activeGeneration: bootstrapRunGenerationRef.current,
             callbackGeneration: runGeneration,
-            activeRunId: null,
+            activeRunId: acceptedRunIdRef.current,
             updateRunId: runningBody?.runId || null
           })) {
             return;
@@ -12605,6 +12746,9 @@ function App() {
             setBootstrapRuntime(formatElapsedMs(runningBody.startedAt));
           }
         } else if (resultResp.status === 404) {
+          if (!requestAcceptedRef.current) {
+            return;
+          }
           const idleBody = await resultResp.json().catch(() => ({ status: 'idle' }));
           const reconcile = reconcileBootstrapUiStatus({
             uiStatus: BOOTSTRAP_STATUS.running,
@@ -12644,6 +12788,18 @@ function App() {
           }
         } else if (resultResp.ok) {
           const result = await resultResp.json().catch(() => null);
+          if (
+            (result?.status === 'failed' || result?.status === 'complete' || result?.status === 'interrupted')
+            && !terminalResultBelongsToAcceptedRun({
+              requestAccepted: requestAcceptedRef.current,
+              acceptedRunId: acceptedRunIdRef.current,
+              resultRunId: result.runId,
+              acceptedFingerprint: acceptedFingerprintRef.current,
+              resultFingerprint: result.fingerprintDigest
+            })
+          ) {
+            return;
+          }
           if (result?.runId || result?.fingerprintDigest) {
             rememberBootstrapRunId(result.runId);
             setBootstrapRunMeta((prev) => ({
@@ -12684,6 +12840,15 @@ function App() {
           || String(eventsText).includes('Bootstrap finished exitCode=')
         ) {
           const result = await fetchBootstrapResult();
+          if (!terminalResultBelongsToAcceptedRun({
+            requestAccepted: requestAcceptedRef.current,
+            acceptedRunId: acceptedRunIdRef.current,
+            resultRunId: result?.runId,
+            acceptedFingerprint: acceptedFingerprintRef.current,
+            resultFingerprint: result?.fingerprintDigest
+          })) {
+            return;
+          }
           await showCompletedOutput(text, result);
         }
       } catch (err) {
@@ -12753,6 +12918,14 @@ function App() {
       if (response.status === 202) {
         const startedBody = response._parsedBody
           || await response.json().catch(() => ({}));
+        if (!runComponents) {
+          markExecutionModeFromAcceptedBootstrap(bootstrapBody?.aap?.enabled !== false);
+        }
+        requestAcceptedRef.current = true;
+        if (startedBody?.runId) acceptedRunIdRef.current = String(startedBody.runId);
+        if (startedBody?.fingerprintDigest) {
+          acceptedFingerprintRef.current = String(startedBody.fingerprintDigest);
+        }
         if (focusedRun && startedBody?.runId) setFocusedAcceptedRunId(String(startedBody.runId));
         if (startedBody?.runId || startedBody?.fingerprintDigest) {
           setBootstrapRunMeta((prev) => ({
@@ -29987,6 +30160,48 @@ ${vaultYaml}
               </Button>
             </div>
           )}
+          {executionModeAck.status === 'pending' || executionModeAck.status === 'failed' ? (
+            <div
+              className="ado-import-toast"
+              role="status"
+              data-testid="execution-mode-ack"
+              data-tone={executionModeAck.status === 'failed' ? 'danger' : 'success'}
+              style={{
+                margin: '0 0 12px',
+                padding: '8px 12px',
+                borderRadius: '4px',
+                border: `1px solid ${executionModeAck.status === 'failed' ? '#c9190b' : '#3e8635'}`,
+                background: executionModeAck.status === 'failed'
+                  ? 'rgba(201, 25, 11, 0.08)'
+                  : 'rgba(62, 134, 53, 0.1)',
+                color: executionModeAck.status === 'failed' ? '#c9190b' : textColor,
+                fontSize: '13px',
+                fontWeight: 600,
+                display: 'flex',
+                alignItems: 'center',
+                gap: '12px',
+                flexWrap: 'wrap'
+              }}
+            >
+              <span>
+                {executionModeAck.status === 'pending'
+                  ? 'Confirming the selected execution mode with the server.'
+                  : (executionModeAck.error || 'The server has not confirmed the selected execution mode.')}
+                {' '}
+                The selected mode and component configuration are kept.
+              </span>
+              {executionModeAck.status === 'failed' ? (
+                <Button
+                  variant="link"
+                  isInline
+                  data-testid="execution-mode-ack-retry"
+                  onClick={retryExecutionModeAck}
+                >
+                  Retry
+                </Button>
+              ) : null}
+            </div>
+          ) : null}
           <VaultJsonPasswordDialog
             isOpen={vaultJsonDialog.open}
             mode={vaultJsonDialog.mode}
@@ -34189,7 +34404,8 @@ ${vaultYaml}
                       || Boolean(runNeedsFreshReview && chartPrimaryBlock)
                       || legacyRunHistory
                       || bootstrapSubmitBusy
-                      || aapInstallDiscovery.busy === true;
+                      || aapInstallDiscovery.busy === true
+                      || !executionModeAuthorizationCurrent(executionModeAck, data.aap?.enabled !== false);
                     const recoveryHint = runNeedsFreshReview
                       ? (focusedReviewRecoveryAction({ gate: focusedGate, phase: focusedPhase })?.guidance
                         || 'Your configuration has been preserved. Run starts a fresh review before the next execution.')
@@ -34206,7 +34422,8 @@ ${vaultYaml}
                             ? 'You are viewing a previous run. Go back to the current configuration to run it.'
                             : (bootstrapSubmitBusy || aapInstallDiscovery.busy
                               ? 'Discovery or admission is in progress. Wait before clicking Run again.'
-                              : (recoveryHint || chartPrimaryBlock || focusedPrimaryBlock || primary.title))
+                              : (executionModeAckBlockReason(executionModeAck, data.aap?.enabled !== false)
+                              || recoveryHint || chartPrimaryBlock || focusedPrimaryBlock || primary.title))
                         }
                         style={{ borderRadius: '18px', fontWeight: 600 }}
                       >
@@ -34715,6 +34932,7 @@ ${vaultYaml}
                 const showPanel = data.aap?.enabled === false
                   && !simulationMode
                   && !bootstrapConfigStale
+                  && executionModeAuthorizationCurrent(executionModeAck, false)
                   && (offer
                     || playbookPanelExpanded
                     || consoleBootstrapStatus === 'complete'

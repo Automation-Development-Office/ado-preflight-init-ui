@@ -23,14 +23,19 @@ export function freePort() {
   });
 }
 
-export async function startPreflight({ companionUrl, env: extraEnv = {} } = {}) {
+export async function startPreflight({ companionUrl, env: extraEnv = {}, workRoot = null } = {}) {
   const port = await freePort();
   const home = fs.mkdtempSync(path.join(os.tmpdir(), 'airgap-map-home-'));
+  const isolatedRoot = workRoot || fs.mkdtempSync(path.join(os.tmpdir(), 'ado-preflight-work-'));
+  fs.mkdirSync(isolatedRoot, { recursive: true });
   const env = {
     ...process.env,
     PORT: String(port),
     HOME: home,
     ADO_VAULT_RUNTIME_DIR: path.join(home, 'vault'),
+    ADO_PREFLIGHT_WORK_ROOT: isolatedRoot,
+    ADO_PREFLIGHT_HISTORY_ROOT: extraEnv.ADO_PREFLIGHT_HISTORY_ROOT
+      || path.join(isolatedRoot, 'history'),
     ...extraEnv
   };
   // Isolate from the host's Architect URL unless the test opts in via companionUrl or extraEnv.
@@ -52,11 +57,13 @@ export async function startPreflight({ companionUrl, env: extraEnv = {} } = {}) 
   return {
     port,
     home,
+    workRoot: isolatedRoot,
     log: () => log,
     stop: async () => {
       child.kill('SIGTERM');
       await new Promise((resolve) => child.once('exit', resolve));
       fs.rmSync(home, { recursive: true, force: true });
+      if (!workRoot) fs.rmSync(isolatedRoot, { recursive: true, force: true });
     }
   };
 }

@@ -57,6 +57,15 @@ function readText(filePath) {
 /**
  * Begin or refresh a run directory. Never stores secrets in meta.
  */
+export function readCurrentRunPointer(workRoot) {
+  return readJson(path.join(runsRoot(workRoot), CURRENT_POINTER), null);
+}
+
+export function persistCurrentRunPointer(workRoot, runId) {
+  if (!runId) return;
+  writeJson(path.join(runsRoot(workRoot), CURRENT_POINTER), { runId, updatedAt: Date.now() });
+}
+
 export function persistRunStart(workRoot, snapshot = {}) {
   const runId = snapshot.runId || `run-${Date.now().toString(36)}`;
   const dir = runDir(workRoot, runId);

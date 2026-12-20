@@ -39,6 +39,12 @@ const {
   ensureDefaultIngressConfig
 } = require('./component-selection');
 const {
+  idleRestoreAllowed,
+  admissionPollBody,
+  liveBuffersOwnedByCurrentOperation,
+  localDispatchBlockedReason
+} = require('./src/bootstrapAdmissionOwnership.mjs');
+const {
   buildPublicationCandidate,
   validatePublishRequest,
   assessControllerPlaybookReadiness,
@@ -232,7 +238,7 @@ process.env.NODE_OPTIONS = '--max-old-space-size=256';
 const app = express();
 const port = Number(process.env.PORT) || 8080;
 
-const workRoot = '/workspace';
+const workRoot = String(process.env.ADO_PREFLIGHT_WORK_ROOT || '/workspace').trim() || '/workspace';
 const collectionDir = '/opt/ado-collections';
 
 /** Last Review & Publish candidate built from Preflight-generated output (not Cursor staging). */
@@ -990,6 +996,13 @@ let latestEvents = '';
 let bootstrapRunning = false;
 let bootstrapEpoch = 0;
 let localComponentContext = null;
+/** Authoritative execution mode from the last accepted Bootstrap or an explicit mode switch. */
+let authoritativeAapEnabled = null;
+/** Latest accepted execution-mode notify sequence from this browser session's client. */
+let executionModeNotifySeq = 0;
+/** Idle console snapshot taken when a new admission starts. Restored only if admission is rejected. */
+let admissionIdleSnapshot = null;
+let admissionAccepted = false;
 let bootstrapStartedAt = null;
 let deployOpenshiftRunning = false;
 let latestDeployLog = '';
@@ -1130,6 +1143,12 @@ function getRunStore() {
 }
 
 function scheduleRunPersist() {
+  if (!liveBuffersOwnedByCurrentOperation({
+    admissionHeld: bootstrapAdmissionHeld,
+    bootstrapRunning
+  })) {
+    return;
+  }
   const runId = latestDebug.runSnapshot?.runId;
   if (!runId) return;
   if (runPersistTimer) return;
@@ -2639,15 +2658,12 @@ async function checkAapExecutionEnvironment(aap = {}) {
   for (const root of apiRoots) {
     try {
       const exactUrl = `${base}${root}/execution_environments/`
-        + `?name=${encodeURIComponent(eeName)}&page_size=10`;
+        + `?name=${encodeURIComponent(eeName)}&page_size=50`;
       const exact = await aapGetJson(exactUrl, auth);
       const matches = Array.isArray(exact?.json?.results) ? exact.json.results : [];
-      let available = matches;
-      if (!matches.some((row) => String(row?.name || '').trim() === eeName)) {
-        const listUrl = `${base}${root}/execution_environments/?page_size=50&order_by=name`;
-        const listed = await aapGetJson(listUrl, auth);
-        available = Array.isArray(listed?.json?.results) ? listed.json.results : [];
-      }
+      const listUrl = `${base}${root}/execution_environments/?page_size=100&order_by=name`;
+      const listed = await aapGetJson(listUrl, auth);
+      const available = Array.isArray(listed?.json?.results) ? listed.json.results : matches;
       const evaluated = evaluateExecutionEnvironmentMatch({
         name: eeName,
         organization,
@@ -6559,11 +6575,67 @@ app.post('/api/components/preview', (req, res) => {
   } finally { if (request) fs.rmSync(request.directory, { recursive: true, force: true }); }
 });
 
+app.get('/api/execution-mode', (req, res) => {
+  return res.json({
+    aapEnabled: authoritativeAapEnabled,
+    localDispatchAuthorized: Boolean(localComponentContext) && authoritativeAapEnabled === false
+  });
+});
+
+app.post('/api/execution-mode', (req, res) => {
+  const next = req.body?.aapEnabled;
+  if (next !== true && next !== false) {
+    return res.status(400).json({
+      error: 'aapEnabled must be true (Using AAP) or false (Not using AAP).'
+    });
+  }
+  if (bootstrapAdmissionHeld || bootstrapRunning) {
+    return res.status(409).json({
+      error: 'Cannot change execution mode while Bootstrap admission or a run is in progress.'
+    });
+  }
+  const seq = Number(req.body?.seq);
+  if (Number.isFinite(seq) && seq > 0 && seq < executionModeNotifySeq) {
+    return res.json({
+      ok: true,
+      ignored: true,
+      seq: executionModeNotifySeq,
+      aapEnabled: authoritativeAapEnabled,
+      localDispatchAuthorized: Boolean(localComponentContext) && authoritativeAapEnabled === false
+    });
+  }
+  if (Number.isFinite(seq) && seq > 0) executionModeNotifySeq = seq;
+  const previous = authoritativeAapEnabled;
+  authoritativeAapEnabled = next === true;
+  if (previous !== authoritativeAapEnabled) {
+    localComponentContext = null;
+  }
+  return res.json({
+    ok: true,
+    seq: executionModeNotifySeq,
+    aapEnabled: authoritativeAapEnabled,
+    localDispatchAuthorized: Boolean(localComponentContext) && authoritativeAapEnabled === false
+  });
+});
+
 app.post('/api/components/run', async (req, res) => {
   // A focused run_scope is not executable yet (C1). Rejected here, never run as "everything".
   const runScopeGuard = guardExecutionRunScope(req.body);
   if (!runScopeGuard.ok) return res.status(runScopeGuard.status).json(runScopeGuard.body);
   req.body = runScopeGuard.body;
+  const dispatchBlock = localDispatchBlockedReason({
+    admissionHeld: bootstrapAdmissionHeld,
+    bootstrapRunning,
+    authoritativeAapEnabled,
+    contextAapEnabled: localComponentContext?.aapEnabled === true,
+    contextRunId: localComponentContext?.runId || null,
+    expectedRunId: req.body?.expectedRunId || req.body?.runId || null,
+    contextFingerprint: localComponentContext?.fingerprintDigest || null,
+    formFingerprint: req.body?.formFingerprintDigest || req.body?.expectedFingerprintDigest || null
+  });
+  if (dispatchBlock) {
+    return res.status(dispatchBlock.status).json({ error: dispatchBlock.error });
+  }
   if (bootstrapRunning) return res.status(409).json({ error: 'A run is already in progress.' });
   if (latestDebug?.result?.mode === 'simulation') {
     return res.status(403).json({
@@ -6604,7 +6676,11 @@ app.post('/api/components/run', async (req, res) => {
   latestLog = '';
   latestEvents = '';
   latestDebug.result = null;
-  res.status(202).json({ status: 'started' });
+  res.status(202).json({
+    status: 'started',
+    runId: context.runId || latestDebug.runSnapshot?.runId || null,
+    fingerprintDigest: context.fingerprintDigest || latestDebug.runSnapshot?.fingerprintDigest || null
+  });
   try {
     event('Refreshing infra.automation_development_office from baked /opt/ado-collections before component run');
     const refreshCode = await runStream('bash', ['-lc', [
@@ -6705,6 +6781,18 @@ app.get('/api/bootstrap/result', (req, res) => {
     || localComponentContext?.repoDir
     || path.join(workRoot, 'bootstrap-sample');
   const aapInstallVerify = readAapInstallVerifyResult(repoDirForVerify);
+  if (bootstrapAdmissionHeld && !admissionAccepted) {
+    const snap = latestDebug.runSnapshot || {};
+    return res.status(202).json({
+      ...admissionPollBody({
+        runId: snap.runId || null,
+        fingerprintDigest: snap.fingerprintDigest || null,
+        mode: snap.mode || null,
+        startedAt: snap.startedAt || null
+      }),
+      aapInstallVerify: aapInstallVerify.result || null
+    });
+  }
   if (bootstrapRunning && !latestDebug.result) {
     const snap = latestDebug.runSnapshot || {};
     return res.status(202).json({
@@ -6732,6 +6820,17 @@ app.get('/api/bootstrap/result', (req, res) => {
     });
   }
   // Idle process but a prior run may still be on disk (after restart).
+  // Never restore that history into live buffers while a new admission owns the console.
+  if (!idleRestoreAllowed({
+    admissionHeld: bootstrapAdmissionHeld,
+    bootstrapRunning,
+    liveResult: latestDebug.result
+  })) {
+    return res.status(202).json(admissionPollBody({
+      runId: latestDebug.runSnapshot?.runId || null,
+      fingerprintDigest: latestDebug.runSnapshot?.fingerprintDigest || null
+    }));
+  }
   return getRunStore().then((m) => {
     const loaded = m.loadPersistedRun(workRoot, { markOrphanInterrupted: false });
     if (loaded?.result) {
@@ -12942,6 +13041,53 @@ const focusedEligibleFor = (endpoint) => FOCUSED_EXECUTION_ENABLED === true && F
  */
 let bootstrapAdmissionHeld = false;
 
+function snapshotIdleRunState() {
+  return {
+    latestLog,
+    latestEvents,
+    latestDebug: { ...latestDebug },
+    localComponentContext,
+    lastBootstrapHistoryRunId,
+    currentRunId: latestDebug.runSnapshot?.runId || latestDebug.result?.runId || null,
+    authoritativeAapEnabled
+  };
+}
+
+function beginAdmissionOwnership() {
+  admissionIdleSnapshot = snapshotIdleRunState();
+  admissionAccepted = false;
+  latestLog = '';
+  latestEvents = '';
+  latestDebug = {
+    repoDir: '',
+    preflightPath: '',
+    extraVarsPath: '',
+    normalizedPayload: null,
+    selectedComponents: '',
+    selectedComponentApps: [],
+    result: null,
+    runSnapshot: null
+  };
+}
+
+function restoreIdleRunStateAfterRejectedAdmission() {
+  const snap = admissionIdleSnapshot;
+  admissionIdleSnapshot = null;
+  admissionAccepted = false;
+  if (!snap) return;
+  latestLog = snap.latestLog;
+  latestEvents = snap.latestEvents;
+  latestDebug = snap.latestDebug;
+  localComponentContext = snap.localComponentContext;
+  lastBootstrapHistoryRunId = snap.lastBootstrapHistoryRunId;
+  authoritativeAapEnabled = snap.authoritativeAapEnabled;
+  if (snap.currentRunId) {
+    getRunStore().then((m) => {
+      m.persistCurrentRunPointer(workRoot, snap.currentRunId);
+    }).catch(() => { /* best-effort */ });
+  }
+}
+
 async function handleScaffoldingRequest(req, res, options = {}) {
   if (bootstrapRunning || bootstrapAdmissionHeld) {
     return res.status(409).json({
@@ -12950,15 +13096,27 @@ async function handleScaffoldingRequest(req, res, options = {}) {
     });
   }
   bootstrapAdmissionHeld = true;
+  beginAdmissionOwnership();
   let admissionReleased = false;
   const releaseAdmission = () => {
     if (admissionReleased) return;
     admissionReleased = true;
     bootstrapAdmissionHeld = false;
   };
+  const markAdmissionAccepted = () => {
+    admissionAccepted = true;
+    admissionIdleSnapshot = null;
+  };
   try {
-    return await runScaffoldingRequest(req, res, { ...options, releaseAdmission });
+    return await runScaffoldingRequest(req, res, {
+      ...options,
+      releaseAdmission,
+      markAdmissionAccepted
+    });
   } finally {
+    if (!admissionAccepted) {
+      restoreIdleRunStateAfterRejectedAdmission();
+    }
     releaseAdmission();
   }
 }
@@ -12997,21 +13155,9 @@ async function runScaffoldingRequest(req, res, options = {}) {
   delete body.simulation;
   delete body._simulation;
 
-  latestLog = '';
-  latestEvents = '';
-  latestDebug = {
-    repoDir: '',
-    preflightPath: '',
-    extraVarsPath: '',
-    normalizedPayload: null,
-    selectedComponents: '',
-    selectedComponentApps: [],
-    result: null,
-    runSnapshot: null,
-    simulation: simulationRequested,
-    generateOnly: generateOnlyRequested,
-    applyOnly: applyOnlyRequested
-  };
+  latestDebug.simulation = simulationRequested;
+  latestDebug.generateOnly = generateOnlyRequested;
+  latestDebug.applyOnly = applyOnlyRequested;
 
   {
     const { emptyBootstrapPayloadRejection } = await import('./src/bootstrapRunState.mjs');
@@ -14048,7 +14194,9 @@ async function runScaffoldingRequest(req, res, options = {}) {
       isBusy: () => bootstrapRunning,
       begin: () => {
         bootstrapRunning = true;
+        if (typeof options.markAdmissionAccepted === 'function') options.markAdmissionAccepted();
         if (typeof options.releaseAdmission === 'function') options.releaseAdmission();
+        authoritativeAapEnabled = data?.aap?.enabled !== false;
       }
     })
     : sealed;
@@ -14343,12 +14491,12 @@ for generated_file in ('MANIFEST.json', 'FILES.json'):
 
   if (collectionInstallCode !== 0) {
     event(`Bootstrap failed during collection install exitCode=${collectionInstallCode}`);
-    latestDebug.result = {
+    latestDebug.result = withRunCorrelation({
       status: 'failed',
       exitCode: collectionInstallCode,
       repoDir,
       error: 'Collection install failed. Check logs.'
-    };
+    });
     // 202 already sent — client polls /api/bootstrap/result.
     return;
   }
@@ -14398,7 +14546,7 @@ for generated_file in ('MANIFEST.json', 'FILES.json'):
 
   if (cloneCode !== 0 || !fs.existsSync(repoDir)) {
     event(`Bootstrap failed during git prepare exitCode=${cloneCode}`);
-    latestDebug.result = {
+    latestDebug.result = withRunCorrelation({
       status: 'failed',
       exitCode: cloneCode || 128,
       repoDir,
@@ -14410,7 +14558,7 @@ for generated_file in ('MANIFEST.json', 'FILES.json'):
         simulationRunId: simulationWorkspace?.runId,
         simulationRoot: simulationWorkspace?.runRoot
       } : {})
-    };
+    });
     // 202 already sent — client polls /api/bootstrap/result.
     return;
   }
@@ -14527,7 +14675,7 @@ rm -rf configs/job_templates configs/workflows`
     if (!manifest?.files?.length) {
       event('Apply Only aborted: generation artifact has no AAP configuration manifest');
       bootstrapRunning = false;
-      latestDebug.result = {
+      latestDebug.result = withRunCorrelation({
         status: 'failed',
         exitCode: 2,
         mode: 'apply_only',
@@ -14535,7 +14683,7 @@ rm -rf configs/job_templates configs/workflows`
         error: 'Generation artifact is missing an AAP configuration manifest.',
         fix: 'Re-run Generate Only so Apply can use an exact Contoller YAML set.',
         jobsLaunched: false
-      };
+      });
       return;
     }
     // Heal any prior interrupted Apply before starting a new quarantine window.
@@ -14697,6 +14845,7 @@ ansible-playbook \\
       fingerprintDigest: latestDebug.runSnapshot?.fingerprintDigest
         || latestDebug.result?.fingerprintDigest
         || null,
+      aapEnabled: false,
       env: {
         ...bootstrapEnv,
         ...aapVerifyEnvForRepo(repoDir),
@@ -15001,6 +15150,10 @@ async function restorePersistedBootstrapRunOnStartup() {
     latestEvents = loaded.events || '';
     latestDebug.runSnapshot = loaded.meta;
     latestDebug.result = loaded.result;
+    const restoredAap = loaded.result?.fingerprint?.aap_enabled;
+    if (restoredAap === true || restoredAap === false) {
+      authoritativeAapEnabled = restoredAap;
+    }
     if (loaded.result && loaded.meta?.status !== 'running') {
       lastBootstrapHistoryRunId = loaded.runId;
     }

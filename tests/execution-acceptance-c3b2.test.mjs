@@ -519,13 +519,25 @@ function loadAdmissionWrapper(hostRun) {
   vm.runInContext(`
     let bootstrapRunning = false;
     let bootstrapAdmissionHeld = false;
+    let admissionAccepted = false;
+    function beginAdmissionOwnership() { admissionAccepted = false; }
+    function restoreIdleRunStateAfterRejectedAdmission() { admissionAccepted = false; }
     const __hooks = {
       isBusy: () => bootstrapRunning,
       begin: () => { bootstrapRunning = true; },
       finish: () => { bootstrapRunning = false; },
       held: () => bootstrapAdmissionHeld
     };
-    function runScaffoldingRequest(req, res, options) { return __hostRun(req, res, options, __hooks); }
+    function runScaffoldingRequest(req, res, options) {
+      const wrapped = {
+        ...options,
+        markAdmissionAccepted: () => {
+          admissionAccepted = true;
+          if (typeof options.markAdmissionAccepted === 'function') options.markAdmissionAccepted();
+        }
+      };
+      return __hostRun(req, res, wrapped, __hooks);
+    }
     ${wrapper}
     __exports.handle = handleScaffoldingRequest;
     __exports.hooks = __hooks;

@@ -40,6 +40,16 @@ export function bootstrapExecutionFingerprint(data = {}) {
     aap_enabled: aap.enabled !== false,
     aap_organization: String(aap.organization || '').trim(),
     aap_project: String(aap.project || '').trim(),
+    aap_execution_environment: aap.enabled === false
+      ? ''
+      : String(aap.execution_environment || '').trim(),
+    aap_hub_push_ee: aap.enabled !== false && bool(aap.hub_push_ee),
+    aap_hub_ee_name: aap.enabled !== false && bool(aap.hub_push_ee)
+      ? String(aap.hub_ee_name || '').trim()
+      : '',
+    aap_hub_ee_execution_environment_name: aap.enabled !== false && bool(aap.hub_push_ee)
+      ? String(aap.hub_ee_execution_environment_name || '').trim()
+      : '',
     standalone_run: isStandaloneRun(data),
     git_branch: String(aap.git_branch || git.branch || 'main').trim() || 'main',
     git_auto_push: bool(git.auto_push),
@@ -94,6 +104,10 @@ const FINGERPRINT_LABELS = Object.freeze({
   aap_enabled: 'Use AAP',
   aap_organization: 'AAP organization',
   aap_project: 'AAP project',
+  aap_execution_environment: 'Execution Environment',
+  aap_hub_push_ee: 'Hub EE publication',
+  aap_hub_ee_name: 'Hub image name',
+  aap_hub_ee_execution_environment_name: 'Hub Controller EE name',
   standalone_run: 'AAP standalone run',
   git_auto_push: 'Git auto-push',
   git_vars_only: 'Git vars only',
@@ -257,6 +271,15 @@ export function authorizeGeneratedPlaybookRequest({
     || body.expectedFingerprintDigest
     || ''
   ).trim();
+
+  if (contextFp && !formFp) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'Playbook request is missing the configuration fingerprint for this Bootstrap run. '
+        + 'Run Bootstrap again before previewing or executing generated playbooks.'
+    };
+  }
 
   if (formFp && contextFp && formFp !== contextFp) {
     return {

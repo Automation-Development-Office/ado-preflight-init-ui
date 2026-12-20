@@ -113,6 +113,27 @@ function scopeAndPlaybook(flags) {
   };
 }
 
+function executionEnvironmentReview(data = {}, flags = {}) {
+  const aap = data.aap || {};
+  if (!flags.aapEnabled) {
+    return {
+      organization: '',
+      executionEnvironment: '',
+      hubPushEe: false,
+      hubImageName: '',
+      hubControllerEeName: ''
+    };
+  }
+  const hubPush = aap.hub_push_ee === true;
+  return {
+    organization: textOrNotConfigured(aap.organization),
+    executionEnvironment: textOrNotConfigured(aap.execution_environment),
+    hubPushEe: hubPush,
+    hubImageName: hubPush ? textOrNotConfigured(aap.hub_ee_name) : '',
+    hubControllerEeName: hubPush ? textOrNotConfigured(aap.hub_ee_execution_environment_name) : ''
+  };
+}
+
 function flagRows(flags) {
   const keys = [
     'generate_playbooks',
@@ -412,7 +433,10 @@ export function buildReviewPlanView({
     });
   }
 
-  const execution = scopeAndPlaybook(flags);
+  const execution = {
+    ...scopeAndPlaybook(flags),
+    ...executionEnvironmentReview(data, flags)
+  };
   const git = resolveGitInfo(data);
   const security = buildSecuritySection(data, flags);
   const platforms = buildPlatformSections(data, review.items);

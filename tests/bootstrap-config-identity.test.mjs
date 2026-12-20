@@ -99,6 +99,76 @@ test('same configuration is not stale', () => {
   );
 });
 
+test('Execution Environment change requires a fresh Review', () => {
+  const a = baseForm({
+    aap: {
+      ...baseForm().aap,
+      enabled: true,
+      organization: 'DEV',
+      execution_environment: 'ado-ee'
+    }
+  });
+  const b = baseForm({
+    aap: {
+      ...baseForm().aap,
+      enabled: true,
+      organization: 'DEV',
+      execution_environment: 'ee-supported-rhel9'
+    }
+  });
+  assert.notEqual(
+    bootstrapExecutionFingerprintDigest(a),
+    bootstrapExecutionFingerprintDigest(b)
+  );
+});
+
+test('Hub publication settings change the Using AAP fingerprint', () => {
+  const base = baseForm({
+    aap: {
+      ...baseForm().aap,
+      enabled: true,
+      organization: 'DEV',
+      execution_environment: 'ado-ee',
+      hub_push_ee: false
+    }
+  });
+  const hubOn = baseForm({
+    aap: {
+      ...base.aap,
+      hub_push_ee: true,
+      hub_ee_name: 'ado-ee',
+      hub_ee_execution_environment_name: 'DEV-ee'
+    }
+  });
+  const hubRenamed = baseForm({
+    aap: {
+      ...hubOn.aap,
+      hub_ee_execution_environment_name: 'OTHER-ee'
+    }
+  });
+  assert.notEqual(
+    bootstrapExecutionFingerprintDigest(base),
+    bootstrapExecutionFingerprintDigest(hubOn)
+  );
+  assert.notEqual(
+    bootstrapExecutionFingerprintDigest(hubOn),
+    bootstrapExecutionFingerprintDigest(hubRenamed)
+  );
+});
+
+test('Without AAP fingerprint ignores leftover EE fields', () => {
+  const a = baseForm({
+    aap: { ...baseForm().aap, enabled: false, execution_environment: 'ado-ee' }
+  });
+  const b = baseForm({
+    aap: { ...baseForm().aap, enabled: false, execution_environment: 'ee-supported-rhel9' }
+  });
+  assert.equal(
+    bootstrapExecutionFingerprintDigest(a),
+    bootstrapExecutionFingerprintDigest(b)
+  );
+});
+
 test('Git branch change requires new Bootstrap', () => {
   const a = baseForm();
   const b = baseForm({

@@ -89,6 +89,51 @@ test('transport errors distinguish auth, permission, and connectivity', () => {
   assert.equal(classifyExecutionEnvironmentTransportError({ message: 'timeout' }).code, EE_CHECK_CODE.unreachable);
 });
 
+test('match: same name in selected org and global is ambiguous', () => {
+  const result = evaluateExecutionEnvironmentMatch({
+    name: 'ado-ee',
+    organization: 'DEV',
+    matches: [
+      { name: 'ado-ee', image: 'hub/dev:1', summary_fields: { organization: { name: 'DEV' } } },
+      { name: 'ado-ee', image: 'hub/global:1', organization: null }
+    ],
+    available: []
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, EE_CHECK_CODE.ambiguous);
+});
+
+test('match: ADO-ee in org ADO is unavailable to DEV', () => {
+  const result = evaluateExecutionEnvironmentMatch({
+    name: 'ADO-ee',
+    organization: 'DEV',
+    matches: [{
+      name: 'ADO-ee',
+      image: 'hub/ado:1',
+      summary_fields: { organization: { name: 'ADO' } }
+    }],
+    available: [
+      { name: 'ado-ee', summary_fields: { organization: { name: 'DEV' } } },
+      { name: 'ADO-ee', summary_fields: { organization: { name: 'ADO' } } },
+      { name: 'ee-supported-rhel9', organization: null }
+    ]
+  });
+  assert.equal(result.ok, false);
+  assert.equal(result.code, EE_CHECK_CODE.org_unavailable);
+  assert.deepEqual(result.available.map((row) => row.name), ['ado-ee', 'ee-supported-rhel9']);
+});
+
+test('match: explicit ee-supported-rhel9 global EE is accepted', () => {
+  const result = evaluateExecutionEnvironmentMatch({
+    name: 'ee-supported-rhel9',
+    organization: 'DEV',
+    matches: [{ name: 'ee-supported-rhel9', image: 'registry.redhat.io/ee:1', organization: null }],
+    available: []
+  });
+  assert.equal(result.ok, true);
+  assert.equal(result.organization, '(global)');
+});
+
 test('planRequiresExistingExecutionEnvironment: controller_apply yes; Without AAP / Hub-create same name no', () => {
   const plan = { included: [{ id: ACTION_IDS.controllerApply }] };
   assert.equal(
@@ -123,6 +168,31 @@ test('planRequiresExistingExecutionEnvironment: controller_apply yes; Without AA
     false,
     'same-run Hub EE create must not require the EE to already exist'
   );
+  assert.equal(
+    planRequiresExistingExecutionEnvironment(plan, {
+      enabled: true,
+      execution_environment: ''
+    }),
+    true,
+    'blank EE still requires a check so Using AAP can fail clearly'
+  );
+});
+
+test('admission blocks a blank EE and never defaults it', () => {
+  const plan = { included: [{ id: ACTION_IDS.controllerApply }] };
+  const blocked = evaluateExecutionEnvironmentAdmission({
+    aap: {
+      enabled: true,
+      hostname: 'https://aap.example',
+      oauth_token: 'tok',
+      organization: 'DEV',
+      execution_environment: ''
+    },
+    plan
+  });
+  assert.equal(blocked.block, true);
+  assert.equal(blocked.code, EE_CHECK_CODE.missing_config);
+  assert.equal(blocked.message.includes('ee-supported-rhel9'), false);
 });
 
 test('admission blocks missing EE and never suggests silent substitution', () => {
@@ -180,13 +250,34 @@ test('server exposes EE check route and Bootstrap admission uses live lookup', (
   ), false);
 });
 
-test('collection env template defaults empty EE only — does not rename a present invalid name', () => {
+test('Hub publication setters do not rewrite the selected execution environment', () => {
+  const app = readFileSync(path.join(root, 'src/App.jsx'), 'utf8');
+  const pushStart = app.indexOf('const setAapHubPushEe = ');
+  const pushEnd = app.indexOf('const setGalaxyCredentialOrder = ');
+  const nameStart = app.indexOf('const setAapHubEeNameField = ');
+  const nameEnd = app.indexOf('const derivedAapNames = ');
+  const orgStart = app.indexOf('const setAapOrganization = ');
+  const orgEnd = app.indexOf('const groupComponents = ', orgStart);
+  assert.ok(pushStart > 0 && pushEnd > pushStart);
+  assert.ok(nameStart > 0 && nameEnd > nameStart);
+  assert.ok(orgStart > 0 && orgEnd > orgStart);
+  assert.equal(app.slice(pushStart, pushEnd).includes('aap.execution_environment'), false);
+  assert.equal(app.slice(pushStart, pushEnd).includes('copy.aap.execution_environment'), false);
+  assert.equal(app.slice(nameStart, nameEnd).includes('aap.execution_environment'), false);
+  assert.equal(app.slice(orgStart, orgEnd).includes('copy.aap.execution_environment'), false);
+  const dropdownStart = app.indexOf('data-testid="aap-execution-environment"');
+  const dropdownSlice = app.slice(Math.max(0, dropdownStart - 700), dropdownStart + 200);
+  assert.equal(dropdownSlice.includes('hubEe'), false);
+  assert.match(app, /value=\{saved\}/);
+});
+
+test('collection env template keeps Preflight EE empty instead of defaulting it', () => {
   const tpl = readFileSync(
     path.join(root, '../ado/roles/bootstrap_generate_env_vars/templates/aap_config_vars.yml.j2'),
     'utf8'
   );
-  // Investigation: Jinja default(…, true) applies when the value is undefined OR empty.
-  // A typed name such as ado-ee is preserved; only unset/empty becomes ee-supported-rhel9.
-  assert.match(tpl, /execution_environment\s*\|\s*default\('ee-supported-rhel9',\s*true\)/);
+  assert.match(tpl, /preflight_aap\.execution_environment \| default\('', true\)/);
+  assert.match(tpl, /bootstrap_generate_env_vars_prompt_aap_ee\.user_input \| default\('ee-supported-rhel9', true\)/);
   assert.match(tpl, /controller_bootstrap_execution_environment_name:\s*"\{\{\s*bootstrap_generate_env_vars_aap_ee\s*\}\}"/);
+  assert.match(tpl, /controller_bootstrap_controller_execution_environments: \[\]/);
 });

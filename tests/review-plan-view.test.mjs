@@ -114,6 +114,9 @@ describe('review plan view (presentation only)', () => {
       true
     );
     assert.equal(view.execution.executionMode, 'Using AAP');
+    assert.equal(view.execution.organization, 'DEV');
+    assert.equal(view.execution.executionEnvironment, 'Not configured');
+    assert.equal(view.execution.hubPushEe, false);
     assert.equal(view.platforms.length, 2);
     assert.ok(!JSON.stringify(view.security).includes('secret-token'));
     assert.ok(!JSON.stringify(view).includes('secret-token-should-not-appear'));
@@ -135,5 +138,30 @@ describe('review plan view (presentation only)', () => {
     assert.match(view.git.statusLabel, /Disabled/i);
     assert.equal(view.git.url, 'https://git.example/bootstrap.git');
     assert.equal(view.git.branch, 'dev');
+  });
+
+  it('Using AAP Review shows selected EE separately from Hub publication', () => {
+    const data = base({
+      components: ['openshift'],
+      aap: {
+        enabled: true,
+        hostname: 'https://aap.example/',
+        organization: 'DEV',
+        execution_environment: 'ado-ee',
+        hub_push_ee: true,
+        hub_ee_name: 'ado-ee',
+        hub_ee_execution_environment_name: 'DEV-ee',
+        vault_password: 'vault-test',
+        oauth_token: 'secret-token',
+        git_url: 'https://git.example/repo.git',
+        git_branch: 'main'
+      }
+    });
+    const view = buildReviewPlanView({ data });
+    assert.equal(view.execution.organization, 'DEV');
+    assert.equal(view.execution.executionEnvironment, 'ado-ee');
+    assert.equal(view.execution.hubPushEe, true);
+    assert.equal(view.execution.hubImageName, 'ado-ee');
+    assert.equal(view.execution.hubControllerEeName, 'DEV-ee');
   });
 });

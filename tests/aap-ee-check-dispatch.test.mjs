@@ -53,6 +53,26 @@ before(async () => {
         name: 'DEV-EE',
         image: 'hub.example/dev-ee:1',
         summary_fields: { organization: { name: 'DEV' } }
+      },
+      {
+        name: 'ado-ee',
+        image: 'hub.example/ado-ee:1',
+        summary_fields: { organization: { name: 'DEV' } }
+      },
+      {
+        name: 'ADO-ee',
+        image: 'hub.example/ado-org-ee:1',
+        summary_fields: { organization: { name: 'ADO' } }
+      },
+      {
+        name: 'dup-ee',
+        image: 'hub.example/dup-global:1',
+        organization: null
+      },
+      {
+        name: 'dup-ee',
+        image: 'hub.example/dup-dev:1',
+        summary_fields: { organization: { name: 'DEV' } }
       }
     ]
   });
@@ -93,7 +113,7 @@ test('DISPATCH: Check EE not-found lists available names (no silent substitute)'
     hostname: `http://127.0.0.1:${mockPort}`,
     oauth_token: 'good-token',
     organization: 'DEV',
-    execution_environment: 'ado-ee',
+    execution_environment: 'missing-ee',
     skip_tls_verify: true
   });
   assert.equal(status, 200);
@@ -102,7 +122,74 @@ test('DISPATCH: Check EE not-found lists available names (no silent substitute)'
   assert.ok(Array.isArray(json.available));
   assert.ok(json.available.some((row) => row.name === 'DEV-EE'));
   assert.ok(json.available.some((row) => row.name === 'ee-supported-rhel9'));
-  assert.equal(json.available.some((row) => row.name === 'ado-ee'), false);
+  assert.ok(json.available.some((row) => row.name === 'ado-ee'));
+  assert.equal(json.available.some((row) => row.name === 'ADO-ee'), false);
+  assert.equal(json.available.some((row) => row.name === 'missing-ee'), false);
+});
+
+test('DISPATCH: Check EE accepts DEV / ado-ee and explicit global ee-supported-rhel9', async () => {
+  const ado = await postCheck({
+    hostname: `http://127.0.0.1:${mockPort}`,
+    oauth_token: 'good-token',
+    organization: 'DEV',
+    execution_environment: 'ado-ee',
+    skip_tls_verify: true
+  });
+  assert.equal(ado.json.ok, true);
+  assert.equal(ado.json.code, EE_CHECK_CODE.ok);
+
+  const globalEe = await postCheck({
+    hostname: `http://127.0.0.1:${mockPort}`,
+    oauth_token: 'good-token',
+    organization: 'DEV',
+    execution_environment: 'ee-supported-rhel9',
+    skip_tls_verify: true
+  });
+  assert.equal(globalEe.json.ok, true);
+  assert.equal(globalEe.json.organization, '(global)');
+});
+
+test('DISPATCH: Check EE rejects ADO-ee for organization DEV and ambiguous names', async () => {
+  const wrongOrg = await postCheck({
+    hostname: `http://127.0.0.1:${mockPort}`,
+    oauth_token: 'good-token',
+    organization: 'DEV',
+    execution_environment: 'ADO-ee',
+    skip_tls_verify: true
+  });
+  assert.equal(wrongOrg.json.ok, false);
+  assert.equal(wrongOrg.json.code, EE_CHECK_CODE.org_unavailable);
+
+  const adoOrg = await postCheck({
+    hostname: `http://127.0.0.1:${mockPort}`,
+    oauth_token: 'good-token',
+    organization: 'ADO',
+    execution_environment: 'ADO-ee',
+    skip_tls_verify: true
+  });
+  assert.equal(adoOrg.json.ok, true);
+
+  const ambiguous = await postCheck({
+    hostname: `http://127.0.0.1:${mockPort}`,
+    oauth_token: 'good-token',
+    organization: 'DEV',
+    execution_environment: 'dup-ee',
+    skip_tls_verify: true
+  });
+  assert.equal(ambiguous.json.ok, false);
+  assert.equal(ambiguous.json.code, EE_CHECK_CODE.ambiguous);
+});
+
+test('DISPATCH: Check EE blank name is missing-config', async () => {
+  const { json } = await postCheck({
+    hostname: `http://127.0.0.1:${mockPort}`,
+    oauth_token: 'good-token',
+    organization: 'DEV',
+    execution_environment: '',
+    skip_tls_verify: true
+  });
+  assert.equal(json.ok, false);
+  assert.equal(json.code, EE_CHECK_CODE.missing_config);
 });
 
 test('DISPATCH: Check EE distinguishes authentication failure', async () => {
@@ -118,6 +205,52 @@ test('DISPATCH: Check EE distinguishes authentication failure', async () => {
 });
 
 test('DISPATCH: Bootstrap admission blocks missing EE for controller_apply (no substitute)', async () => {
+  const body = {
+    environment: 'dev',
+    deployment_mode: 'disconnected',
+    domain: 'example.test',
+    components: ['openshift'],
+    component_apps: { openshift: ['cert_manager'] },
+    component_config: { cert_manager: { mode: 'idm_acme' } },
+    aap: {
+      enabled: true,
+      hostname: `http://127.0.0.1:${mockPort}`,
+      organization: 'DEV',
+      project: 'DEV-project',
+      inventory: 'DEV',
+      vault_password: 'CANARY-ee-vault',
+      oauth_token: 'good-token',
+      execution_environment: 'missing-ee',
+      hub_push_ee: false,
+      skip_tls_verify: true,
+      git_url: 'https://git.example.test/bootstrap.git'
+    },
+    git: { auto_push: false, skip_tls_verify: true, controller_skip_tls_verify: false },
+    openshift: {
+      api_host: 'https://api.example.test:6443',
+      token: 'CANARY-ee-ocp',
+      apps_domain: 'apps.example.test',
+      skip_tls_verify: true
+    },
+    vault: { encrypt: true },
+    pre_installs: { install_aap: false, attach_aap_license: false }
+  };
+  const res = await fetch(`http://127.0.0.1:${preflight.port}/api/bootstrap`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+  const json = await res.json().catch(() => ({}));
+  assert.equal(res.status, 400);
+  assert.equal(json.code, EE_CHECK_CODE.not_found);
+  assert.match(String(json.error || ''), /missing-ee/i);
+  assert.ok(Array.isArray(json.available_execution_environments));
+  assert.ok(json.available_execution_environments.some((row) => row.name === 'DEV-EE'));
+  // Must not rewrite to a different EE and continue.
+  assert.equal(String(json.error || '').includes('using ee-supported-rhel9'), false);
+});
+
+test('DISPATCH: Bootstrap admission accepts when configured EE exists', async () => {
   const body = {
     environment: 'dev',
     deployment_mode: 'disconnected',
@@ -154,16 +287,11 @@ test('DISPATCH: Bootstrap admission blocks missing EE for controller_apply (no s
     body: JSON.stringify(body)
   });
   const json = await res.json().catch(() => ({}));
-  assert.equal(res.status, 400);
-  assert.equal(json.code, EE_CHECK_CODE.not_found);
-  assert.match(String(json.error || ''), /ado-ee/i);
-  assert.ok(Array.isArray(json.available_execution_environments));
-  assert.ok(json.available_execution_environments.some((row) => row.name === 'DEV-EE'));
-  // Must not rewrite to a different EE and continue.
-  assert.equal(String(json.error || '').includes('using ee-supported-rhel9'), false);
+  assert.notEqual(json.code, EE_CHECK_CODE.not_found);
+  assert.ok([200, 202, 400, 409].includes(res.status));
 });
 
-test('DISPATCH: Bootstrap admission accepts when configured EE exists', async () => {
+test('DISPATCH: Bootstrap admission blocks blank EE without substituting a default', async () => {
   const body = {
     environment: 'dev',
     deployment_mode: 'disconnected',
@@ -179,7 +307,7 @@ test('DISPATCH: Bootstrap admission accepts when configured EE exists', async ()
       inventory: 'DEV',
       vault_password: 'CANARY-ee-vault',
       oauth_token: 'good-token',
-      execution_environment: 'DEV-EE',
+      execution_environment: '',
       hub_push_ee: false,
       skip_tls_verify: true,
       git_url: 'https://git.example.test/bootstrap.git'
@@ -200,6 +328,7 @@ test('DISPATCH: Bootstrap admission accepts when configured EE exists', async ()
     body: JSON.stringify(body)
   });
   const json = await res.json().catch(() => ({}));
-  assert.notEqual(json.code, EE_CHECK_CODE.not_found);
-  assert.ok([200, 202, 400, 409].includes(res.status));
+  assert.equal(res.status, 400);
+  assert.equal(json.code, EE_CHECK_CODE.missing_config);
+  assert.equal(String(json.error || '').includes('ee-supported-rhel9'), false);
 });
