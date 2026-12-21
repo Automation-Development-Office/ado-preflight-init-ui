@@ -205,6 +205,9 @@ test('compact option grid and mapper forms render with required-field validation
   await page.getByRole('tab', { name: 'Group Mapping' }).click();
   await expect(page.getByText('LDAP federation provider name')).toBeVisible();
   await expect(page.getByText('LDAP groups DN')).toBeVisible();
+  await expect(page.getByTestId('rhbk-discover-ldap-groups')).toBeVisible();
+  await expect(page.getByText('Defaults populated from Federation configuration')).toBeVisible();
+  await expect(page.locator('[data-field-path="component_config.rhbk.group_mapper_groups_dn"]')).toHaveValue('cn=groups,cn=accounts,dc=example,dc=com');
   await expect(page.locator('[data-field-path="component_config.rhbk.group_mapper_sync_mode"]')).toBeVisible();
   await expect(page.getByText(/^Claim Name$/)).toHaveCount(0);
   await page.getByText('LDAP federation provider name').scrollIntoViewIfNeeded();
@@ -253,6 +256,8 @@ test('child-only selection opens the parent tab and does not check the parent', 
   await expect(page.getByRole('tab', { name: 'Connection', exact: true })).toHaveCount(0);
   await expect(page.getByRole('tab', { name: 'Group Mapping' })).toBeVisible();
   await expect(page.getByText('LDAP federation provider name')).toBeVisible();
+  await expect(page.getByText('Group Mapping uses an existing LDAP federation provider. Federation will not be created.')).toBeVisible();
+  await expect(page.getByTestId('rhbk-discover-ldap-groups')).toBeVisible();
   await expect(page.locator('#rhbk-option-federation')).not.toBeChecked();
   await expect(page.locator('#rhbk-option-client')).not.toBeChecked();
 });

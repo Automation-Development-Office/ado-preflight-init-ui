@@ -93,8 +93,12 @@ const {
   stampRequirementsYaml,
   interpretProjectUpdateStdout,
   formatDependencyRefreshRecap,
-  sameVersionCollectionChanged
+  sameVersionCollectionChanged,
+  inspectProjectUpdateStdoutResponse,
+  verifyDependencyInstallation,
+  REFRESH_VERIFICATION
 } = require('./src/controllerDependencyRefresh.mjs');
+const { hubRequirementsRecapLine } = require('./src/hubRequirementsRecap.mjs');
 const {
   AAP_AUTH_WORKFLOW,
   aapControllerAuthConfigured,
@@ -202,6 +206,13 @@ const {
 } = require('./src/hubDiscovery.mjs');
 const { normalizeKeycloakTarget, discoverKeycloak, withholdCredentials } = require('./src/keycloakDiscovery.mjs');
 const { createKeycloakTransport, destinationPolicyFromEnv } = require('./src/keycloakTransport.mjs');
+const { discoverLdapGroups } = require('./src/ldapGroupDiscovery.mjs');
+const { ldapDestinationPolicyFromEnv } = require('./src/ldapClient.mjs');
+const {
+  discoverKeycloakLdapProviders,
+  rhbkKeycloakOrigin,
+  withholdLdapSecrets
+} = require('./src/keycloakLdapProviders.mjs');
 const { gatewayAuthenticatorPath, compareAuthenticator } = require('./src/keycloakAuthStatus.mjs');
 const { previewRunScope, verifyRunScopeReview, guardExecutionRunScope } = require('./src/runScopeContract.mjs');
 const { acceptAtBoundary, prepareExecution, serializePersistedPayload } = require('./src/executionAcceptance.mjs');
@@ -6065,12 +6076,7 @@ function buildBootstrapRecap(data, repoDir, selectedComponentApps, runtimeMs, ge
     `Project Name: ${projectName}`,
     `AAP Hub collection update: ${data?.aap?.hub_publish_ado_collection ? 'yes' : 'no'}`,
     `AAP Hub additional playbook collections: ${data?.aap?.hub_publish_preflight_collections ? 'yes' : 'no'}`,
-    `AAP Hub/Galaxy requirements.yml: ${
-      data?.aap?.hub_publish_ado_collection
-      || data?.aap?.hub_publish_preflight_collections
-        ? 'written (Hub/Galaxy names)'
-        : 'local type:dir for vendored infra.automation_development_office (org must already have Galaxy creds, or use ADO EE)'
-    }`,
+    hubRequirementsRecapLine(data, repoDir),
     `AAP Hub force update: ${data?.aap?.hub_force_ado_collection_update ? 'yes' : 'no'}`,
     `AAP standalone run: ${aapStandaloneRun(data) ? 'yes (AAP tabs only — skip component playbooks/full Contoller scaffolding)' : 'no'}`,
     `Vars/vault only: ${data?.git?.vars_only === true ? 'yes (group_vars only — skip playbooks and Controller apply)' : 'no'}`,
@@ -11158,6 +11164,117 @@ app.post('/api/keycloak/discover', async (req, res) => {
 });
 
 /**
+ * Read-only LDAP Group Mapping discovery. Uses the Federation bind account for one
+ * connection. Never creates or changes LDAP Federation, never logs the bind password,
+ * and never returns user membership values.
+ */
+app.post('/api/rhbk/ldap-groups/discover', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const ldapUrl = String(body.ldap_url || '').trim().slice(0, 512);
+  const bindDn = String(body.bind_dn || '').trim().slice(0, 512);
+  const bindPassword = String(body.bind_password || '').slice(0, 1024);
+  const usersDn = String(body.users_dn || '').trim().slice(0, 512);
+  const vendor = String(body.vendor || '').trim().slice(0, 64);
+  if (!ldapUrl || !bindDn || !bindPassword) {
+    return res.status(400).json({
+      error: 'LDAP group discovery needs the Federation LDAP URL, bind DN, and bind password.'
+    });
+  }
+  const requestedTls = body.tls && typeof body.tls === 'object' ? body.tls : {};
+  const tlsMode = requestedTls.mode === 'skip' ? 'skip' : 'verify';
+  try {
+    const found = await discoverLdapGroups({
+      ldapUrl,
+      bindDn,
+      bindPassword,
+      usersDn,
+      vendor,
+      tls: { mode: tlsMode },
+      policy: ldapDestinationPolicyFromEnv()
+    });
+    const result = withholdLdapSecrets({
+      ok: found.ok === true,
+      verified: found.verified === true,
+      error: found.ok ? '' : (found.error || 'LDAP discovery failed.'),
+      kind: found.kind || '',
+      vendor: found.vendor || '',
+      namingContexts: found.namingContexts || [],
+      groupContainers: found.groupContainers || [],
+      groups_dn: found.groups_dn || '',
+      group_name_attribute: found.group_name_attribute || '',
+      group_object_classes: found.group_object_classes || '',
+      membership_attribute: found.membership_attribute || '',
+      membership_attribute_type: found.membership_attribute_type || '',
+      sampleGroupCount: found.sampleGroupCount || 0,
+      suggestion: found.suggestion || {}
+    }, [bindPassword]);
+    let host = 'ldap';
+    try { host = new URL(ldapUrl).hostname || host; } catch { /* keep label */ }
+    event(`LDAP group discovery @ ${host}: ${result.ok ? 'ok' : 'failed'}`);
+    return res.json(result);
+  } catch {
+    event('LDAP group discovery: failed unexpectedly');
+    return res.status(500).json({
+      ok: false,
+      error: 'LDAP group discovery failed unexpectedly. Existing Group Mapping values were left unchanged.'
+    });
+  }
+});
+
+/**
+ * Read-only Keycloak lookup of existing LDAP federation providers.
+ * Used for Day 2 Group Mapping when Federation creation is not selected.
+ * Does not create or modify federation providers. Bind passwords are not returned.
+ */
+app.post('/api/rhbk/ldap-federation/providers', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const origin = rhbkKeycloakOrigin(body.hostname);
+  const realm = String(body.realm || '').trim().slice(0, 128);
+  const username = String(body.admin_user || '').trim().slice(0, 256);
+  const password = String(body.admin_password || '').slice(0, 1024);
+  if (!origin || !realm) {
+    return res.status(400).json({ error: 'Enter the Keycloak hostname and realm to read existing federation providers.' });
+  }
+  if (!username || !password) {
+    return res.status(400).json({ error: 'Enter the Keycloak administrator user name and password.' });
+  }
+  const policy = destinationPolicyFromEnv();
+  const target = normalizeKeycloakTarget({ url: origin, realm }, policy);
+  if (!target.ok) return res.status(400).json({ error: target.reason });
+  const requestedTls = body.tls && typeof body.tls === 'object' ? body.tls : {};
+  const tlsMode = ['verify', 'ca', 'skip'].includes(requestedTls.mode) ? requestedTls.mode : 'verify';
+  const transport = createKeycloakTransport({
+    origin: target.origin,
+    contextPath: target.contextPath,
+    realm: target.realm,
+    tls: { mode: tlsMode, ca: '' },
+    policy
+  });
+  try {
+    const found = await discoverKeycloakLdapProviders({
+      target,
+      transport,
+      username,
+      password
+    });
+    const result = withholdLdapSecrets({
+      ok: found.ok === true,
+      error: found.error || '',
+      providers: found.providers || []
+    }, [password]);
+    event(`Keycloak LDAP provider discovery @ ${target.host} realm ${target.realm}: ${result.ok ? 'ok' : 'failed'}`);
+    return res.json(result);
+  } catch {
+    event(`Keycloak LDAP provider discovery @ ${target.host} realm ${target.realm}: failed unexpectedly`);
+    return res.status(500).json({
+      ok: false,
+      providers: [],
+      error: 'Could not read existing federation providers. Group Mapping can still be configured manually.'
+    });
+  }
+});
+
+/**
  * Read-only: does AAP already hold the Keycloak authenticator this form would write?
  * One GET to /api/gateway/v1/authenticators/?slug=<slug>. The answer names the settings that
  * differ and never returns a value or the AAP credentials. AAP does not return the client
@@ -12136,7 +12253,8 @@ function controllerHttpRequest(data, {
   method = 'GET',
   path: apiPath = '/',
   body = null,
-  timeoutMs = 30000
+  timeoutMs = 30000,
+  accept = 'application/json'
 } = {}) {
   const host = String(data?.aap?.hostname || '').trim().replace(/\/$/, '');
   const token = String(data?.aap?.oauth_token || '').trim();
@@ -12152,13 +12270,14 @@ function controllerHttpRequest(data, {
     || data?.openshift?.skip_tls_verify === true
   );
   const payload = body == null ? null : Buffer.from(JSON.stringify(body), 'utf8');
+  const acceptHeader = String(accept || '').trim() || 'application/json';
   return new Promise((resolve, reject) => {
     const lib = url.startsWith('https') ? https : http;
     const req = lib.request(url, {
       method,
       headers: {
         Authorization: `Bearer ${token}`,
-        Accept: 'application/json',
+        Accept: acceptHeader,
         ...(payload
           ? { 'Content-Type': 'application/json', 'Content-Length': payload.length }
           : {})
@@ -12175,7 +12294,12 @@ function controllerHttpRequest(data, {
         } catch {
           parsed = { raw: text };
         }
-        resolve({ status: resp.statusCode || 0, body: parsed, text });
+        resolve({
+          status: resp.statusCode || 0,
+          body: parsed,
+          text,
+          contentType: String(resp.headers['content-type'] || '')
+        });
       });
     });
     req.on('error', reject);
@@ -12244,11 +12368,34 @@ async function waitForControllerProjectUpdate(data, updateId, timeoutMs = 15 * 6
 async function fetchControllerProjectUpdateStdout(data, updateId) {
   const out = await controllerHttpRequest(data, {
     path: `/api/controller/v2/project_updates/${updateId}/stdout/?format=txt`,
-    timeoutMs: 45000
+    timeoutMs: 45000,
+    accept: 'text/plain'
   });
-  if (typeof out.text === 'string' && out.text.trim()) return out.text;
-  if (out.body?.raw) return String(out.body.raw);
-  return '';
+  return {
+    status: out.status,
+    text: typeof out.text === 'string' ? out.text : '',
+    contentType: out.contentType || ''
+  };
+}
+
+async function fetchControllerProjectUpdateEvents(data, updateId) {
+  const events = [];
+  let pathName = `/api/controller/v2/project_updates/${updateId}/events/?page_size=200`;
+  for (let page = 0; page < 10 && pathName; page += 1) {
+    const resp = await controllerHttpRequest(data, { path: pathName, timeoutMs: 45000 });
+    if (resp.status >= 400) return events;
+    const results = Array.isArray(resp.body?.results) ? resp.body.results : [];
+    events.push(...results);
+    const next = String(resp.body?.next || '');
+    if (!next) break;
+    try {
+      const parsed = new URL(next, 'https://controller.invalid');
+      pathName = `${parsed.pathname}${parsed.search}`;
+    } catch {
+      break;
+    }
+  }
+  return events;
 }
 
 /**
@@ -12346,20 +12493,32 @@ async function runControllerDependencyRefresh({
   event(`Controller project dependency refresh started update=${updateId} project=${lookup.project.name}`);
 
   const update = await waitForControllerProjectUpdate(data, updateId);
-  const stdout = await fetchControllerProjectUpdateStdout(data, updateId);
-  const interpreted = interpretProjectUpdateStdout(stdout);
+  const stdoutResponse = await fetchControllerProjectUpdateStdout(data, updateId);
+  const stdoutInspected = inspectProjectUpdateStdoutResponse(stdoutResponse);
+  let events = null;
+  if (!stdoutInspected.ok || interpretProjectUpdateStdout(stdoutInspected.text || '').verified !== true) {
+    events = await fetchControllerProjectUpdateEvents(data, updateId);
+  }
+  const interpreted = verifyDependencyInstallation({ stdoutResponse, events });
   const updateOk = String(update?.status || '') === 'successful';
   if (!updateOk) {
     return fail(
       `Controller project update ${updateId} finished with status ${update?.status || 'unknown'}.`,
-      { updateId, skipped: interpreted.skipped, installed: interpreted.installed }
+      {
+        updateId,
+        skipped: interpreted.skipped,
+        installed: interpreted.installed,
+        verification: REFRESH_VERIFICATION.installFailed
+      }
     );
   }
   if (interpreted.installed !== true) {
     return fail(interpreted.reason, {
       updateId,
       skipped: interpreted.skipped,
-      installed: false
+      installed: false,
+      verification: interpreted.verification || REFRESH_VERIFICATION.unverified,
+      verificationReason: interpreted.reason
     });
   }
 
@@ -12370,7 +12529,8 @@ async function runControllerDependencyRefresh({
     collectionContentChanged: collectionContentChanged === true,
     updateId,
     installed: true,
-    skipped: false
+    skipped: false,
+    verification: REFRESH_VERIFICATION.installed
   };
   return { ...outcome, recap: formatDependencyRefreshRecap(outcome) };
 }

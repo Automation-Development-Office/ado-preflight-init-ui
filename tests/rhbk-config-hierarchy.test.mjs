@@ -70,6 +70,10 @@ test('groups DN derives from FreeIPA users DN', () => {
     deriveLdapGroupsDn('cn=users,cn=accounts,dc=example,dc=com'),
     'cn=groups,cn=accounts,dc=example,dc=com'
   );
+  assert.equal(
+    deriveLdapGroupsDn('CN=Users,DC=ad,DC=example,DC=com', 'ad'),
+    'CN=Users,DC=ad,DC=example,DC=com'
+  );
 });
 
 test('effective LDAP group mapping uses form values and defaults', () => {

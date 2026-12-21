@@ -164,6 +164,15 @@ import {
   resolveRhbkConfigOperation
 } from './rhbkConfigHierarchy.mjs';
 import {
+  LDAP_GROUP_MAPPER_FIELDS,
+  LDAP_GROUP_VALUE_ORIGIN,
+  applyDiscoveredLdapGroupMapping,
+  applyLdapGroupMappingSuggestions,
+  importedLdapGroupMappingOrigins,
+  originHelp,
+  suggestedLdapGroupMapping
+} from './ldapGroupDefaults.mjs';
+import {
   GIT_FORM_DEFAULTS,
   applyImportedGitFlags,
   gitTlsStage
@@ -3432,6 +3441,17 @@ function App() {
   });
   const [activeAapCredentialTab, setActiveAapCredentialTab] = useState('');
   const [activeRhbkDetailTab, setActiveRhbkDetailTab] = useState('client');
+  const [rhbkGroupMapperOrigins, setRhbkGroupMapperOrigins] = useState({});
+  const [rhbkLdapDiscovery, setRhbkLdapDiscovery] = useState({
+    busy: false,
+    error: '',
+    message: '',
+    containers: [],
+    providers: [],
+    verified: false
+  });
+  const applyingRhbkGroupDefaultsRef = useRef(false);
+  const rhbkGroupMapperOriginsRef = useRef({});
   const [activeGrafanaDetailTab, setActiveGrafanaDetailTab] = useState('connection');
   const [activeSatelliteDetailTab, setActiveSatelliteDetailTab] = useState('satellite_server_install');
   const [rhbkAddClientOpen, setRhbkAddClientOpen] = useState(false);
@@ -3886,6 +3906,38 @@ function App() {
     appsDomain: data.openshift?.apps_domain || '',
     skipTls: data.openshift?.skip_tls_verify !== false
   });
+
+  useEffect(() => {
+    rhbkGroupMapperOriginsRef.current = rhbkGroupMapperOrigins;
+  }, [rhbkGroupMapperOrigins]);
+
+  useEffect(() => {
+    const selected = data.component_options?.rhbk || [];
+    if (!selected.includes('group_mapper')) return;
+    const cfg = data.component_config?.rhbk || {};
+    const applied = applyLdapGroupMappingSuggestions(cfg, rhbkGroupMapperOriginsRef.current);
+    if (!applied.changed) {
+      rhbkGroupMapperOriginsRef.current = applied.origins;
+      return;
+    }
+    applyingRhbkGroupDefaultsRef.current = true;
+    rhbkGroupMapperOriginsRef.current = applied.origins;
+    setRhbkGroupMapperOrigins(applied.origins);
+    setData(prev => {
+      const copy = JSON.parse(JSON.stringify(prev));
+      if (!copy.component_config) copy.component_config = {};
+      copy.component_config.rhbk = { ...(copy.component_config.rhbk || {}), ...applied.cfg };
+      return copy;
+    });
+    applyingRhbkGroupDefaultsRef.current = false;
+  }, [
+    data.component_options?.rhbk,
+    data.component_config?.rhbk?.federation_name,
+    data.component_config?.rhbk?.federation_provider,
+    data.component_config?.rhbk?.federation_ldap_url,
+    data.component_config?.rhbk?.federation_bind_dn,
+    data.component_config?.rhbk?.federation_users_dn
+  ]);
 
   // Drop stale connection results when API URL, token, apps domain, or TLS setting changes.
   // Configuration "Ready" (fields filled) stays separate from connection "Verified".
@@ -6094,6 +6146,14 @@ function App() {
   ]);
 
   const set = (path, value) => {
+    const rhbkField = path.startsWith('component_config.rhbk.') ? path.slice('component_config.rhbk.'.length) : '';
+    if (!applyingRhbkGroupDefaultsRef.current && LDAP_GROUP_MAPPER_FIELDS.includes(rhbkField)) {
+      setRhbkGroupMapperOrigins(prev => {
+        const next = { ...prev, [rhbkField]: LDAP_GROUP_VALUE_ORIGIN.manual };
+        rhbkGroupMapperOriginsRef.current = next;
+        return next;
+      });
+    }
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
       const keys = path.split('.');
@@ -7968,6 +8028,17 @@ function App() {
     setSupportWorkspace(null);
     setImportOperationChoice(null);
     setWizardData(importedData);
+    const importedOrigins = importedLdapGroupMappingOrigins(importedData.component_config?.rhbk || {});
+    rhbkGroupMapperOriginsRef.current = importedOrigins;
+    setRhbkGroupMapperOrigins(importedOrigins);
+    setRhbkLdapDiscovery({
+      busy: false,
+      error: '',
+      message: '',
+      containers: [],
+      providers: [],
+      verified: false
+    });
     setShowAapAdminCredentials(aapAdminCredentialsPresent(importedData.aap));
     selectImportedConfigPanel(importedData);
     // Scrubbed preview only — never dump live secrets into the logs panel.
@@ -13826,12 +13897,12 @@ function App() {
     membershipType: 'How group membership is stored in LDAP. Default: DN.',
     preserveInheritance: 'Keep nested LDAP group inheritance in Keycloak. Default: false.',
     ignoreMissingGroups: 'Skip LDAP groups that cannot be resolved. Default: false.',
-    groupsDn: 'LDAP DN that contains groups. Example: cn=groups,cn=accounts,dc=example,dc=com. Leave blank to derive from Users DN when it uses cn=users. Imports LDAP groups into Keycloak under an existing LDAP federation provider. This is not an OIDC token mapper. Selecting LDAP Group Mapping does not create the federation provider.',
+    groupsDn: 'LDAP DN that contains groups. Example: cn=groups,cn=accounts,dc=example,dc=com. Empty values are suggested from the Federation Users DN. Suggested values are not verified until Discover LDAP Groups succeeds. Selecting LDAP Group Mapping does not create the federation provider.',
     groupMapperMode: 'LDAP group mapper mode. Default: READ_ONLY.',
     clientScopeName: 'Shared client scope name. Default: groups. Creates the scope if it is missing, then adds a group-membership protocol mapper. This does not assign the scope to clients. Application Clients attach the default groups scope when it already exists.',
     protocol: 'Client scope protocol. Default: openid-connect.',
     description: 'Optional description for the generated client scope.',
-    federationName: 'Exact LDAP federation provider name in the realm. Default: LDAP. LDAP Group Mapping looks up this name. Creates or updates the LDAP user federation provider. Required fields are LDAP URL, Bind DN, Bind password, and Users DN. LDAP Group Mapping is a separate option and does not create this provider.',
+    federationName: 'Exact LDAP federation provider name in the realm. Default: LDAP. Group Mapping reuses this Federation name. LDAP Group Mapping is a separate option and does not create this provider.',
     federationProvider: 'Directory type used to choose LDAP attribute defaults. Generic LDAP or FreeIPA / IdM.',
     ldapUrl: 'LDAP URL. Example: ldap://idm.example.com.',
     bindDn: 'Bind DN for LDAP lookups. Example: uid=svc-keycloak,cn=users,cn=accounts,dc=example,dc=com.',
@@ -15492,9 +15563,238 @@ replace: console=tty0`}</pre>
           </Grid>
         );
       case 'group_mapper': {
-        const effective = effectiveLdapGroupMapperConfig(data.component_config?.rhbk || {});
+        const rhbk = data.component_config?.rhbk || {};
+        const selectedOps = data.component_options?.rhbk || [];
+        const federationSelected = selectedOps.includes('federation');
+        const effective = effectiveLdapGroupMapperConfig(rhbk);
+        const suggestion = suggestedLdapGroupMapping(rhbk);
+        const groupsOrigin = rhbkGroupMapperOrigins.group_mapper_groups_dn;
+        const groupsHelp = [
+          rhbkHelp.groupsDn,
+          originHelp(groupsOrigin, 'group_mapper_groups_dn', suggestion)
+        ].filter(Boolean).join(' ');
+        const connectionReady = Boolean(
+          String(rhbk.federation_ldap_url || '').trim()
+          && String(rhbk.federation_bind_dn || '').trim()
+          && String(rhbk.federation_bind_password || '').trim()
+        );
+        const discoverLdapGroups = async () => {
+          setRhbkLdapDiscovery(prev => ({ ...prev, busy: true, error: '', message: '' }));
+          try {
+            const response = await fetch('/api/rhbk/ldap-groups/discover', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                ldap_url: rhbk.federation_ldap_url,
+                bind_dn: rhbk.federation_bind_dn,
+                bind_password: rhbk.federation_bind_password,
+                users_dn: rhbk.federation_users_dn,
+                vendor: rhbk.federation_provider,
+                tls: { mode: 'verify' }
+              })
+            });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok || body.ok !== true) {
+              setRhbkLdapDiscovery(prev => ({
+                ...prev,
+                busy: false,
+                verified: false,
+                error: body.error || 'LDAP is unreachable from Preflight. Suggested defaults remain editable.',
+                message: ''
+              }));
+              return;
+            }
+            const containers = Array.isArray(body.groupContainers) ? body.groupContainers : [];
+            applyingRhbkGroupDefaultsRef.current = true;
+            const applied = applyDiscoveredLdapGroupMapping(
+              data.component_config?.rhbk || {},
+              rhbkGroupMapperOriginsRef.current,
+              body
+            );
+            rhbkGroupMapperOriginsRef.current = applied.origins;
+            setRhbkGroupMapperOrigins(applied.origins);
+            if (applied.changed) {
+              setData(prev => {
+                const copy = JSON.parse(JSON.stringify(prev));
+                if (!copy.component_config) copy.component_config = {};
+                copy.component_config.rhbk = { ...(copy.component_config.rhbk || {}), ...applied.cfg };
+                return copy;
+              });
+            }
+            applyingRhbkGroupDefaultsRef.current = false;
+            setRhbkLdapDiscovery({
+              busy: false,
+              error: '',
+              verified: true,
+              containers,
+              providers: rhbkLdapDiscovery.providers,
+              message: containers.length > 1
+                ? 'LDAP discovery found more than one group container. Select the Groups DN to use.'
+                : 'LDAP discovery verified Group Mapping values against the directory.'
+            });
+          } catch {
+            applyingRhbkGroupDefaultsRef.current = false;
+            setRhbkLdapDiscovery(prev => ({
+              ...prev,
+              busy: false,
+              verified: false,
+              error: 'LDAP is unreachable from Preflight. Suggested defaults remain editable.',
+              message: ''
+            }));
+          }
+        };
+        const discoverFederationProviders = async () => {
+          setRhbkLdapDiscovery(prev => ({ ...prev, busy: true, error: '', message: '' }));
+          try {
+            const response = await fetch('/api/rhbk/ldap-federation/providers', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                hostname: rhbk.hostname,
+                realm: rhbk.realm,
+                admin_user: rhbk.admin_user,
+                admin_password: rhbk.admin_password,
+                tls: { mode: 'verify' }
+              })
+            });
+            const body = await response.json().catch(() => ({}));
+            if (!response.ok || body.ok !== true) {
+              setRhbkLdapDiscovery(prev => ({
+                ...prev,
+                busy: false,
+                error: body.error || 'Could not read existing federation providers. Enter the Federation name manually.',
+                message: ''
+              }));
+              return;
+            }
+            const providers = Array.isArray(body.providers) ? body.providers : [];
+            setRhbkLdapDiscovery(prev => ({
+              ...prev,
+              busy: false,
+              error: '',
+              providers,
+              message: providers.length
+                ? 'Existing Keycloak federation providers were read. Select one to reuse its connection settings. Federation will not be created or changed.'
+                : 'Keycloak reported no LDAP federation providers. Enter the existing provider name and connection settings.'
+            }));
+          } catch {
+            setRhbkLdapDiscovery(prev => ({
+              ...prev,
+              busy: false,
+              error: 'Could not read existing federation providers. Enter the Federation name manually.',
+              message: ''
+            }));
+          }
+        };
+        const applyProvider = (provider) => {
+          if (!provider) return;
+          applyingRhbkGroupDefaultsRef.current = true;
+          setData(prev => {
+            const copy = JSON.parse(JSON.stringify(prev));
+            if (!copy.component_config) copy.component_config = {};
+            const next = { ...(copy.component_config.rhbk || {}) };
+            const origins = { ...rhbkGroupMapperOriginsRef.current };
+            const fill = (field, value, originField = field) => {
+              if (!String(value || '').trim()) return;
+              if (origins[originField] === LDAP_GROUP_VALUE_ORIGIN.manual || origins[originField] === LDAP_GROUP_VALUE_ORIGIN.imported) return;
+              if (String(next[field] || '').trim() && origins[originField] !== LDAP_GROUP_VALUE_ORIGIN.suggested) return;
+              next[field] = value;
+            };
+            fill('federation_name', provider.name);
+            fill('federation_ldap_url', provider.ldap_url);
+            fill('federation_bind_dn', provider.bind_dn);
+            fill('federation_users_dn', provider.users_dn);
+            if (provider.vendor === 'ad') next.federation_provider = next.federation_provider || 'ldap';
+            if (['rhds', 'freeipa', 'ipa'].includes(String(provider.vendor || '').toLowerCase())
+              && origins.federation_provider !== LDAP_GROUP_VALUE_ORIGIN.manual) {
+              next.federation_provider = 'freeipa';
+            }
+            copy.component_config.rhbk = next;
+            return copy;
+          });
+          applyingRhbkGroupDefaultsRef.current = false;
+        };
         return (
           <Grid hasGutter>
+            <GridItem span={12}>
+              <div data-testid="rhbk-group-mapping-discovery" style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }}>
+                <strong>{`LDAP Federation: ${String(rhbk.federation_name || 'LDAP').trim() || 'LDAP'}`}</strong>
+                <span>Defaults populated from Federation configuration</span>
+                <Button
+                  variant="secondary"
+                  onClick={discoverLdapGroups}
+                  isDisabled={rhbkLdapDiscovery.busy || !connectionReady}
+                  data-testid="rhbk-discover-ldap-groups"
+                >
+                  {rhbkLdapDiscovery.busy ? 'Discovering…' : 'Discover LDAP Groups'}
+                </Button>
+                {!federationSelected && (
+                  <Button
+                    variant="secondary"
+                    onClick={discoverFederationProviders}
+                    isDisabled={rhbkLdapDiscovery.busy}
+                    data-testid="rhbk-discover-federation-providers"
+                  >
+                    Discover existing federation providers
+                  </Button>
+                )}
+              </div>
+              {!federationSelected && (
+                <div style={{ marginTop: '8px' }}>
+                  Group Mapping uses an existing LDAP federation provider. Federation will not be created.
+                </div>
+              )}
+              {rhbkLdapDiscovery.error && (
+                <Alert variant="warning" isInline title={rhbkLdapDiscovery.error} style={{ marginTop: '8px' }} />
+              )}
+              {rhbkLdapDiscovery.message && (
+                <div style={{ marginTop: '8px' }}>{rhbkLdapDiscovery.message}</div>
+              )}
+            </GridItem>
+            {!federationSelected && (
+              <>
+                {renderTextField('LDAP URL', 'component_config.rhbk.federation_ldap_url', 'text', rhbkHelp.ldapUrl, { required: true })}
+                {renderTextField('Bind DN', 'component_config.rhbk.federation_bind_dn', 'text', rhbkHelp.bindDn, { required: true })}
+                {renderTextField('Bind Password', 'component_config.rhbk.federation_bind_password', 'password', rhbkHelp.bindPassword, { required: true })}
+                {renderTextField('Users DN', 'component_config.rhbk.federation_users_dn', 'text', rhbkHelp.usersDn, { required: true })}
+              </>
+            )}
+            {rhbkLdapDiscovery.providers.length > 1 && (
+              <GridItem span={6}>
+                <FormGroup label="Existing federation provider">
+                  <select
+                    aria-label="Existing federation provider"
+                    defaultValue=""
+                    onChange={event => {
+                      const chosen = rhbkLdapDiscovery.providers.find(item => item.name === event.target.value);
+                      applyProvider(chosen);
+                    }}
+                    style={{ width: '100%', minHeight: '36px', padding: '6px 8px' }}
+                  >
+                    <option value="">Select a provider</option>
+                    {rhbkLdapDiscovery.providers.map(provider => (
+                      <option key={provider.id || provider.name} value={provider.name}>{provider.name}</option>
+                    ))}
+                  </select>
+                </FormGroup>
+              </GridItem>
+            )}
+            {rhbkLdapDiscovery.containers.length > 1 && (
+              <GridItem span={6}>
+                <FormGroup label="Discovered group container">
+                  <select
+                    aria-label="Discovered group container"
+                    value={rhbk.group_mapper_groups_dn || ''}
+                    onChange={event => set('component_config.rhbk.group_mapper_groups_dn', event.target.value)}
+                    style={{ width: '100%', minHeight: '36px', padding: '6px 8px' }}
+                  >
+                    {rhbkLdapDiscovery.containers.map(dn => (
+                      <option key={dn} value={dn}>{dn}</option>
+                    ))}
+                  </select>
+                </FormGroup>
+              </GridItem>
+            )}
             {renderTextField(
               'LDAP federation provider name',
               'component_config.rhbk.federation_name',
@@ -15515,10 +15815,10 @@ replace: console=tty0`}</pre>
               'LDAP groups DN',
               'component_config.rhbk.group_mapper_groups_dn',
               'text',
-              `${rhbkHelp.groupsDn}${effective.groups_dn_derived ? ` Effective default: ${effective.groups_dn}` : (effective.groups_dn ? ` Effective value: ${effective.groups_dn}` : '')}`,
+              groupsHelp,
               {
                 required: !effective.groups_dn,
-                placeholder: effective.groups_dn_derived ? effective.groups_dn : 'cn=groups,cn=accounts,dc=example,dc=com'
+                placeholder: suggestion.values.group_mapper_groups_dn || 'cn=groups,cn=accounts,dc=example,dc=com'
               }
             )}
             {renderSelectField(
@@ -15531,7 +15831,7 @@ replace: console=tty0`}</pre>
               'Membership LDAP attribute',
               'component_config.rhbk.group_mapper_membership_attribute',
               'text',
-              `Default: ${RHBK_LDAP_GROUP_MAPPER_DEFAULTS.membership_attribute}. Effective value: ${effective.membership_attribute}`
+              `${originHelp(rhbkGroupMapperOrigins.group_mapper_membership_attribute, 'group_mapper_membership_attribute', suggestion) || `Default: ${RHBK_LDAP_GROUP_MAPPER_DEFAULTS.membership_attribute}.`} Effective value: ${effective.membership_attribute}`
             )}
             {renderSelectField(
               'Membership attribute type',
@@ -15549,7 +15849,7 @@ replace: console=tty0`}</pre>
               'Group object classes',
               'component_config.rhbk.group_mapper_group_object_classes',
               'text',
-              `Default: ${RHBK_LDAP_GROUP_MAPPER_DEFAULTS.group_object_classes}. Effective value: ${effective.group_object_classes}`
+              `${originHelp(rhbkGroupMapperOrigins.group_mapper_group_object_classes, 'group_mapper_group_object_classes', suggestion) || `Default: ${RHBK_LDAP_GROUP_MAPPER_DEFAULTS.group_object_classes}.`} Effective value: ${effective.group_object_classes}`
             )}
             {renderSelectField(
               'Preserve group inheritance',

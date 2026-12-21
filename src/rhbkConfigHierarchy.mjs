@@ -337,13 +337,18 @@ export function normalizeLdapGroupMapperMode(value) {
   return RHBK_LDAP_GROUP_MAPPER_DEFAULTS.mode;
 }
 
-export function deriveLdapGroupsDn(usersDn) {
+export function deriveLdapGroupsDn(usersDn, vendor = '') {
   const users = trim(usersDn);
   if (!users) return '';
-  if (users.toLowerCase().startsWith('cn=users,')) {
+  const lowerUsers = users.toLowerCase();
+  // Active Directory often stores groups in the same Users container.
+  if (vendor === 'ad' || (lowerUsers.startsWith('cn=users,dc=') && !lowerUsers.includes('cn=accounts'))) {
+    return users;
+  }
+  if (lowerUsers.startsWith('cn=users,')) {
     return `cn=groups,${users.slice('cn=users,'.length)}`;
   }
-  if (users.toLowerCase().includes('cn=accounts')) {
+  if (lowerUsers.includes('cn=accounts')) {
     return users.replace(/cn=users/i, 'cn=groups');
   }
   return '';

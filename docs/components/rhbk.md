@@ -53,6 +53,10 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Client ID | `component_config.rhbk.idp_client_id` | — | Yes | — |
 | Client Secret | `component_config.rhbk.idp_client_secret` | — (secret; never shown) | Yes | — |
 | Issuer URL | `component_config.rhbk.idp_discovery_url` | — | Yes | — |
+| LDAP URL | `component_config.rhbk.federation_ldap_url` | — | Yes | — |
+| Bind DN | `component_config.rhbk.federation_bind_dn` | — | Yes | — |
+| Bind Password | `component_config.rhbk.federation_bind_password` | — (secret; never shown) | Yes | — |
+| Users DN | `component_config.rhbk.federation_users_dn` | — | Yes | — |
 | LDAP federation provider name | `component_config.rhbk.federation_name` | `LDAP` | Yes | — |
 | LDAP groups DN | `component_config.rhbk.group_mapper_groups_dn` | — | No | — |
 | Membership LDAP attribute | `component_config.rhbk.group_mapper_membership_attribute` | `member` | No | — |
@@ -61,10 +65,6 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Client scope name | `component_config.rhbk.client_scope_name` | `groups` | No | — |
 | Protocol mapper name | `component_config.rhbk.client_scope_mapper_name` | `groups` | No | — |
 | Token claim name | `component_config.rhbk.client_scope_mapper_claim` | `groups` | No | — |
-| LDAP URL | `component_config.rhbk.federation_ldap_url` | — | Yes | — |
-| Bind DN | `component_config.rhbk.federation_bind_dn` | — | Yes | — |
-| Bind Password | `component_config.rhbk.federation_bind_password` | — (secret; never shown) | Yes | — |
-| Users DN | `component_config.rhbk.federation_users_dn` | — | Yes | — |
 | Realm | `component_config.rhbk.realm` | — | No | — |
 | Admin user | `component_config.rhbk.admin_user` | `admin` | No | — |
 | Admin password | `component_config.rhbk.admin_password` | — (secret; never shown) | Yes | Admin password for the existing Keycloak. Stored in vault_rhbk.yml. |

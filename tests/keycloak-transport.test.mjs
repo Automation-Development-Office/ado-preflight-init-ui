@@ -149,6 +149,7 @@ test('paths: the approved list, including the legacy /auth context', () => {
   assert.ok(ok('/admin/realms/lab/clients/abc-123/default-client-scopes'));
   assert.ok(ok('/admin/realms/lab/client-scopes/abc-123/protocol-mappers/models'));
   assert.ok(ok('/admin/realms/lab/groups?briefRepresentation=true&first=0&max=500'));
+  assert.ok(ok('/admin/realms/lab/components?type=org.keycloak.storage.UserStorageProvider'));
   assert.ok(ok('/auth/realms/lab', '/auth'));
   assert.ok(!ok('/realms/lab', '/auth'), 'the context path is required when one is configured');
   assert.ok(!ok('/auth/realms/lab'), 'and refused when none is');

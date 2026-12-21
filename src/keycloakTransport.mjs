@@ -181,11 +181,12 @@ export function approvedGetPatterns(realm) {
     new RegExp(`^/admin/realms/${r}/clients/${ID}/protocol-mappers/models$`),
     new RegExp(`^/admin/realms/${r}/clients/${ID}/default-client-scopes$`),
     new RegExp(`^/admin/realms/${r}/client-scopes/${ID}/protocol-mappers/models$`),
-    new RegExp(`^/admin/realms/${r}/groups$`)
+    new RegExp(`^/admin/realms/${r}/groups$`),
+    new RegExp(`^/admin/realms/${r}/components$`)
   ];
 }
 
-const QUERY_KEYS = new Set(['clientId', 'first', 'max', 'briefRepresentation', 'search']);
+const QUERY_KEYS = new Set(['clientId', 'first', 'max', 'briefRepresentation', 'search', 'type']);
 
 export function isApprovedQuery(search) {
   if (!search) return true;
