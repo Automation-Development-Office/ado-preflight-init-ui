@@ -10,17 +10,27 @@
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 
 import { loadServerFunctions } from './helpers/serverFunctions.mjs';
 import { ACTION_IDS, OPENSHIFT_CLUSTER_PREP, resolveRunPlan } from '../src/runPlan.mjs';
 import {
   ALWAYS_FOCUSED_ACTIONS,
   resolveScopeOnSave,
-  selectionSignature
+  selectionSignature,
+  unrelatedSelectedComponents
 } from '../src/runScopeSession.mjs';
-import { serverRunScopeFor } from '../src/focusedRun.mjs';
+import {
+  describeFocusedRun,
+  initialReview,
+  REVIEW_STATUS,
+  RUN_PHASE,
+  serverRunScopeFor
+} from '../src/focusedRun.mjs';
 import { applyQuickOperationIntent } from '../src/quickOperationRecap.mjs';
-import { buildPlannedAutomationSummary } from '../src/plannedAutomation.mjs';
+import { buildPlannedAutomationSummary, buildReviewedPlannedAutomation } from '../src/plannedAutomation.mjs';
+import { isPriorRunHistory, consoleViewWithoutPriorRun } from '../src/priorRunHistory.mjs';
+import { buildExecutionSummary } from '../src/executionSummary.mjs';
 import {
   acceptExecution,
   prepareExecution
@@ -350,6 +360,215 @@ test('Normal wizard multi-component execution still includes OpenShift cluster p
   });
   assert.equal(accepted.ok, true);
   assert.notEqual(accepted.plan.engine, 'install-aap');
+});
+
+function rhbkThenOauthSaved({ aapEnabled = true } = {}) {
+  return {
+    environment: 'dev',
+    aap: {
+      enabled: aapEnabled,
+      hostname: aapEnabled ? 'https://aap.example' : '',
+      organization: 'DEV',
+      admin_password: ADMIN_PASSWORD,
+      vault_password: VAULT_PASSWORD,
+      galaxy_setup_enabled: false
+    },
+    openshift: {
+      api_host: 'https://api.ocp.example:6443',
+      token: OCP_TOKEN,
+      apps_domain: 'apps.ocp.example',
+      oauth_rhbk: {
+        client_id: 'OpenshiftDev',
+        fetch_client_secret: true
+      }
+    },
+    git: { auto_push: false, vars_only: false, branch: 'main', token: GIT_TOKEN },
+    components: ['openshift'],
+    component_apps: {
+      openshift: ['rhbk'], rhel: [], patching: [], aws: [], provision: [], satellite: []
+    },
+    component_options: {
+      openshift: ['oauth_rhbk'],
+      rhbk: ['install', 'realm', 'client']
+    },
+    component_config: {
+      rhbk: {
+        hostname: 'keycloak.apps.ocp.example',
+        realm: 'rhdev',
+        admin_user: 'admin',
+        admin_password: 'CANARY-rhbk-admin'
+      }
+    },
+    pre_installs: { install_aap: false },
+    vault: { encrypt: true }
+  };
+}
+
+test('Configure OpenShift only excludes saved RHBK and keeps OAuth, both AAP modes', () => {
+  [true, false].forEach((aapEnabled) => {
+    const wizard = rhbkThenOauthSaved({ aapEnabled });
+    const before = JSON.stringify(wizard);
+    const scope = resolveScopeOnSave({ data: wizard, action: 'configure-openshift', runScope: null });
+    assert.equal(scope.scope.mode, 'quick-only');
+    assert.equal(scope.reason, 'default-focused');
+    assert.ok(scope.unrelated.some((item) => item.id === 'component:rhbk'), 'saved RHBK is unrelated to Configure OpenShift');
+    assert.ok(unrelatedSelectedComponents(wizard, 'configure-openshift').some((item) => item.id === 'component:rhbk'));
+
+    const plan = resolveRunPlan({
+      data: wizard,
+      scope: { mode: 'quick-only', entry: 'configure-openshift' },
+      selection: 'strict'
+    });
+    assert.equal(JSON.stringify(wizard), before, 'saved configuration is not mutated');
+    assert.deepEqual(wizard.component_apps.openshift, ['rhbk']);
+    assert.ok(ids(plan.included).includes('option:openshift/oauth_rhbk'));
+    assert.ok(!ids(plan.included).includes('component:rhbk'));
+    assert.equal(plan.excluded.find((op) => op.id === 'component:rhbk')?.code, 'quick-action-scope');
+    assert.deepEqual(plan.effectiveData.component_apps.openshift, []);
+    assert.equal(plan.effectiveData.component_config?.rhbk, undefined);
+    assert.equal(plan.effectiveData.openshift.oauth_rhbk.realm, 'rhdev');
+    assert.equal(plan.effectiveData.openshift.oauth_rhbk.keycloak_hostname, 'keycloak.apps.ocp.example');
+    if (aapEnabled) {
+      assert.ok(ids(plan.included).includes(ACTION_IDS.controllerApply));
+    } else {
+      assert.ok(!ids(plan.included).includes(ACTION_IDS.controllerApply));
+    }
+
+    const preview = previewRunScope({
+      payload: wizard,
+      runScope: { mode: 'quick-only', entry: 'configure-openshift' },
+      normalizeSelection,
+      normalizePayload
+    });
+    assert.equal(preview.status, 200, JSON.stringify(preview.body?.issues || preview.body));
+    assert.ok(ids(preview.body.included).includes('option:openshift/oauth_rhbk'));
+    assert.ok(!ids(preview.body.included).includes('component:rhbk'));
+
+    const planned = buildReviewedPlannedAutomation({
+      preview: preview.body,
+      data: wizard,
+      operationLabelText: 'Configure OpenShift'
+    });
+    assert.ok(planned.items.some((item) => item.id === 'oauth_rhbk'));
+    assert.ok(!planned.items.some((item) => item.id === 'rhbk'));
+  });
+});
+
+test('Configure OpenShift plus selected still runs saved RHBK with OAuth', () => {
+  const wizard = rhbkThenOauthSaved();
+  const plan = resolveRunPlan({
+    data: wizard,
+    scope: { mode: 'quick-plus-selected', entry: 'configure-openshift' },
+    selection: 'strict'
+  });
+  assert.ok(ids(plan.included).includes('component:rhbk'));
+  assert.ok(ids(plan.included).includes('option:openshift/oauth_rhbk'));
+});
+
+test('Configure OpenShift operator apps stay in a focused OpenShift run', () => {
+  const wizard = rhbkThenOauthSaved();
+  wizard.component_apps.openshift = ['rhbk', 'cert_manager'];
+  const plan = resolveRunPlan({
+    data: wizard,
+    scope: { mode: 'quick-only', entry: 'configure-openshift' },
+    selection: 'strict'
+  });
+  assert.ok(ids(plan.included).includes('component:cert_manager'));
+  assert.ok(!ids(plan.included).includes('component:rhbk'));
+  assert.deepEqual(plan.effectiveData.component_apps.openshift, ['cert_manager']);
+});
+
+test('prepared Configure OpenShift payload cannot generate RHBK playbooks from the previous selection', () => {
+  const wizard = rhbkThenOauthSaved({ aapEnabled: false });
+  const tokens = createReviewTokenService({ ttlSeconds: 120 });
+  const runScope = { mode: 'quick-only', entry: 'configure-openshift' };
+  const preview = previewRunScope({
+    payload: wizard,
+    runScope,
+    normalizeSelection,
+    normalizePayload,
+    reviewTokens: tokens,
+    focusedExecution: { enabled: true, eligibleEndpoints: ['bootstrap'] }
+  });
+  assert.equal(preview.status, 200, JSON.stringify(preview.body?.issues || preview.body));
+  const accepted = acceptExecution({
+    body: { ...wizard, run_scope: runScope, review_token: preview.body.review.token },
+    reviewTokens: tokens,
+    normalizeSelection,
+    normalizePayload,
+    focusedExecutionEnabled: true,
+    eligibleEndpoints: ['bootstrap']
+  });
+  assert.equal(accepted.ok, true, JSON.stringify(accepted.body || accepted));
+  assert.ok(!listApps(accepted.payload).includes('rhbk'));
+  assert.ok((accepted.payload.component_options?.openshift || []).includes('oauth_rhbk'));
+  assert.equal(accepted.payload.openshift.oauth_rhbk.realm, 'rhdev');
+  assert.deepEqual(wizard.component_apps.openshift, ['rhbk'], 'saved RHBK remains selected');
+});
+
+function listApps(payload) {
+  return Array.isArray(payload?.component_apps?.openshift) ? payload.component_apps.openshift : [];
+}
+
+test('focused Configure OpenShift summary names the Quick Action, not full ADO Bootstrap', () => {
+  const wizard = rhbkThenOauthSaved();
+  const preview = previewRunScope({
+    payload: wizard,
+    runScope: { mode: 'quick-only', entry: 'configure-openshift' },
+    normalizeSelection,
+    normalizePayload
+  });
+  const review = { ...initialReview(), status: REVIEW_STATUS.ready, preview: preview.body };
+  const model = buildExecutionSummary({
+    kind: 'focused',
+    focusedInfo: describeFocusedRun({
+      kind: 'focused',
+      review,
+      gate: { canRun: true, next: 'run', message: '' },
+      phase: RUN_PHASE.none
+    }),
+    review,
+    requestedText: 'Configure OpenShift only',
+    focusedOperationLabel: 'Configure OpenShift',
+    status: 'idle',
+    data: wizard
+  });
+  assert.equal(model.operation, 'Configure OpenShift');
+  assert.match(model.operationDetail, /ADO Bootstrap \(full\)/);
+  assert.ok(!model.included.some((op) => op.id === 'component:rhbk'));
+});
+
+test('a finished previous run is history for a new focused request and its playbook plan is not current', () => {
+  const last = { runId: 'run-rhbk-1', status: 'complete', exitCode: 0 };
+  assert.equal(isPriorRunHistory({
+    kind: 'focused',
+    phase: 'none',
+    bootstrapStatus: 'complete',
+    lastBootstrapResult: last
+  }), true);
+  assert.equal(isPriorRunHistory({
+    kind: 'focused',
+    phase: 'none',
+    bootstrapStatus: 'failed',
+    lastBootstrapResult: { runId: 'run-rhbk-2', status: 'failed', exitCode: 2 }
+  }), true);
+  const hidden = consoleViewWithoutPriorRun({
+    consoleBootstrapStatus: 'complete',
+    consoleComponentPlan: { steps: [{ id: 'rhbk', playbook: 'playbooks/rhbk/ado-rhbk-orchestrate.yml' }] },
+    consoleWorkflowLog: 'RHBK Orchestrate',
+    consolePlaybookExecutionStatus: 'complete',
+    consolePlaybooksExecutedOnce: true
+  });
+  assert.equal(hidden.consoleBootstrapStatus, 'idle');
+  assert.equal(hidden.consoleComponentPlan, null);
+  assert.equal(hidden.consoleWorkflowLog, '');
+});
+
+test('Step 6 Generated Playbooks use the current-request plan, not leftover componentPlan state', () => {
+  const app = fs.readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
+  assert.match(app, /const currentPlaybookPlan = priorRunIsHistory \? null : consoleComponentPlan/);
+  assert.match(app, /componentPlan=\{currentPlaybookPlan\}/);
+  assert.equal(/componentPlan=\{componentPlan\}/.test(app), false);
 });
 
 test('Configure OpenShift focused run keeps NFS/HTPasswd; does not install AAP', () => {

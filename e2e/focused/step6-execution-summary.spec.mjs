@@ -105,6 +105,7 @@ test('saved but excluded VM: Configure AAP only shows AAP scope, the VM as saved
   await expect(card).toHaveAttribute('data-phase', 'none');
   await expect(card.getByTestId('execution-summary-state')).toHaveText(/Reviewed and ready/);
   await expect(card.getByTestId('focused-run-scope')).toContainText(/Configure AAP only/i);
+  await expect(card.getByTestId('execution-summary-operation')).toContainText(/Configure AAP/i);
   await expect(card.getByTestId('execution-summary-operation')).toContainText(/AAP actions only/i);
   await expect(card.getByTestId('execution-summary-operation')).not.toContainText(/catalog component/i);
   await expect(card.getByTestId('execution-summary-environment')).toContainText('e2efocus');

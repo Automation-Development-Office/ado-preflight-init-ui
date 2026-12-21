@@ -132,6 +132,7 @@ export function currentWorkflowPhase(rows, status) {
  * @param {object|null} input.focusedInfo        describeFocusedRun() output
  * @param {object|null} input.review             focused review state (preview, status)
  * @param {string}      input.requestedText      the requested scope in words
+ * @param {string}      input.focusedOperationLabel  Quick Action name for a focused run
  * @param {{operationLabel: string, selectionDetail: string, plannedSummary: object|null}} input.legacy
  * @param {string}      input.status             presented Bootstrap status (history already demoted)
  * @param {boolean}     input.simulationMode
@@ -145,6 +146,7 @@ export function buildExecutionSummary({
   focusedInfo = null,
   review = null,
   requestedText = '',
+  focusedOperationLabel = '',
   legacy = {},
   status = 'idle',
   simulationMode = false,
@@ -188,8 +190,10 @@ export function buildExecutionSummary({
     tone = entry.tone;
   }
 
+  const engineOperation = planVisible ? (ENGINE_OPERATION[preview.engine] || ENGINE_OPERATION.none) : '';
+  const focusedName = text(focusedOperationLabel);
   const operation = focused
-    ? (planVisible ? (ENGINE_OPERATION[preview.engine] || ENGINE_OPERATION.none) : '')
+    ? (planVisible ? (focusedName || engineOperation) : '')
     : text(legacy.operationLabel);
 
   const targets = focused
@@ -238,7 +242,9 @@ export function buildExecutionSummary({
     currentRequestLabel: focused && phase === 'none' ? text(focusedInfo.currentStateLabel) : '',
     requested: focused ? text(requestedText) : '',
     operation,
-    operationDetail: focused ? '' : text(legacy.selectionDetail),
+    operationDetail: focused
+      ? (planVisible && focusedName && engineOperation && focusedName !== engineOperation ? engineOperation : '')
+      : text(legacy.selectionDetail),
     editOperation: focused ? null : (legacy.editOperation || null),
     phaseRow,
     environment: text(data?.environment || data?.env) || '—',

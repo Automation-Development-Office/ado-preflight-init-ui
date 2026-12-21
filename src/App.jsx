@@ -2320,6 +2320,7 @@ const defaults = {
       idp_provider: 'oidc',
       federation_name: 'LDAP',
       federation_provider: 'ldap',
+      federation_verify_sync: false,
       federation_ldap_url: '',
       federation_bind_dn: '',
       federation_bind_password: '',
@@ -6755,6 +6756,13 @@ function App() {
     }
     if (['hostname', 'realm', 'admin_user', 'admin_password', 'skip_tls_verify'].includes(rhbkField)) {
       setRhbkKeycloakConnection({ busy: false, status: '', message: '', fingerprint: '' });
+    }
+    if (rhbkField === 'federation_provider') {
+      setRhbkGroupMapperOrigins(prev => {
+        const next = { ...prev, federation_provider: LDAP_GROUP_VALUE_ORIGIN.manual };
+        rhbkGroupMapperOriginsRef.current = next;
+        return next;
+      });
     }
     if (['federation_ldap_url', 'federation_bind_dn', 'federation_bind_password', 'federation_users_dn', 'federation_skip_tls_verify', 'federation_start_tls'].includes(rhbkField)) {
       setRhbkLdapConnection({
@@ -14541,7 +14549,8 @@ function App() {
     protocol: 'Client scope protocol. Default: openid-connect.',
     description: 'Optional description for the generated client scope.',
     federationName: 'Exact LDAP federation provider name in the realm. Default: LDAP. Group Mapping reuses this Federation name. LDAP Group Mapping is a separate option and does not create this provider.',
-    federationProvider: 'Directory type used to choose LDAP attribute defaults. Generic LDAP or FreeIPA / IdM.',
+    federationProvider: 'Directory type used to choose LDAP attribute defaults. Generic LDAP or FreeIPA / IdM. After a successful Test Connection, Preflight can offer the detected FreeIPA / IdM type. The current selection stays until you adopt it.',
+    federationVerifySync: 'Optional. After federation and mapper checks, run Keycloak changed-user synchronization and fail if any user import fails. Leave off for large directories. Federation still verifies required LDAP mappers.',
     ldapUrl: 'LDAP URL. Example: ldap://idm.example.com. Use ldaps:// for TLS, or enable StartTLS on ldap://.',
     skipTls: 'Skip certificate verification for LDAPS or StartTLS. Plain ldap:// is not encrypted and is not treated as certificate-verified. Step 1 global Skip TLS sets this field; this checkbox still wins afterwards.',
     startTls: 'Upgrade ldap:// to TLS with StartTLS. Leave off for plain LDAP. ldaps:// already uses TLS.',
@@ -16609,13 +16618,23 @@ replace: console=tty0`}</pre>
                   <span>{`Directory type detected: ${rhbkLdapConnection.detectedVendorLabel}.`}</span>
                   <Button
                     variant="link"
+                    data-testid="rhbk-ldap-adopt-detected-vendor"
                     onClick={() => set('component_config.rhbk.federation_provider', detected)}
                   >
-                    Use detected directory type
+                    {detected === 'freeipa' ? 'Use detected FreeIPA / IdM directory type' : 'Use detected directory type'}
                   </Button>
                 </div>
               </GridItem>
             )}
+            <GridItem span={12}>
+              <Checkbox
+                id="rhbk-federation-verify-sync"
+                data-testid="rhbk-federation-verify-sync"
+                label={labelWithHelp('Verify user synchronization', rhbkHelp.federationVerifySync)}
+                isChecked={rhbk.federation_verify_sync === true}
+                onChange={(_, v) => set('component_config.rhbk.federation_verify_sync', v === true)}
+              />
+            </GridItem>
           </Grid>
         );
       }
@@ -30863,6 +30882,9 @@ ${vaultYaml}
       focusedInfo,
       review: focusedReview,
       requestedText,
+      focusedOperationLabel: focusedKind !== 'legacy' && preferredOperation
+        ? operationLabel(preferredOperation)
+        : '',
       legacy: {
         operationLabel: consoleSummary.selectionLabel,
         selectionDetail: consoleSummary.selectionDetail,
@@ -35872,19 +35894,21 @@ ${vaultYaml}
                   bootstrapStatus: consoleBootstrapStatus,
                   componentPlan: consoleComponentPlan
                 });
+                const currentPlaybookPlan = priorRunIsHistory ? null : consoleComponentPlan;
                 const showPanel = data.aap?.enabled === false
                   && !simulationMode
                   && !bootstrapConfigStale
+                  && !priorRunIsHistory
                   && executionModeAuthorizationCurrent(executionModeAck, false)
                   && (offer
                     || playbookPanelExpanded
                     || consoleBootstrapStatus === 'complete'
                     || consoleBootstrapStatus === 'failed'
-                    || playbooksExecutedOnce);
+                    || consolePlaybooksOnce);
                 return (
                   <>
                     {showPanel && (
-                      offer || componentPlan ? (
+                      offer || currentPlaybookPlan ? (
                         <PlaybookRunnerPanel
                           expanded={playbookPanelExpanded}
                           onToggleExpanded={(next) => setPlaybookPanelExpanded(Boolean(next))}
@@ -35895,27 +35919,27 @@ ${vaultYaml}
                           bootstrapStatus={
                             playbookSelectionLocked({
                               activeRunKind,
-                              playbookExecutionStatus,
-                              bootstrapStatus
+                              playbookExecutionStatus: consolePlaybookStatus,
+                              bootstrapStatus: consoleBootstrapStatus
                             })
                               ? 'running'
-                              : (isTerminalExecutionStatus(playbookExecutionStatus)
-                                ? playbookExecutionStatus
-                                : bootstrapStatus)
+                              : (isTerminalExecutionStatus(consolePlaybookStatus)
+                                ? consolePlaybookStatus
+                                : consoleBootstrapStatus)
                           }
                           selectionLocked={playbookSelectionLocked({
                             activeRunKind,
-                            playbookExecutionStatus,
-                            bootstrapStatus
+                            playbookExecutionStatus: consolePlaybookStatus,
+                            bootstrapStatus: consoleBootstrapStatus
                           })}
-                          componentPlan={componentPlan}
+                          componentPlan={currentPlaybookPlan}
                           componentSteps={componentSteps}
                           setComponentSteps={setComponentSteps}
                           componentStepOptions={componentStepOptions}
                           setComponentStepOptions={setComponentStepOptions}
                           componentStepOptionsEditId={componentStepOptionsEditId}
                           setComponentStepOptionsEditId={openPlaybookOptionsDrawer}
-                          componentRunError={componentRunError}
+                          componentRunError={priorRunIsHistory ? '' : componentRunError}
                           localPreviewMode={localPreviewMode}
                           ansibleState={data.ansible?.state}
                           playbookStepOptionFields={playbookStepOptionFields}
@@ -35948,8 +35972,8 @@ ${vaultYaml}
                               aapEnabled: false,
                               simulationMode,
                               generateOnlyResult,
-                              bootstrapStatus,
-                              componentPlan,
+                              bootstrapStatus: consoleBootstrapStatus,
+                              componentPlan: currentPlaybookPlan,
                               selection: (() => {
                                 try {
                                   return buildPreflightPayload();
@@ -35964,10 +35988,11 @@ ${vaultYaml}
                       )
                     )}
                     {((data.aap?.enabled === false && !simulationMode
-                      && (offer || componentPlan))
-                      || (localPreviewMode === 'playbooks' && componentCommandPreview)) && (
+                      && !priorRunIsHistory
+                      && (offer || currentPlaybookPlan))
+                      || (localPreviewMode === 'playbooks' && componentCommandPreview && !priorRunIsHistory)) && (
                       <>
-                        {(data.aap?.enabled === false && !simulationMode && (offer || componentPlan))
+                        {(data.aap?.enabled === false && !simulationMode && !priorRunIsHistory && (offer || currentPlaybookPlan))
                           ? renderCommonAnsibleExtraVars()
                           : null}
                         <div

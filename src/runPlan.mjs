@@ -66,6 +66,11 @@ import {
   REGISTRY_CREDENTIAL_AMBIGUOUS_LABEL,
   registryCredentialAdmissionGap
 } from './aapSharedToken.mjs';
+import { OCP_ADO_OPERATOR_APPS } from './openshiftConfigureFlow.mjs';
+import {
+  resolveOpenShiftOauthSettings,
+  resolveOpenShiftOidcClientId
+} from './rhbkClients.mjs';
 
 export const RUN_PLAN_VERSION = 1;
 
@@ -435,14 +440,14 @@ export const QUICK_ACTION_MAP = deepFreeze({
   'configure-openshift': {
     label: 'Configure OpenShift',
     invokes: [
-      'component:<app> and option:openshift/<option> for what is saved under the OpenShift group (playbooks and Controller templates are generated)',
+      'option:openshift/<option> and operator component:<app> saved in Configure OpenShift (playbooks and Controller templates are generated)',
       ...Object.keys(OPENSHIFT_CLUSTER_PREP).map((id) => `option:openshift/${id} (changes the cluster directly during Bootstrap when openshift.${OPENSHIFT_CLUSTER_PREP[id].flag} is on)`)
     ],
     invokesOnlyWhenEnabledInSavedConfig: true,
     groups: ['openshift'],
     effectiveCopy: {
-      quickOnly: 'Only the OpenShift group is kept (components of other groups are removed). The group is present only because something is already saved under it; nothing is added.',
-      quickPlusSelected: 'Nothing is removed. OpenShift stays as saved plus the other selected components.'
+      quickOnly: 'Only Configure OpenShift operations are kept: OpenShift options and operator apps. Catalog components such as RHBK stay saved and are removed from the run copy. Nothing is added.',
+      quickPlusSelected: 'Nothing is removed. Configure OpenShift stays as saved plus the other selected components.'
     },
     engine: { quickOnly: 'full', quickPlusSelected: 'full' },
     runsAlone: true,
@@ -544,6 +549,66 @@ function componentOperations(live) {
 
 function groupOfApp(live, app) {
   return PLATFORM_GROUPS.find((group) => list(live.component_apps?.[group]).includes(app)) || '';
+}
+
+/** Configure OpenShift owns cluster options and operator apps, not catalog components such as RHBK. */
+const CONFIGURE_OPENSHIFT_OPERATOR_APPS = new Set(OCP_ADO_OPERATOR_APPS.map((item) => item.id));
+
+function configureOpenShiftOwnsApp(app) {
+  return CONFIGURE_OPENSHIFT_OPERATOR_APPS.has(String(app || ''));
+}
+
+function savedRhbkSelected(data) {
+  return list(data?.component_apps?.openshift).includes('rhbk')
+    || list(data?.components).includes('rhbk');
+}
+
+/**
+ * Configure OpenShift only: drop catalog apps from the OpenShift group in the run copy.
+ * Saved wizard configuration is never passed here.
+ */
+function narrowConfigureOpenShiftQuickOnly(copy) {
+  if (!isPlainObject(copy.component_apps)) copy.component_apps = {};
+  const kept = [];
+  const removed = [];
+  list(copy.component_apps.openshift).forEach((app) => {
+    if (configureOpenShiftOwnsApp(app)) kept.push(app);
+    else removed.push(app);
+  });
+  copy.component_apps.openshift = kept;
+  if (Array.isArray(copy.components)) {
+    copy.components = copy.components.filter((id) => !removed.includes(id));
+  }
+  if (Array.isArray(copy.selected_component_apps)) {
+    copy.selected_component_apps = copy.selected_component_apps.filter((id) => !removed.includes(id));
+  }
+  removed.forEach((app) => {
+    if (isPlainObject(copy.component_config)) delete copy.component_config[app];
+    if (isPlainObject(copy.component_options) && app !== 'openshift') delete copy.component_options[app];
+  });
+}
+
+/**
+ * OAuth with RHBK inherits Keycloak connection from the saved RHBK component while that
+ * component is selected. A Configure OpenShift only run does not deploy RHBK, so the
+ * inherited connection is written onto openshift.oauth_rhbk in the run copy only.
+ */
+function materializeOpenShiftOauthFromSavedRhbk(copy, saved) {
+  if (!list(copy?.component_options?.openshift).includes('oauth_rhbk')) return;
+  if (!savedRhbkSelected(saved)) return;
+  const settings = resolveOpenShiftOauthSettings(saved, {
+    isSelected: (id) => id === 'rhbk'
+  });
+  if (!isPlainObject(copy.openshift)) copy.openshift = {};
+  if (!isPlainObject(copy.openshift.oauth_rhbk)) copy.openshift.oauth_rhbk = {};
+  const oauth = copy.openshift.oauth_rhbk;
+  if (settings.hostname) oauth.keycloak_hostname = settings.hostname;
+  if (settings.realm) oauth.realm = settings.realm;
+  if (settings.adminUser) oauth.admin_user = settings.adminUser;
+  const savedPassword = saved?.component_config?.rhbk?.admin_password;
+  if (savedPassword) oauth.admin_password = savedPassword;
+  const clientId = resolveOpenShiftOidcClientId(saved) || settings.clientId;
+  if (clientId && !String(oauth.client_id || '').trim()) oauth.client_id = clientId;
 }
 
 /**
@@ -1080,7 +1145,8 @@ export function resolveRunPlan({ data, scope, selection = 'live', registryAck = 
     const keepsViaEntry = quick && requested.mode === 'quick-only'
       && cop.kind === 'component-option' && entryGroups.has(cop.group);
     const keepsViaAppGroup = quick && requested.mode === 'quick-only'
-      && cop.kind === 'component' && entryGroups.has(groupOfApp(live, cop.app));
+      && cop.kind === 'component' && entryGroups.has(groupOfApp(live, cop.app))
+      && (requested.entry !== 'configure-openshift' || configureOpenShiftOwnsApp(cop.app));
     const run = !quick
       || requested.mode === 'quick-plus-selected'
       || keepsViaEntry
@@ -1493,6 +1559,10 @@ export function resolveRunPlan({ data, scope, selection = 'live', registryAck = 
   });
   if (quick && requested.mode === 'quick-only') {
     stripComponents(effective, { keepGroups: [...entryGroups] });
+    if (requested.entry === 'configure-openshift') {
+      narrowConfigureOpenShiftQuickOnly(effective);
+      materializeOpenShiftOauthFromSavedRhbk(effective, data);
+    }
   }
   // Server normalization turns component_config.cert_manager.update_default_ingress into the
   // openshift option and then into a selected group. With OpenShift not selected, that would

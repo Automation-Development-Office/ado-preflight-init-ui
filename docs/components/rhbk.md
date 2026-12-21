@@ -27,6 +27,8 @@ RHBK is usually the identity provider for other components (Grafana, GitLab, Qua
 
 Use **Test Connection** under Existing Keycloak connection and LDAP Federation → Connection to check hostname or LDAP reachability, TLS where it applies, credentials, realm or Users DN readability, and directory type. The check is read-only and optional. Changing those fields clears the last result. A failed or skipped test does not block Generate or Bootstrap.
 
+When Test Connection detects FreeIPA / IdM and Directory type is still Generic LDAP, Preflight offers **Use detected FreeIPA / IdM directory type**. The current Directory type stays until you adopt the detection. LDAP Federation always restores required Keycloak default user mappers, including `username`. **Verify user synchronization** is optional and off by default; when enabled, Generate writes `rhbk_federation_verify_sync: true` for both Using AAP and Without AAP.
+
 ## Prerequisites
 
 - OpenShift: OpenShift API URL and token, and the RHBK operator catalog.
@@ -112,6 +114,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.rhbk.standalone_tls_key` | — (secret; never shown) |
 | `component_config.rhbk.standalone_rhn_org_id` | — |
 | `component_config.rhbk.standalone_rhn_activation_key` | — (secret; never shown) |
+| `component_config.rhbk.federation_verify_sync` | `false` |
 | `component_config.rhbk.skip_tls_verify` | `false` |
 | `component_config.rhbk.federation_skip_tls_verify` | `false` |
 | `component_config.rhbk.federation_start_tls` | `false` |

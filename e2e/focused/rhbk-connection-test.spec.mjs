@@ -187,6 +187,12 @@ test('Keycloak and LDAP Test Connection show success, failure and stale status',
   await page.getByTestId('rhbk-ldap-connection-button').click();
   await expect(page.getByTestId('rhbk-ldap-connection-status')).toHaveText('Connected — Bind successful');
   await expect(page.getByTestId('rhbk-ldap-detected-vendor')).toContainText('FreeIPA / IdM');
+  await expect(page.getByTestId('rhbk-federation-verify-sync')).toBeVisible();
+  await expect(page.getByTestId('rhbk-federation-verify-sync')).not.toBeChecked();
+  await expect(page.locator('[data-field-path="component_config.rhbk.federation_provider"]')).toHaveValue('ldap');
+  await page.getByTestId('rhbk-ldap-adopt-detected-vendor').click();
+  await expect(page.locator('[data-field-path="component_config.rhbk.federation_provider"]')).toHaveValue('freeipa');
+  await expect(page.getByTestId('rhbk-ldap-detected-vendor')).toHaveCount(0);
   await page.getByTestId('rhbk-ldap-connection-button').scrollIntoViewIfNeeded();
   await page.screenshot({
     path: path.join(SHOT_DIR, 'rhbk-ldap-test-connection.png'),
