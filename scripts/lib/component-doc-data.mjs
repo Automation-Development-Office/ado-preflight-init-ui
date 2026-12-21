@@ -29,6 +29,7 @@ import {
 import { AAP_INSTALL_COMPONENT_DEFAULTS } from '../../src/aapInstallComponents.mjs';
 import { DEFAULT_STIG_CONFIG } from '../../src/stigConfig.mjs';
 import { OPENSHIFT_VIRT_FORM_DEFAULTS } from '../../src/openshiftVirtProvisioning.mjs';
+import { rhbkDefaultComponentConfigPatch } from '../../src/rhbkConfigHierarchy.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const APP_JSX = path.join(ROOT, 'src', 'App.jsx');
@@ -154,7 +155,12 @@ function evalDefaultsBlock(marker, { tolerate = [] } = {}) {
   const close = matchBrace(src, open);
   if (open < 0 || close < 0) throw new Error(`Cannot parse ${marker} defaults literal in App.jsx`);
   const literal = src.slice(open, close + 1);
-  const known = { AAP_INSTALL_COMPONENT_DEFAULTS, DEFAULT_STIG_CONFIG, OPENSHIFT_VIRT_FORM_DEFAULTS };
+  const known = {
+    AAP_INSTALL_COMPONENT_DEFAULTS,
+    DEFAULT_STIG_CONFIG,
+    OPENSHIFT_VIRT_FORM_DEFAULTS,
+    rhbkDefaultComponentConfigPatch
+  };
   const unknown = new Set();
   const scope = new Proxy(known, {
     has: (_t, key) => typeof key === 'string' && !(key in globalThis),
@@ -239,28 +245,32 @@ export function loadFormFields() {
   const src = fs.readFileSync(APP_JSX, 'utf8');
   const out = [];
   const seen = new Set();
-  let at = src.indexOf('renderTextField(');
-  while (at >= 0) {
-    const open = at + 'renderTextField'.length;
-    const prevChars = src.slice(Math.max(0, at - 6), at);
-    // Skip the helper's own definition (`const renderTextField = (`).
-    if (!/=\s*$/.test(prevChars) && src[open] === '(') {
-      const args = splitTopLevelArgs(src, open);
-      const label = literalString(args[0]);
-      const fieldPath = literalString(args[1]);
-      if (label && fieldPath && !seen.has(fieldPath)) {
-        seen.add(fieldPath);
-        out.push({
-          label,
-          path: fieldPath,
-          type: literalString(args[2]) || 'text',
-          help: literalString(args[3]) || '',
-          required: /required:\s*true/.test(args[4] || '')
-        });
+  const collect = (helper, typeFromArgs) => {
+    let at = src.indexOf(`${helper}(`);
+    while (at >= 0) {
+      const open = at + helper.length;
+      const prevChars = src.slice(Math.max(0, at - 6), at);
+      // Skip the helper's own definition (`const renderTextField = (`).
+      if (!/=\s*$/.test(prevChars) && src[open] === '(') {
+        const args = splitTopLevelArgs(src, open);
+        const label = literalString(args[0]);
+        const fieldPath = literalString(args[1]);
+        if (label && fieldPath && !seen.has(fieldPath)) {
+          seen.add(fieldPath);
+          out.push({
+            label,
+            path: fieldPath,
+            type: typeFromArgs(args),
+            help: literalString(args[3]) || '',
+            required: /required:\s*true/.test(args[4] || '')
+          });
+        }
       }
+      at = src.indexOf(`${helper}(`, at + 10);
     }
-    at = src.indexOf('renderTextField(', at + 10);
-  }
+  };
+  collect('renderTextField', (args) => literalString(args[2]) || 'text');
+  collect('renderSelectField', () => 'select');
   cachedFields = out;
   return out;
 }
@@ -269,7 +279,11 @@ export function loadFormFields() {
 // Per-component model
 // ---------------------------------------------------------------------------
 const SECRET_KEY_RE = /password|token|secret|credential|private_key|ssh_key|pull_secret|kubeconfig|api_key|passphrase|_key$|^key$|_crt$|_pem$|^tls_/i;
-export const isSecretKey = key => SECRET_KEY_RE.test(String(key || ''));
+export const isSecretKey = (key) => {
+  const name = String(key || '');
+  if (name === 'application_token_mappers') return false;
+  return SECRET_KEY_RE.test(name);
+};
 
 const GROUP_PLATFORM_LABEL = {
   openshift: 'OpenShift',

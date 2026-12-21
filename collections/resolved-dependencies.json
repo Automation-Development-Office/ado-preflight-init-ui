@@ -292,7 +292,7 @@
       "version": "2.1.4",
       "filename": "infra-automation_development_office-2.1.4.tar.gz",
       "prefix": "infra-automation_development_office",
-      "sha256": "c5be16bd2f8f2d44e6b26b34716249775e9b5155256e2436876218c8d78da6f4",
+      "sha256": "8f82c62b5ed6ba13ac282d3148ca89fdf9046f1e8b88f09f56f03c3428803113",
       "local_rebuild": true,
       "requires_ansible": ">=2.17.0",
       "dependencies": {

@@ -431,36 +431,142 @@ test('Install AAP Generate Token offers username/password (default) and kubeconf
   await expect(page.getByTestId('ocp-generate-token-upload')).toBeVisible();
 });
 
+async function modalBox(locator) {
+  const box = await locator.boundingBox();
+  expect(box).toBeTruthy();
+  return box;
+}
+
+async function bodyOverflowPx(modal) {
+  return modal.locator('.pf-v6-c-modal-box__body, .pf-v5-c-modal-box__body').first().evaluate(
+    (el) => el.scrollHeight - el.clientHeight
+  );
+}
+
+async function expectInViewport(locator, vp) {
+  const box = await modalBox(locator);
+  expect(box.y).toBeGreaterThanOrEqual(-1);
+  expect(box.x).toBeGreaterThanOrEqual(-1);
+  expect(box.y + box.height).toBeLessThanOrEqual(vp.height + 1);
+  expect(box.x + box.width).toBeLessThanOrEqual(vp.width + 1);
+}
+
+async function expectUncovered(locator) {
+  const covered = await locator.evaluate((el) => {
+    const rect = el.getBoundingClientRect();
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + Math.min(rect.height / 2, 8));
+    return !(hit === el || el.contains(hit) || hit?.contains?.(el));
+  });
+  expect(covered).toBe(false);
+}
+
+async function assertGenerateTokenLayout(page, vp, { allowBodyScroll }) {
+  const modal = page.getByTestId('ocp-generate-token-modal');
+  await expect(modal).toBeVisible();
+  await expect(page.getByTestId('ocp-generate-token-security')).toBeVisible();
+  await expect(page.getByTestId('ocp-generate-token-privilege-alert')).toContainText(/Elevated privileges/i);
+  await expect(page.getByTestId('ocp-generate-token-insecure-alert')).toContainText(/TLS verification disabled/i);
+  await expect(page.getByTestId('ocp-generate-token-confirm-role')).toBeVisible();
+  await expect(page.getByTestId('ocp-generate-token-confirm-insecure')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Cancel' })).toBeVisible();
+  await expect(page.getByTestId('ocp-generate-token-continue')).toBeVisible();
+
+  const box = await modalBox(modal);
+  expect(box.width).toBeLessThanOrEqual(Math.min(720, vp.width) + 40);
+  expect(box.height).toBeLessThanOrEqual(vp.height + 1);
+  await expectInViewport(page.getByRole('button', { name: 'Cancel' }), vp);
+  await expectInViewport(page.getByTestId('ocp-generate-token-continue'), vp);
+  const title = page.locator('#ocp-generate-token-title');
+  await expect(title).toBeVisible();
+  await expectInViewport(title, vp);
+  await expectUncovered(title);
+  await expectUncovered(page.getByRole('button', { name: 'Cancel' }));
+  await expectUncovered(page.getByTestId('ocp-generate-token-continue'));
+
+  const overflow = await bodyOverflowPx(modal);
+  if (allowBodyScroll) {
+    expect(overflow).toBeGreaterThanOrEqual(0);
+    if (overflow > 2) {
+      await modal.locator('.pf-v6-c-modal-box__body, .pf-v5-c-modal-box__body').first().evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await expectInViewport(page.getByTestId('ocp-generate-token-confirm-insecure'), vp);
+      await expectUncovered(page.getByTestId('ocp-generate-token-confirm-insecure'));
+      await expectUncovered(page.locator('#ocp-generate-token-title'));
+      await expectUncovered(page.getByRole('button', { name: 'Cancel' }));
+      await modal.locator('.pf-v6-c-modal-box__body, .pf-v5-c-modal-box__body').first().evaluate((el) => {
+        el.scrollTop = 0;
+      });
+    }
+  } else {
+    expect(overflow).toBeLessThanOrEqual(2);
+    await expectInViewport(page.getByTestId('ocp-generate-token-confirm-role'), vp);
+    await expectInViewport(page.getByTestId('ocp-generate-token-confirm-insecure'), vp);
+    await expectUncovered(page.getByTestId('ocp-generate-token-confirm-role'));
+    await expectUncovered(page.getByTestId('ocp-generate-token-confirm-insecure'));
+    await expectInViewport(page.getByText('Service account configuration'), vp);
+  }
+
+  if (vp.width >= 1024) {
+    const username = page.getByTestId('ocp-generate-username');
+    const sa = page.getByTestId('ocp-generate-token-sa');
+    const ns = page.getByTestId('ocp-generate-token-namespace');
+    if (await username.isVisible().catch(() => false)) {
+      const userBox = await modalBox(username);
+      const passBox = await modalBox(page.getByTestId('ocp-generate-password'));
+      expect(Math.abs(userBox.y - passBox.y)).toBeLessThan(12);
+      expect(passBox.x).toBeGreaterThan(userBox.x + userBox.width - 8);
+    }
+    const saBox = await modalBox(sa);
+    const nsBox = await modalBox(ns);
+    expect(Math.abs(saBox.y - nsBox.y)).toBeLessThan(12);
+    expect(nsBox.x).toBeGreaterThan(saBox.x + saBox.width - 8);
+  }
+}
+
 test('compact modal layout screenshots at common viewports', async ({ page }) => {
+  test.setTimeout(180_000);
   await mockGenerateApis(page);
-  // Open the form once at a comfortable desktop size, then resize + reopen the modal.
   await page.setViewportSize({ width: 1440, height: 900 });
   await openSharedOpenShiftForm(page);
   const viewports = [
-    { name: '1440x900', width: 1440, height: 900 },
-    { name: '1280x800', width: 1280, height: 800 },
-    { name: '1024x700', width: 1024, height: 700 }
+    { name: '1920x1080', width: 1920, height: 1080, allowBodyScroll: false },
+    { name: '1440x900', width: 1440, height: 900, allowBodyScroll: false },
+    { name: '1366x768', width: 1366, height: 768, allowBodyScroll: false },
+    { name: '1280x800', width: 1280, height: 800, allowBodyScroll: false },
+    { name: '1024x600', width: 1024, height: 600, allowBodyScroll: true }
   ];
-  for (const vp of viewports) {
-    await page.setViewportSize({ width: vp.width, height: vp.height });
-    await page.getByTestId('ocp-generate-token').scrollIntoViewIfNeeded();
-    await page.getByTestId('ocp-generate-token').click();
-    const modal = page.getByTestId('ocp-generate-token-modal');
-    await expect(modal).toBeVisible();
-    await expect(page.getByTestId('ocp-generate-auth-password')).toBeChecked();
-    await expect(page.getByTestId('ocp-generate-username')).toBeVisible();
-    await expect(page.getByTestId('ocp-generate-password')).toBeVisible();
-    await expect(page.getByTestId('ocp-generate-never-saved')).toBeVisible();
-    await expect(page.getByText('Service account configuration')).toBeVisible();
-    await expect(page.getByTestId('ocp-generate-token-privilege-alert')).toBeVisible();
-    const box = await modal.boundingBox();
-    expect(box).toBeTruthy();
-    expect(box.width).toBeLessThanOrEqual(Math.min(720, vp.width) + 40);
-    await modal.screenshot({
-      path: path.join(SHOT_DIR, `ocp-generate-token-layout-${vp.name}.png`)
-    });
-    await page.getByRole('button', { name: 'Cancel' }).click();
-    await expect(modal).toBeHidden();
+
+  for (const method of ['password', 'kubeconfig']) {
+    for (const vp of viewports) {
+      await page.setViewportSize({ width: vp.width, height: vp.height });
+      await page.getByTestId('ocp-generate-token').scrollIntoViewIfNeeded();
+      await page.getByTestId('ocp-generate-token').click();
+      const modal = page.getByTestId('ocp-generate-token-modal');
+      await expect(modal).toBeVisible();
+      if (method === 'password') {
+        await expect(page.getByTestId('ocp-generate-auth-password')).toBeChecked();
+        await expect(page.getByTestId('ocp-generate-username')).toBeVisible();
+        await expect(page.getByTestId('ocp-generate-password')).toBeVisible();
+        await expect(page.getByTestId('ocp-generate-never-saved')).toBeVisible();
+      } else {
+        await page.getByTestId('ocp-generate-auth-kubeconfig').check();
+        await expect(page.getByTestId('ocp-generate-token-upload')).toBeVisible();
+        await modal.getByTestId('ocp-generate-token-file').setInputFiles({
+          name: 'kubeconfig',
+          mimeType: 'text/plain',
+          buffer: Buffer.from(FAKE_KUBECONFIG)
+        });
+        await expect(page.getByTestId('ocp-generate-token-kube-server')).toContainText('api.ocp-dev.dev.rhlab');
+      }
+      await expect(page.getByText('Service account configuration')).toBeVisible();
+      await assertGenerateTokenLayout(page, vp, { allowBodyScroll: vp.allowBodyScroll });
+      await modal.screenshot({
+        path: path.join(SHOT_DIR, `ocp-generate-token-layout-${method}-${vp.name}.png`)
+      });
+      await page.getByRole('button', { name: 'Cancel' }).click();
+      await expect(modal).toBeHidden();
+    }
   }
 });
 

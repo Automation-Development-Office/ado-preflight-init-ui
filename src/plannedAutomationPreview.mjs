@@ -51,6 +51,7 @@ export function expectedPlaybookForPlannedId(id) {
     client_scopes: 'playbooks/rhbk/ado-manage-client-scope-bootstrap.yml',
     federation: 'playbooks/rhbk/ado-realm-bootstrap.yml',
     group_mapper: 'playbooks/rhbk/ado-setup-mapper-bootstrap.yml',
+    client_mappers: 'playbooks/rhbk/ado-manage-application-token-mappers-bootstrap.yml',
     idp: 'playbooks/rhbk/ado-manage-entraid-idp.yml'
   };
   return map[id] || null;

@@ -13,6 +13,7 @@ import {
   aapInstallDatabaseMissing
 } from './aapInstallComponents.mjs';
 import { nfsChartReadinessMissing } from './nfsCsiChartAvailability.mjs';
+import { missingRhbkSelectedOperations } from './rhbkConfigHierarchy.mjs';
 
 const trim = v => String(v ?? '').trim();
 /** Non-empty and not a scrubbed export placeholder. */
@@ -108,17 +109,8 @@ function missingGrafana(data) {
 }
 
 function missingRhbk(data) {
-  const r = cfg(data, 'rhbk');
-  const missing = [];
-  const opts = Array.isArray(data?.component_options?.rhbk) ? data.component_options.rhbk : [];
-  const standalone = !!r.standalone || opts.includes('standalone');
   // Database password is Quay-style auto-managed when blank — never required here.
-  if (standalone) {
-    pushMissing(missing, 'Standalone admin password', filled(r.standalone_admin_password));
-  } else {
-    pushMissing(missing, 'Admin password', filled(r.admin_password));
-  }
-  return missing;
+  return missingRhbkSelectedOperations(data);
 }
 
 function missingGitlab(data) {

@@ -208,6 +208,108 @@ export const COMPONENT_FIELD_META = {
       path: 'component_config.rhbk.standalone_admin_password',
       focusId: 'component_config.rhbk.standalone_admin_password',
       error: err('Standalone admin password')
+    },
+    'Keycloak hostname': {
+      key: 'rhbk.hostname',
+      path: 'component_config.rhbk.hostname',
+      focusId: 'component_config.rhbk.hostname',
+      error: err('Keycloak hostname')
+    },
+    'Realm name': {
+      key: 'rhbk.realm',
+      path: 'component_config.rhbk.realm',
+      focusId: 'component_config.rhbk.realm',
+      error: err('Realm name')
+    },
+    'Admin user': {
+      key: 'rhbk.admin_user',
+      path: 'component_config.rhbk.admin_user',
+      focusId: 'component_config.rhbk.admin_user',
+      error: err('Admin user')
+    },
+    'LDAP URL': {
+      key: 'rhbk.federation_ldap_url',
+      path: 'component_config.rhbk.federation_ldap_url',
+      focusId: 'component_config.rhbk.federation_ldap_url',
+      error: err('LDAP URL')
+    },
+    'Bind DN': {
+      key: 'rhbk.federation_bind_dn',
+      path: 'component_config.rhbk.federation_bind_dn',
+      focusId: 'component_config.rhbk.federation_bind_dn',
+      error: err('Bind DN')
+    },
+    'Users DN': {
+      key: 'rhbk.federation_users_dn',
+      path: 'component_config.rhbk.federation_users_dn',
+      focusId: 'component_config.rhbk.federation_users_dn',
+      error: err('Users DN')
+    },
+    'LDAP bind password': {
+      key: 'rhbk.federation_bind_password',
+      path: 'component_config.rhbk.federation_bind_password',
+      focusId: 'component_config.rhbk.federation_bind_password',
+      error: err('LDAP bind password')
+    },
+    'Federation name': {
+      key: 'rhbk.federation_name',
+      path: 'component_config.rhbk.federation_name',
+      focusId: 'component_config.rhbk.federation_name',
+      error: err('Federation name')
+    },
+    'LDAP federation provider name': {
+      key: 'rhbk.federation_name',
+      path: 'component_config.rhbk.federation_name',
+      focusId: 'component_config.rhbk.federation_name',
+      error: err('LDAP federation provider name')
+    },
+    'LDAP groups DN': {
+      key: 'rhbk.group_mapper_groups_dn',
+      path: 'component_config.rhbk.group_mapper_groups_dn',
+      focusId: 'component_config.rhbk.group_mapper_groups_dn',
+      error: err('LDAP groups DN')
+    },
+    'Identity provider alias': {
+      key: 'rhbk.idp_alias',
+      path: 'component_config.rhbk.idp_alias',
+      focusId: 'component_config.rhbk.idp_alias',
+      error: err('Identity provider alias')
+    },
+    'Identity provider client ID': {
+      key: 'rhbk.idp_client_id',
+      path: 'component_config.rhbk.idp_client_id',
+      focusId: 'component_config.rhbk.idp_client_id',
+      error: err('Identity provider client ID')
+    },
+    'Identity provider client secret': {
+      key: 'rhbk.idp_client_secret',
+      path: 'component_config.rhbk.idp_client_secret',
+      focusId: 'component_config.rhbk.idp_client_secret',
+      error: err('Identity provider client secret')
+    },
+    'Identity provider issuer URL': {
+      key: 'rhbk.idp_discovery_url',
+      path: 'component_config.rhbk.idp_discovery_url',
+      focusId: 'component_config.rhbk.idp_discovery_url',
+      error: err('Identity provider issuer URL')
+    },
+    'Application client ID': {
+      key: 'rhbk.clients',
+      path: 'component_config.rhbk.clients',
+      focusId: 'component_config.rhbk.clients',
+      error: err('Application client ID')
+    },
+    'Application token mapper target client': {
+      key: 'rhbk.application_token_mappers',
+      path: 'component_config.rhbk.application_token_mappers',
+      focusId: 'component_config.rhbk.application_token_mappers',
+      error: err('Application token mapper target client')
+    },
+    'Client scope name': {
+      key: 'rhbk.client_scope_name',
+      path: 'component_config.rhbk.client_scope_name',
+      focusId: 'component_config.rhbk.client_scope_name',
+      error: err('Client scope name')
     }
   },
   gitlab: {

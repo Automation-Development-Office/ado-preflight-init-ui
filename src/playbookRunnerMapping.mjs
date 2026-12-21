@@ -370,6 +370,9 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
   if (path.includes('/rhbk/ado-manage-client-scope')) {
     return selected.has('rhbk_client_scopes') || selected.has('client_scopes');
   }
+  if (path.includes('/rhbk/ado-manage-application-token-mappers')) {
+    return selected.has('rhbk_client_mappers') || selected.has('client_mappers');
+  }
   if (path.includes('/rhbk/ado-manage-client')) {
     return selected.has('rhbk_client') || selected.has('client');
   }
@@ -384,10 +387,7 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
     return selected.has('rhbk_federation') || selected.has('federation');
   }
   if (path.includes('/rhbk/ado-setup-mapper')) {
-    return selected.has('rhbk_mapper')
-      || selected.has('group_mapper')
-      || selected.has('rhbk_client_mappers')
-      || selected.has('client_mappers');
+    return selected.has('rhbk_mapper') || selected.has('group_mapper');
   }
   // Shared helper tasks for RHBK API playbooks (not a runnable selection).
   if (path.includes('ado-rhbk-api-pre_tasks')) {
@@ -485,6 +485,7 @@ const RHBK_OAUTH_RECOMMENDED_ORDER = [
   'ado-manage-entraid-idp.yml',
   'ado-manage-client-scope-bootstrap.yml',
   'ado-manage-client-bootstrap.yml',
+  'ado-manage-application-token-mappers-bootstrap.yml',
   'ado-configure-oauth-with-rhbk-bootstrap.yml'
 ];
 
@@ -619,7 +620,7 @@ export const RHBK_CHILD_PLAY_MARKERS = Object.freeze([
   { option: 'idp', re: /Entra|identity provider|Manage.*[Ii]d[Pp]/i, label: 'Configure identity provider' },
   { option: 'client_scopes', re: /[Cc]lient [Ss]cope/i, label: 'Configure client scopes' },
   { option: 'group_mapper', re: /group mapper|LDAP group mapper|LDAP mappers/i, label: 'Configure group mapper' },
-  { option: 'client_mappers', re: /group mapper|LDAP group mapper|client mapper/i, label: 'Configure client mappers' },
+  { option: 'client_mappers', re: /application token mapper|client protocol mapper|token mapper/i, label: 'Configure application token mappers' },
   { option: 'client', re: /Manage RHBK client|Deploy RHBK Client/i, label: 'Configure client' }
 ]);
 

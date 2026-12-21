@@ -7,7 +7,7 @@ keywords: rhbk (keycloak), rhbk, install_rhbk, keycloak_login_events_exporter, o
 # RHBK (Keycloak)
 <!-- help-id: component.rhbk -->
 
-Installs Red Hat Build of Keycloak on OpenShift or a RHEL host and manages realms, clients, federation, and identity providers.
+Installs Red Hat Build of Keycloak on OpenShift or a RHEL host and manages realms, LDAP federation, LDAP group mapping, identity providers, application clients, token mappers, and shared client scopes.
 
 <!-- generated:begin at-a-glance -->
 ## At a glance
@@ -48,29 +48,23 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 
 | Field | Preflight JSON path | Default | Required now | Help shown in the UI |
 | --- | --- | --- | --- | --- |
-| IDP Name | `component_config.rhbk.idp_name` | — | No | — |
-| IDP Alias | `component_config.rhbk.idp_alias` | — | No | — |
-| IDP Provider | `component_config.rhbk.idp_provider` | `oidc` | No | — |
-| Client ID | `component_config.rhbk.idp_client_id` | — | No | — |
-| Client Secret | `component_config.rhbk.idp_client_secret` | — (secret; never shown) | No | — |
-| Discovery URL | `component_config.rhbk.idp_discovery_url` | — | No | — |
-| Mapper Name | `component_config.rhbk.group_mapper_name` | — | No | — |
-| Claim Name | `component_config.rhbk.group_mapper_claim` | `groups` | No | — |
-| Group Path | `component_config.rhbk.group_mapper_group_path` | — | No | — |
-| Sync Mode | `component_config.rhbk.group_mapper_sync_mode` | — | No | — |
-| Client Scope Name | `component_config.rhbk.client_scope_name` | `groups` | No | — |
-| Protocol | `component_config.rhbk.client_scope_protocol` | `openid-connect` | No | — |
-| Description | `component_config.rhbk.client_scope_description` | — | No | — |
-| Federation Name | `component_config.rhbk.federation_name` | `LDAP` | No | — |
-| Provider | `component_config.rhbk.federation_provider` | `ldap` | No | — |
-| LDAP URL | `component_config.rhbk.federation_ldap_url` | — | No | — |
-| Bind DN | `component_config.rhbk.federation_bind_dn` | — | No | — |
-| Bind Password | `component_config.rhbk.federation_bind_password` | — (secret; never shown) | No | — |
-| Users DN | `component_config.rhbk.federation_users_dn` | — | No | — |
-| Mapper Name | `component_config.rhbk.client_mapper_name` | — | No | — |
-| Claim Name | `component_config.rhbk.client_mapper_claim` | — | No | — |
-| User Attribute | `component_config.rhbk.client_mapper_user_attribute` | — | No | — |
-| Token Claim Type | `component_config.rhbk.client_mapper_claim_type` | — | No | — |
+| Display name | `component_config.rhbk.idp_name` | — | No | — |
+| Alias | `component_config.rhbk.idp_alias` | — | Yes | — |
+| Client ID | `component_config.rhbk.idp_client_id` | — | Yes | — |
+| Client Secret | `component_config.rhbk.idp_client_secret` | — (secret; never shown) | Yes | — |
+| Issuer URL | `component_config.rhbk.idp_discovery_url` | — | Yes | — |
+| LDAP federation provider name | `component_config.rhbk.federation_name` | `LDAP` | Yes | — |
+| LDAP groups DN | `component_config.rhbk.group_mapper_groups_dn` | — | No | — |
+| Membership LDAP attribute | `component_config.rhbk.group_mapper_membership_attribute` | `member` | No | — |
+| Group name LDAP attribute | `component_config.rhbk.group_mapper_group_name_attribute` | `cn` | No | — |
+| Group object classes | `component_config.rhbk.group_mapper_group_object_classes` | `groupOfNames` | No | — |
+| Client scope name | `component_config.rhbk.client_scope_name` | `groups` | No | — |
+| Protocol mapper name | `component_config.rhbk.client_scope_mapper_name` | `groups` | No | — |
+| Token claim name | `component_config.rhbk.client_scope_mapper_claim` | `groups` | No | — |
+| LDAP URL | `component_config.rhbk.federation_ldap_url` | — | Yes | — |
+| Bind DN | `component_config.rhbk.federation_bind_dn` | — | Yes | — |
+| Bind Password | `component_config.rhbk.federation_bind_password` | — (secret; never shown) | Yes | — |
+| Users DN | `component_config.rhbk.federation_users_dn` | — | Yes | — |
 | Realm | `component_config.rhbk.realm` | — | No | — |
 | Admin user | `component_config.rhbk.admin_user` | `admin` | No | — |
 | Admin password | `component_config.rhbk.admin_password` | — (secret; never shown) | Yes | Admin password for the existing Keycloak. Stored in vault_rhbk.yml. |
@@ -87,6 +81,14 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Git branch / tag (optional) | `component_config.rhbk.standalone_zip_git_branch` | — | No | — |
 | Admin user | `component_config.rhbk.standalone_admin_user` | `admin` | No | — |
 | Admin password | `component_config.rhbk.standalone_admin_password` | — (secret; never shown) | No | — |
+| Provider | `component_config.rhbk.idp_provider` | `oidc` | No | — |
+| Mapping mode | `component_config.rhbk.group_mapper_sync_mode` | `READ_ONLY` | No | — |
+| Membership attribute type | `component_config.rhbk.group_mapper_membership_attribute_type` | `DN` | No | — |
+| Preserve group inheritance | `component_config.rhbk.group_mapper_preserve_inheritance` | `false` | No | — |
+| Ignore missing groups | `component_config.rhbk.group_mapper_ignore_missing_groups` | `false` | No | — |
+| Protocol | `component_config.rhbk.client_scope_protocol` | `openid-connect` | No | — |
+| Token claim type | `component_config.rhbk.client_scope_mapper_claim_type` | `String` | No | — |
+| Directory type | `component_config.rhbk.federation_provider` | `ldap` | No | — |
 
 **Other form-state keys** (set by checkboxes, selects, lists, or filled in automatically). They are saved in the preflight JSON under the paths shown.
 
@@ -108,6 +110,11 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.rhbk.standalone_tls_key` | — (secret; never shown) |
 | `component_config.rhbk.standalone_rhn_org_id` | — |
 | `component_config.rhbk.standalone_rhn_activation_key` | — (secret; never shown) |
+| `component_config.rhbk.group_mapper_name` | — |
+| `component_config.rhbk.group_mapper_claim` | `groups` |
+| `component_config.rhbk.application_token_mappers` | — |
+| `component_config.rhbk.client_mapper_name` | — |
+| `component_config.rhbk.client_mapper_claim` | — |
 | `component_config.rhbk.event_metrics_user_enabled` | `false` |
 | `component_config.rhbk.login_events_exporter_enabled` | `false` |
 <!-- generated:end field-reference -->
@@ -120,12 +127,12 @@ Checkboxes saved under `component_options.rhbk` in the preflight JSON:
 - Install (`install`)
 - Standalone (RHEL VM install) (`standalone`)
 - Realm (`realm`)
-- Client (`client`)
-- IDP (`idp`)
-- Federation (`federation`)
-- Group Mapper (`group_mapper`)
-- Client Scopes (`client_scopes`)
-- Client Mappers (`client_mappers`)
+- Application Clients (`client`)
+- Identity Providers (`idp`)
+- LDAP Federation (`federation`)
+- Group Mapping (`group_mapper`)
+- Shared Client Scopes (`client_scopes`)
+- Token Mappers (`client_mappers`)
 <!-- generated:end options -->
 
 <!-- generated:begin collection-defaults -->
@@ -192,7 +199,7 @@ Controller job templates the bundled collection maps to this component. Bootstra
 | ADO \| Deploy RHBK Client | `playbooks/rhbk/ado-manage-client-bootstrap.yml` | `rhbk_client` |
 | ADO \| RHBK EntraID | `playbooks/rhbk/ado-manage-entraid-idp.yml` | `rhbk_manage_idp` |
 | ADO \| Deploy RHBK Realm | `playbooks/rhbk/ado-manage-realm-bootstrap.yml` | `rhbk_realm` |
-| ADO \| RHBK 389ds Federation | `playbooks/rhbk/ado-realm-bootstrap.yml` | `rhbk_realm`, `rhbk_manage_federation` |
+| ADO \| RHBK LDAP Federation | `playbooks/rhbk/ado-realm-bootstrap.yml` | `rhbk_realm`, `rhbk_manage_federation` |
 | ADO \| RHBK LDAP Group Mapper | `playbooks/rhbk/ado-setup-mapper-bootstrap.yml` | `rhbk_setup_mapper` |
 | ADO \| RHBK Client Scopes | `playbooks/rhbk/ado-manage-client-scope-bootstrap.yml` | `rhbk_client_scope` |
 | ADO \| RHBK login events exporter | `playbooks/rhbk/ado-rhbk-login-events-exporter-bootstrap.yml` | `keycloak_login_events_exporter` |
@@ -202,7 +209,7 @@ Roles used (collection 2.1.4): `install_rhbk`, `keycloak_login_events_exporter`,
 
 ## What happens on run
 
-**Run Bootstrap** generates the RHBK job templates under **What runs**. **Install RHBK** authorizes operator/Postgres/Keycloak/TLS only. Realm, client, scope, federation, mapper, EntraID, and login-events-exporter each require their own Step 4 option — populated config fields never imply those operations.
+**Run Bootstrap** generates the RHBK job templates under **What runs**. **Install RHBK** authorizes operator/Postgres/Keycloak/TLS only. Realm, LDAP Federation, Group Mapping, Identity Providers, Application Clients, Token Mappers, Shared Client Scopes, and login-events-exporter each require their own Step 4 option. Selecting a child never creates the parent. Group Mapping is not an OIDC token mapper. Token Mappers nest under Application Clients; Group Mapping nests under LDAP Federation.
 
 > After rebuilding the local ADO collection into Preflight, the generated **What runs** table updates to show Deploy RHBK without realm/federation/mapper roles. Until then, trust this section and [Install vs Day-2 scope](../troubleshooting/rhbk-execution-scope-install-vs-day2.md) over the stale bundled table.
 
@@ -214,7 +221,8 @@ Roles used (collection 2.1.4): `install_rhbk`, `keycloak_login_events_exporter`,
 
 ## Troubleshooting
 
-- **Attention Needed** — admin password missing.
+- **Attention Needed** — a selected operation is missing a required field (admin password, LDAP groups DN, token mapper target client, and others).
+- LDAP Group Mapping vs token mappers — [RHBK LDAP Group Mapping and Application Token Mappers](../troubleshooting/rhbk-ldap-group-mapping-and-token-mappers.md).
 - Install ran federation unexpectedly — [Install vs Day-2 scope](../troubleshooting/rhbk-execution-scope-install-vs-day2.md).
 - Client-only playbook selection — see [RHBK client-only playbooks](../troubleshooting/rhbk-client-only-playbooks.md).
 - Blank LDAP federation URL — [RHBK LDAP federation blank URL](../troubleshooting/rhbk-ldap-federation-blank-url.md).

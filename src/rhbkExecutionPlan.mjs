@@ -6,6 +6,7 @@
  */
 
 import { componentOptionLabels } from './catalogDefinitions.mjs';
+import { rhbkOptionDisplayLabel } from './rhbkConfigHierarchy.mjs';
 import {
   RHBK_ORCHESTRATE_PLAYBOOK,
   rhbkInstallSelected,
@@ -30,7 +31,7 @@ export const RHBK_OPTION_PLAYBOOK = Object.freeze({
   realm: 'playbooks/rhbk/ado-manage-realm-bootstrap.yml',
   federation: 'playbooks/rhbk/ado-realm-bootstrap.yml',
   group_mapper: 'playbooks/rhbk/ado-setup-mapper-bootstrap.yml',
-  client_mappers: 'playbooks/rhbk/ado-setup-mapper-bootstrap.yml',
+  client_mappers: 'playbooks/rhbk/ado-manage-application-token-mappers-bootstrap.yml',
   client: 'playbooks/rhbk/ado-manage-client-bootstrap.yml',
   idp: 'playbooks/rhbk/ado-manage-entraid-idp.yml',
   client_scopes: 'playbooks/rhbk/ado-manage-client-scope-bootstrap.yml'
@@ -39,23 +40,23 @@ export const RHBK_OPTION_PLAYBOOK = Object.freeze({
 export const RHBK_OPTION_TITLE = Object.freeze({
   install: 'Deploy RHBK',
   realm: 'Configure realm',
-  client: 'Configure client',
-  idp: 'Configure identity provider',
-  federation: 'Configure LDAP federation',
-  group_mapper: 'Configure group mapper',
-  client_scopes: 'Configure client scopes',
-  client_mappers: 'Configure client mappers'
+  client: 'Configure application clients',
+  idp: 'Configure OpenID Connect identity provider',
+  federation: 'Configure LDAP user federation',
+  group_mapper: 'Configure LDAP group mapping',
+  client_scopes: 'Configure shared client scopes',
+  client_mappers: 'Configure application token mappers'
 });
 
 export const RHBK_OPTION_SUMMARY = Object.freeze({
   install: 'Operator, managed database credentials, PostgreSQL, TLS and Keycloak',
   realm: 'Create or update the selected Keycloak realm',
-  client: 'Create or update OIDC clients',
-  idp: 'Configure external identity provider',
-  federation: 'Configure LDAP user federation',
-  group_mapper: 'Configure LDAP group mapper',
-  client_scopes: 'Configure client scopes',
-  client_mappers: 'Configure client attribute mappers'
+  client: 'Create or update OIDC clients and attach existing default scopes',
+  idp: 'Configure an OIDC identity provider on the target realm',
+  federation: 'Create or update the LDAP user federation provider',
+  group_mapper: 'Map LDAP groups into Keycloak from the named federation provider',
+  client_scopes: 'Create the shared scope and its group-membership protocol mapper',
+  client_mappers: 'Add OIDC protocol mappers to the selected application client'
 });
 
 /** Prerequisites that are not auto-executed when missing from selection. */
@@ -88,7 +89,8 @@ export function resolveRhbkSelectedOptions(data = {}) {
 }
 
 export function rhbkOptionLabel(option) {
-  return componentOptionLabels[option]
+  return rhbkOptionDisplayLabel(option)
+    || componentOptionLabels[option]
     || RHBK_OPTION_TITLE[option]
     || String(option || '');
 }

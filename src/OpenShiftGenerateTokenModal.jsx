@@ -638,45 +638,51 @@ export default function OpenShiftGenerateTokenModal({
             </div>
 
             <div
-              className="ado-ocp-generate-warn-block"
-              data-testid="ocp-generate-token-privilege-alert"
+              className="ado-ocp-generate-security"
+              data-testid="ocp-generate-token-security"
             >
-              <div className="ado-ocp-generate-warn-title">
-                <ExclamationTriangleIcon aria-hidden />
-                <strong>Elevated privileges</strong>
-              </div>
-              <p className="ado-ocp-generate-warn-text">
-                Cluster-admin grants unrestricted cluster access.
-              </p>
-              <Checkbox
-                id="ocp-generate-confirm-role"
-                data-testid="ocp-generate-token-confirm-role"
-                className="ado-ocp-generate-check"
-                isChecked={confirmRole}
-                onChange={(_, checked) => setConfirmRole(checked)}
-                label="I acknowledge the requested privileges."
-              />
-            </div>
-
-            {wantsInsecure && (
+              <div className="ado-ocp-generate-section-title">Security acknowledgements</div>
               <div
                 className="ado-ocp-generate-warn-block"
-                data-testid="ocp-generate-token-insecure-alert"
+                data-testid="ocp-generate-token-privilege-alert"
               >
                 <div className="ado-ocp-generate-warn-title">
                   <ExclamationTriangleIcon aria-hidden />
-                  <strong>TLS verification disabled</strong>
+                  <strong>Elevated privileges</strong>
                 </div>
+                <p className="ado-ocp-generate-warn-text">
+                  Cluster-admin grants unrestricted cluster access.
+                </p>
                 <Checkbox
-                  id="ocp-generate-confirm-insecure"
-                  data-testid="ocp-generate-token-confirm-insecure"
+                  id="ocp-generate-confirm-role"
+                  data-testid="ocp-generate-token-confirm-role"
                   className="ado-ocp-generate-check"
-                  isChecked={confirmInsecureTls}
-                  onChange={(_, checked) => setConfirmInsecureTls(checked)}
-                  label="I approve skipping certificate verification."
+                  isChecked={confirmRole}
+                  onChange={(_, checked) => setConfirmRole(checked)}
+                  label="I acknowledge the requested privileges."
                 />
               </div>
-            )}
+
+              {wantsInsecure && (
+                <div
+                  className="ado-ocp-generate-warn-block"
+                  data-testid="ocp-generate-token-insecure-alert"
+                >
+                  <div className="ado-ocp-generate-warn-title">
+                    <ExclamationTriangleIcon aria-hidden />
+                    <strong>TLS verification disabled</strong>
+                  </div>
+                  <Checkbox
+                    id="ocp-generate-confirm-insecure"
+                    data-testid="ocp-generate-token-confirm-insecure"
+                    className="ado-ocp-generate-check"
+                    isChecked={confirmInsecureTls}
+                    onChange={(_, checked) => setConfirmInsecureTls(checked)}
+                    label="I approve skipping certificate verification."
+                  />
+                </div>
+              )}
+            </div>
 
             {!passwordMode && hostEmpty && (
               <Checkbox

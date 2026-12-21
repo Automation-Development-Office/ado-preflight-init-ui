@@ -141,6 +141,29 @@ import {
 } from './rhbkOidcClientPresets.mjs';
 import { rhbkDbCredentialStatus } from './rhbkDbCredentials.mjs';
 import {
+  RHBK_APPLICATION_MAPPER_PRESETS,
+  RHBK_APPLICATION_MAPPER_TYPES,
+  RHBK_BOOLEAN_STRINGS,
+  RHBK_CLIENT_SCOPE_DEFAULTS,
+  RHBK_FEDERATION_PROVIDERS,
+  RHBK_LDAP_GROUP_MAPPER_DEFAULTS,
+  RHBK_LDAP_GROUP_MAPPER_MODES,
+  RHBK_LDAP_MEMBERSHIP_TYPES,
+  RHBK_TOKEN_CLAIM_TYPES,
+  applyApplicationMapperPreset,
+  effectiveLdapGroupMapperConfig,
+  emptyApplicationTokenMapper,
+  normalizeLdapGroupMapperMode,
+  rhbkApplicationTokenMappers,
+  rhbkConfiguredClientChoices,
+  rhbkDefaultComponentConfigPatch,
+  rhbkOptionDisplayLabel,
+  rhbkOptionGridCells,
+  rhbkPrimaryConfigTabs,
+  rhbkPrimaryTabForOperation,
+  resolveRhbkConfigOperation
+} from './rhbkConfigHierarchy.mjs';
+import {
   GIT_FORM_DEFAULTS,
   applyImportedGitFlags,
   gitTlsStage
@@ -2282,6 +2305,7 @@ const defaults = {
       federation_bind_password: '',
       group_mapper_name: '',
       group_mapper_claim: 'groups',
+      ...rhbkDefaultComponentConfigPatch(),
       client_scope_name: 'groups',
       client_scope_protocol: 'openid-connect',
       client_mapper_name: '',
@@ -13415,7 +13439,43 @@ function App() {
     return readiness.status === 'needs' ? (readiness.missingFields || []) : [];
   })();
 
-  const renderTextField = (label, path, type = 'text', help = '', { required = false } = {}) => {
+  const renderSelectField = (label, path, options, help = '', { required = false, span = 6 } = {}) => {
+    const current = path.split('.').reduce((o, k) => (o || {})[k], data);
+    const value = current == null ? '' : String(current);
+    const error = fieldErrorForPath(activePanelMissingFields, path);
+    const invalid = Boolean(error);
+    return (
+      <GridItem span={span}>
+        <FormGroup
+          label={labelWithHelp(label, help, '', path, { required })}
+          isRequired={required || invalid}
+          validated={invalid ? 'error' : 'default'}
+        >
+          <select
+            id={path}
+            data-field-path={path}
+            value={value}
+            onChange={event => set(path, event.target.value)}
+            aria-invalid={invalid}
+            style={{ width: '100%', minHeight: '36px', padding: '6px 8px' }}
+          >
+            {options.map(option => {
+              const optionValue = typeof option === 'string' ? option : option.value;
+              const optionLabel = typeof option === 'string' ? option : option.label;
+              return (
+                <option key={optionValue} value={optionValue}>{optionLabel}</option>
+              );
+            })}
+          </select>
+        </FormGroup>
+        {invalid && (
+          <div className="ado-field-error" role="alert">{error}</div>
+        )}
+      </GridItem>
+    );
+  };
+
+  const renderTextField = (label, path, type = 'text', help = '', { required = false, placeholder = '' } = {}) => {
     const error = fieldErrorForPath(activePanelMissingFields, path);
     const invalid = Boolean(error);
     return (
@@ -13444,6 +13504,7 @@ function App() {
               type={type}
               value={path.split('.').reduce((o, k) => (o || {})[k], data) || ''}
               onChange={(_, v) => set(path, v)}
+              placeholder={placeholder}
               validated={invalid ? 'error' : 'default'}
               aria-invalid={invalid}
               className={invalid ? 'ado-input-error' : undefined}
@@ -13754,27 +13815,30 @@ function App() {
     clientName: 'Human-readable client name. Example: OpenShift Console.',
     redirectUris: 'Allowed redirect URIs. Most apps use https://<hostname>/*. OpenShift oauth-server requires the exact callback https://oauth-openshift.<apps_domain>/oauth2callback/<IdP name> with no trailing /*.',
     webOrigins: 'Allowed browser origins. Example: https://console-openshift-console.apps.cluster.example.com.',
-    idpName: 'Display name for the identity provider. Example: GitLab.',
+    idpName: 'Display name for the identity provider. Example: GitLab. Creates or updates an OIDC identity provider on the target realm. Identity Provider mappers are not supported. The realm must already exist unless Create or update realm is also selected.',
     idpAlias: 'Identity provider alias used in URLs. Example: gitlab.',
-    idpProvider: 'Provider type. Example: oidc or saml.',
+    idpProvider: 'This automation creates an OIDC identity provider. Default: oidc.',
     idpClientId: 'Client ID issued by the external IdP.',
     idpClientSecret: 'Client secret issued by the external IdP. Stored in vault output.',
-    idpDiscoveryUrl: 'OIDC discovery URL. Example: https://gitlab.example.com/.well-known/openid-configuration.',
-    mapperName: 'Mapper display name. Example: groups.',
-    claimName: 'Token claim to read. Example: groups.',
-    groupPath: 'Realm group path to map into. Example: /openshift-admins.',
-    syncMode: 'Mapper sync behavior. Example: INHERIT, FORCE, or LEGACY.',
-    clientScopeName: 'Client scope name. Example: groups.',
-    protocol: 'Protocol for the client scope. Example: openid-connect.',
+    idpDiscoveryUrl: 'OIDC issuer base URL. Example: https://login.microsoftonline.com/<tenant>/v2.0. A full discovery URL is accepted and the well-known suffix is removed.',
+    mapperName: 'Keycloak LDAP group mapper name is ldap-group-mapper. This value is not operator-selectable.',
+    claimName: 'OIDC token claim name. Used by Shared Client Scopes, not LDAP Group Mapping.',
+    membershipType: 'How group membership is stored in LDAP. Default: DN.',
+    preserveInheritance: 'Keep nested LDAP group inheritance in Keycloak. Default: false.',
+    ignoreMissingGroups: 'Skip LDAP groups that cannot be resolved. Default: false.',
+    groupsDn: 'LDAP DN that contains groups. Example: cn=groups,cn=accounts,dc=example,dc=com. Leave blank to derive from Users DN when it uses cn=users. Imports LDAP groups into Keycloak under an existing LDAP federation provider. This is not an OIDC token mapper. Selecting LDAP Group Mapping does not create the federation provider.',
+    groupMapperMode: 'LDAP group mapper mode. Default: READ_ONLY.',
+    clientScopeName: 'Shared client scope name. Default: groups. Creates the scope if it is missing, then adds a group-membership protocol mapper. This does not assign the scope to clients. Application Clients attach the default groups scope when it already exists.',
+    protocol: 'Client scope protocol. Default: openid-connect.',
     description: 'Optional description for the generated client scope.',
-    federationName: 'Federation provider name. Example: IDM LDAP.',
-    federationProvider: 'Federation provider type. Example: ldap.',
+    federationName: 'Exact LDAP federation provider name in the realm. Default: LDAP. LDAP Group Mapping looks up this name. Creates or updates the LDAP user federation provider. Required fields are LDAP URL, Bind DN, Bind password, and Users DN. LDAP Group Mapping is a separate option and does not create this provider.',
+    federationProvider: 'Directory type used to choose LDAP attribute defaults. Generic LDAP or FreeIPA / IdM.',
     ldapUrl: 'LDAP URL. Example: ldap://idm.example.com.',
     bindDn: 'Bind DN for LDAP lookups. Example: uid=svc-keycloak,cn=users,cn=accounts,dc=example,dc=com.',
     bindPassword: 'LDAP bind password. Stored in vault output.',
     usersDn: 'LDAP users DN. Example: cn=users,cn=accounts,dc=example,dc=com.',
-    userAttribute: 'User attribute used for the token claim. Example: memberOf.',
-    tokenClaimType: 'Token claim type. Example: String or JSON.',
+    userAttribute: 'User attribute used for the token claim. Example: username or email.',
+    tokenClaimType: 'Token claim JSON type. Default: String.',
     standaloneZip: (
       <>
         <p>Official <code>rhbk-*.zip</code> for the RHEL VM install.</p>
@@ -15209,19 +15273,9 @@ replace: console=tty0`}</pre>
     );
   };
 
-  const rhbkDetailTabLabels = {
-    client: 'Client',
-    idp: 'IDP',
-    group_mapper: 'Group Mapper',
-    client_scopes: 'Client Scopes',
-    federation: 'Federation',
-    client_mappers: 'Client Mappers'
-  };
-
   const getRhbkDetailTabs = () => {
     const selected = data.component_options?.rhbk || [];
-    return ['client', 'idp', 'group_mapper', 'client_scopes', 'federation', 'client_mappers']
-      .filter(option => selected.includes(option));
+    return rhbkPrimaryConfigTabs(selected);
   };
 
   const renderRhbkDetailFields = tab => {
@@ -15429,71 +15483,335 @@ replace: console=tty0`}</pre>
       case 'idp':
         return (
           <Grid hasGutter>
-            {renderTextField('IDP Name', 'component_config.rhbk.idp_name', 'text', rhbkHelp.idpName)}
-            {renderTextField('IDP Alias', 'component_config.rhbk.idp_alias', 'text', rhbkHelp.idpAlias)}
-            {renderTextField('IDP Provider', 'component_config.rhbk.idp_provider', 'text', rhbkHelp.idpProvider)}
-            {renderTextField('Client ID', 'component_config.rhbk.idp_client_id', 'text', rhbkHelp.idpClientId)}
-            {renderTextField('Client Secret', 'component_config.rhbk.idp_client_secret', 'password', rhbkHelp.idpClientSecret)}
-            {renderTextField('Discovery URL', 'component_config.rhbk.idp_discovery_url', 'text', rhbkHelp.idpDiscoveryUrl)}
+            {renderTextField('Display name', 'component_config.rhbk.idp_name', 'text', rhbkHelp.idpName)}
+            {renderTextField('Alias', 'component_config.rhbk.idp_alias', 'text', rhbkHelp.idpAlias, { required: true })}
+            {renderSelectField('Provider', 'component_config.rhbk.idp_provider', [{ value: 'oidc', label: 'OIDC' }], rhbkHelp.idpProvider)}
+            {renderTextField('Client ID', 'component_config.rhbk.idp_client_id', 'text', rhbkHelp.idpClientId, { required: true })}
+            {renderTextField('Client Secret', 'component_config.rhbk.idp_client_secret', 'password', rhbkHelp.idpClientSecret, { required: true })}
+            {renderTextField('Issuer URL', 'component_config.rhbk.idp_discovery_url', 'text', rhbkHelp.idpDiscoveryUrl, { required: true })}
           </Grid>
         );
-      case 'group_mapper':
+      case 'group_mapper': {
+        const effective = effectiveLdapGroupMapperConfig(data.component_config?.rhbk || {});
         return (
           <Grid hasGutter>
-            {renderTextField('Mapper Name', 'component_config.rhbk.group_mapper_name', 'text', rhbkHelp.mapperName)}
-            {renderTextField('Claim Name', 'component_config.rhbk.group_mapper_claim', 'text', rhbkHelp.claimName)}
-            {renderTextField('Group Path', 'component_config.rhbk.group_mapper_group_path', 'text', rhbkHelp.groupPath)}
-            {renderTextField('Sync Mode', 'component_config.rhbk.group_mapper_sync_mode', 'text', rhbkHelp.syncMode)}
+            {renderTextField(
+              'LDAP federation provider name',
+              'component_config.rhbk.federation_name',
+              'text',
+              rhbkHelp.federationName,
+              { required: true }
+            )}
+            <GridItem span={6}>
+              <FormGroup label={labelWithHelp('LDAP group mapper name', rhbkHelp.mapperName)}>
+                <TextInput
+                  value={RHBK_LDAP_GROUP_MAPPER_DEFAULTS.mapper_name}
+                  isDisabled
+                  aria-label="LDAP group mapper name"
+                />
+              </FormGroup>
+            </GridItem>
+            {renderTextField(
+              'LDAP groups DN',
+              'component_config.rhbk.group_mapper_groups_dn',
+              'text',
+              `${rhbkHelp.groupsDn}${effective.groups_dn_derived ? ` Effective default: ${effective.groups_dn}` : (effective.groups_dn ? ` Effective value: ${effective.groups_dn}` : '')}`,
+              {
+                required: !effective.groups_dn,
+                placeholder: effective.groups_dn_derived ? effective.groups_dn : 'cn=groups,cn=accounts,dc=example,dc=com'
+              }
+            )}
+            {renderSelectField(
+              'Mapping mode',
+              'component_config.rhbk.group_mapper_sync_mode',
+              RHBK_LDAP_GROUP_MAPPER_MODES,
+              `${rhbkHelp.groupMapperMode} Effective value: ${normalizeLdapGroupMapperMode(data.component_config?.rhbk?.group_mapper_sync_mode)}.`
+            )}
+            {renderTextField(
+              'Membership LDAP attribute',
+              'component_config.rhbk.group_mapper_membership_attribute',
+              'text',
+              `Default: ${RHBK_LDAP_GROUP_MAPPER_DEFAULTS.membership_attribute}. Effective value: ${effective.membership_attribute}`
+            )}
+            {renderSelectField(
+              'Membership attribute type',
+              'component_config.rhbk.group_mapper_membership_attribute_type',
+              RHBK_LDAP_MEMBERSHIP_TYPES,
+              `${rhbkHelp.membershipType} Effective value: ${effective.membership_attribute_type}`
+            )}
+            {renderTextField(
+              'Group name LDAP attribute',
+              'component_config.rhbk.group_mapper_group_name_attribute',
+              'text',
+              `Default: ${RHBK_LDAP_GROUP_MAPPER_DEFAULTS.group_name_attribute}. Effective value: ${effective.group_name_attribute}`
+            )}
+            {renderTextField(
+              'Group object classes',
+              'component_config.rhbk.group_mapper_group_object_classes',
+              'text',
+              `Default: ${RHBK_LDAP_GROUP_MAPPER_DEFAULTS.group_object_classes}. Effective value: ${effective.group_object_classes}`
+            )}
+            {renderSelectField(
+              'Preserve group inheritance',
+              'component_config.rhbk.group_mapper_preserve_inheritance',
+              RHBK_BOOLEAN_STRINGS,
+              `${rhbkHelp.preserveInheritance} Effective value: ${effective.preserve_inheritance}`
+            )}
+            {renderSelectField(
+              'Ignore missing groups',
+              'component_config.rhbk.group_mapper_ignore_missing_groups',
+              RHBK_BOOLEAN_STRINGS,
+              `${rhbkHelp.ignoreMissingGroups} Effective value: ${effective.ignore_missing_groups}`
+            )}
           </Grid>
         );
+      }
       case 'client_scopes':
         return (
           <Grid hasGutter>
-            {renderTextField('Client Scope Name', 'component_config.rhbk.client_scope_name', 'text', rhbkHelp.clientScopeName)}
-            {renderTextField('Protocol', 'component_config.rhbk.client_scope_protocol', 'text', rhbkHelp.protocol)}
-            {renderTextField('Description', 'component_config.rhbk.client_scope_description', 'text', rhbkHelp.description)}
+            {renderTextField('Client scope name', 'component_config.rhbk.client_scope_name', 'text', rhbkHelp.clientScopeName)}
+            {renderSelectField(
+              'Protocol',
+              'component_config.rhbk.client_scope_protocol',
+              [{ value: 'openid-connect', label: 'openid-connect' }],
+              rhbkHelp.protocol
+            )}
+            {renderTextField(
+              'Protocol mapper name',
+              'component_config.rhbk.client_scope_mapper_name',
+              'text',
+              `Default: ${RHBK_CLIENT_SCOPE_DEFAULTS.mapper_name}`
+            )}
+            {renderTextField(
+              'Token claim name',
+              'component_config.rhbk.client_scope_mapper_claim',
+              'text',
+              rhbkHelp.claimName
+            )}
+            {renderSelectField(
+              'Token claim type',
+              'component_config.rhbk.client_scope_mapper_claim_type',
+              RHBK_TOKEN_CLAIM_TYPES,
+              rhbkHelp.tokenClaimType
+            )}
           </Grid>
         );
       case 'federation':
         return (
           <Grid hasGutter>
-            {renderTextField('Federation Name', 'component_config.rhbk.federation_name', 'text', rhbkHelp.federationName)}
-            {renderTextField('Provider', 'component_config.rhbk.federation_provider', 'text', rhbkHelp.federationProvider)}
-            {renderTextField('LDAP URL', 'component_config.rhbk.federation_ldap_url', 'text', rhbkHelp.ldapUrl)}
-            {renderTextField('Bind DN', 'component_config.rhbk.federation_bind_dn', 'text', rhbkHelp.bindDn)}
-            {renderTextField('Bind Password', 'component_config.rhbk.federation_bind_password', 'password', rhbkHelp.bindPassword)}
-            {renderTextField('Users DN', 'component_config.rhbk.federation_users_dn', 'text', rhbkHelp.usersDn)}
+            {renderTextField('Federation name', 'component_config.rhbk.federation_name', 'text', rhbkHelp.federationName)}
+            {renderSelectField('Directory type', 'component_config.rhbk.federation_provider', RHBK_FEDERATION_PROVIDERS, rhbkHelp.federationProvider)}
+            {renderTextField('LDAP URL', 'component_config.rhbk.federation_ldap_url', 'text', rhbkHelp.ldapUrl, { required: true })}
+            {renderTextField('Bind DN', 'component_config.rhbk.federation_bind_dn', 'text', rhbkHelp.bindDn, { required: true })}
+            {renderTextField('Bind Password', 'component_config.rhbk.federation_bind_password', 'password', rhbkHelp.bindPassword, { required: true })}
+            {renderTextField('Users DN', 'component_config.rhbk.federation_users_dn', 'text', rhbkHelp.usersDn, { required: true })}
           </Grid>
         );
-      case 'client_mappers':
+      case 'client_mappers': {
+        const cfg = data.component_config?.rhbk || {};
+        const rows = rhbkApplicationTokenMappers(cfg);
+        const choices = rhbkConfiguredClientChoices(cfg);
+        const updateMapper = (index, patch) => {
+          setData(prev => {
+            const copy = JSON.parse(JSON.stringify(prev));
+            if (!copy.component_config) copy.component_config = {};
+            if (!copy.component_config.rhbk) copy.component_config.rhbk = {};
+            const next = rhbkApplicationTokenMappers(copy.component_config.rhbk);
+            next[index] = { ...next[index], ...patch };
+            copy.component_config.rhbk.application_token_mappers = next;
+            return copy;
+          });
+        };
+        const addMapper = (presetKey = '') => {
+          setData(prev => {
+            const copy = JSON.parse(JSON.stringify(prev));
+            if (!copy.component_config) copy.component_config = {};
+            if (!copy.component_config.rhbk) copy.component_config.rhbk = {};
+            const next = rhbkApplicationTokenMappers(copy.component_config.rhbk);
+            const clientId = rhbkConfiguredClientChoices(copy.component_config.rhbk)[0]?.id || '';
+            const row = presetKey
+              ? applyApplicationMapperPreset(emptyApplicationTokenMapper(clientId), presetKey)
+              : emptyApplicationTokenMapper(clientId);
+            next.push(row);
+            copy.component_config.rhbk.application_token_mappers = next;
+            return copy;
+          });
+        };
+        const removeMapper = index => {
+          setData(prev => {
+            const copy = JSON.parse(JSON.stringify(prev));
+            const next = rhbkApplicationTokenMappers(copy.component_config?.rhbk || {});
+            next.splice(index, 1);
+            copy.component_config.rhbk.application_token_mappers = next;
+            return copy;
+          });
+        };
         return (
           <Grid hasGutter>
-            {renderTextField('Mapper Name', 'component_config.rhbk.client_mapper_name', 'text', rhbkHelp.mapperName)}
-            {renderTextField('Claim Name', 'component_config.rhbk.client_mapper_claim', 'text', rhbkHelp.claimName)}
-            {renderTextField('User Attribute', 'component_config.rhbk.client_mapper_user_attribute', 'text', rhbkHelp.userAttribute)}
-            {renderTextField('Token Claim Type', 'component_config.rhbk.client_mapper_claim_type', 'text', rhbkHelp.tokenClaimType)}
+            {rows.map((row, index) => {
+              const mapperType = row.mapper_type || 'oidc-group-membership-mapper';
+              return (
+                <GridItem span={12} key={`rhbk-token-mapper-${index}`}>
+                  <div style={{ border: `1px solid ${borderColor}`, padding: '12px', borderRadius: '6px' }}>
+                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '8px' }}>
+                      <strong>Mapper {index + 1}</strong>
+                      <Button variant="link" onClick={() => removeMapper(index)}>Remove</Button>
+                    </div>
+                    <Grid hasGutter>
+                      <GridItem span={6}>
+                        <FormGroup label={labelWithHelp('Target client', 'Configured clients from Application Clients, or type an existing client ID. Adds OIDC protocol mappers to that client. Selecting Application Token Mappers does not create the client. Shared Client Scopes remain the realm-wide groups mapper.')} isRequired>
+                          <select
+                            id={`rhbk-token-mapper-client-${index}`}
+                            value={row.client_id || ''}
+                            onChange={event => updateMapper(index, { client_id: event.target.value })}
+                            style={{ width: '100%', minHeight: '36px', padding: '6px 8px' }}
+                          >
+                            <option value="">Select a client</option>
+                            {choices.map(choice => (
+                              <option key={choice.id} value={choice.id}>{choice.label}</option>
+                            ))}
+                          </select>
+                        </FormGroup>
+                        <TextInput
+                          aria-label={`Existing client ID ${index + 1}`}
+                          placeholder="Or type an existing client ID"
+                          value={row.client_id || ''}
+                          onChange={(_, value) => updateMapper(index, { client_id: value })}
+                          style={{ marginTop: '8px' }}
+                        />
+                      </GridItem>
+                      <GridItem span={6}>
+                        <FormGroup label="Mapper type">
+                          <select
+                            value={mapperType}
+                            onChange={event => updateMapper(index, { mapper_type: event.target.value })}
+                            style={{ width: '100%', minHeight: '36px', padding: '6px 8px' }}
+                          >
+                            {RHBK_APPLICATION_MAPPER_TYPES.map(type => (
+                              <option key={type.value} value={type.value}>{type.label}</option>
+                            ))}
+                          </select>
+                        </FormGroup>
+                      </GridItem>
+                      <GridItem span={4}>
+                        <FormGroup label="Mapper name" isRequired>
+                          <TextInput value={row.name || ''} onChange={(_, value) => updateMapper(index, { name: value })} />
+                        </FormGroup>
+                      </GridItem>
+                      <GridItem span={4}>
+                        <FormGroup label="Token claim name">
+                          <TextInput value={row.claim || ''} onChange={(_, value) => updateMapper(index, { claim: value })} />
+                        </FormGroup>
+                      </GridItem>
+                      <GridItem span={4}>
+                        <FormGroup label="Token claim type">
+                          <select
+                            value={row.claim_type || 'String'}
+                            onChange={event => updateMapper(index, { claim_type: event.target.value })}
+                            style={{ width: '100%', minHeight: '36px', padding: '6px 8px' }}
+                          >
+                            {RHBK_TOKEN_CLAIM_TYPES.map(type => (
+                              <option key={type} value={type}>{type}</option>
+                            ))}
+                          </select>
+                        </FormGroup>
+                      </GridItem>
+                      {(mapperType === 'oidc-usermodel-property-mapper' || mapperType === 'oidc-usermodel-attribute-mapper') && (
+                        <GridItem span={6}>
+                          <FormGroup label="User attribute">
+                            <TextInput
+                              value={row.user_attribute || ''}
+                              onChange={(_, value) => updateMapper(index, { user_attribute: value })}
+                              placeholder={mapperType === 'oidc-usermodel-property-mapper' ? 'username or email' : 'department'}
+                            />
+                          </FormGroup>
+                        </GridItem>
+                      )}
+                      {mapperType === 'oidc-hardcoded-claim-mapper' && (
+                        <GridItem span={6}>
+                          <FormGroup label="Hardcoded claim value">
+                            <TextInput
+                              value={row.claim_value || ''}
+                              onChange={(_, value) => updateMapper(index, { claim_value: value })}
+                            />
+                          </FormGroup>
+                        </GridItem>
+                      )}
+                      {mapperType === 'oidc-group-membership-mapper' && (
+                        <GridItem span={6}>
+                          <FormGroup label={labelWithHelp('Full group path', 'Write the full group path into the token. Default: false.')}>
+                            <select
+                              value={row.full_path ? 'true' : 'false'}
+                              onChange={event => updateMapper(index, { full_path: event.target.value === 'true' })}
+                              style={{ width: '100%', minHeight: '36px', padding: '6px 8px' }}
+                            >
+                              <option value="false">false — group name only</option>
+                              <option value="true">true — full group path</option>
+                            </select>
+                          </FormGroup>
+                        </GridItem>
+                      )}
+                    </Grid>
+                  </div>
+                </GridItem>
+              );
+            })}
+            <GridItem span={12} style={{ display: 'flex', gap: '8px', flexWrap: 'wrap' }}>
+              <Button variant="secondary" onClick={() => addMapper()}>Add mapper</Button>
+              {Object.keys(RHBK_APPLICATION_MAPPER_PRESETS).map(preset => (
+                <Button key={preset} variant="secondary" onClick={() => addMapper(preset)}>
+                  Add {preset} preset
+                </Button>
+              ))}
+            </GridItem>
           </Grid>
         );
+      }
       default:
         return null;
     }
   };
 
   const renderRhbkDetailTabs = () => {
-    const tabs = getRhbkDetailTabs();
-    if (tabs.length === 0) return null;
+    const selected = data.component_options?.rhbk || [];
+    const primaryTabs = getRhbkDetailTabs();
+    if (primaryTabs.length === 0) return null;
 
-    const selectedTab = tabs.includes(activeRhbkDetailTab) ? activeRhbkDetailTab : tabs[0];
+    const selectedOperation = resolveRhbkConfigOperation(selected, activeRhbkDetailTab);
+    const activePrimary = rhbkPrimaryTabForOperation(selectedOperation, selected) || primaryTabs[0];
+    const secondaryTabs = activePrimary.secondary || [];
 
     return (
-      <div style={{ marginTop: '18px' }}>
-        <Tabs activeKey={selectedTab} onSelect={(_, key) => setActiveRhbkDetailTab(key)}>
-          {tabs.map(tab => (
-            <Tab key={tab} eventKey={tab} title={rhbkDetailTabLabels[tab]} />
-          ))}
-        </Tabs>
-        <div style={{ marginTop: '16px' }}>
-          {renderRhbkDetailFields(selectedTab)}
+      <div className="ado-rhbk-config-tabs" data-testid="rhbk-config-tabs">
+        <div data-testid="rhbk-config-primary-tabs">
+          <Tabs
+            activeKey={activePrimary.id}
+            onSelect={(_, key) => {
+              const nextPrimary = primaryTabs.find(tab => tab.id === key);
+              if (!nextPrimary) return;
+              const keepCurrent = nextPrimary.operations.includes(selectedOperation);
+              setActiveRhbkDetailTab(keepCurrent ? selectedOperation : nextPrimary.operations[0]);
+            }}
+          >
+            {primaryTabs.map(tab => (
+              <Tab key={tab.id} eventKey={tab.id} title={tab.title} />
+            ))}
+          </Tabs>
+        </div>
+        {secondaryTabs.length > 0 && (
+          <div className="ado-rhbk-config-secondary-tabs" data-testid="rhbk-config-secondary-tabs">
+            <Tabs
+              activeKey={selectedOperation}
+              onSelect={(_, key) => setActiveRhbkDetailTab(key)}
+            >
+              {secondaryTabs.map(tab => (
+                <Tab key={tab.id} eventKey={tab.id} title={tab.title} />
+              ))}
+            </Tabs>
+          </div>
+        )}
+        <div className="ado-rhbk-config-fields">
+          {renderRhbkDetailFields(selectedOperation)}
         </div>
       </div>
     );
@@ -17550,6 +17868,7 @@ replace: console=tty0`}</pre>
         </div>
 
         <Checkbox
+          id={`${component}-options-all`}
           label={`All ${title}`}
           isChecked={allSelected}
           onChange={(_, v) => setAllComponentOptions(component, v)}
@@ -17557,26 +17876,51 @@ replace: console=tty0`}</pre>
 
         <br />
 
-        <Grid hasGutter>
-          {options.map(option => (
-            <GridItem key={option} span={4}>
-              <Checkbox
-                id={`${component}-option-${option}`}
-                label={
-                  component === 'quay' && option === 'minio'
-                    ? 'Use existing MinIO'
-                    : component === 'grafana' && option === 'install'
-                      ? 'Install Grafana'
-                      : component === 'rhbk' && option === 'install'
-                        ? 'Install RHBK (Keycloak)'
-                        : (componentOptionLabels[option] || option)
-                }
-                isChecked={selected.includes(option)}
-                onChange={() => toggleComponentOption(component, option)}
-              />
-            </GridItem>
-          ))}
-        </Grid>
+        <div data-testid={component === 'rhbk' ? 'rhbk-option-grid' : undefined}>
+          <Grid hasGutter>
+            {(component === 'rhbk' ? rhbkOptionGridCells(options) : options.map(option => ({ option, children: [] }))).map(cell => {
+              const optionLabel = option => (
+                component === 'rhbk'
+                  ? rhbkOptionDisplayLabel(option)
+                  : component === 'quay' && option === 'minio'
+                  ? 'Use existing MinIO'
+                  : component === 'grafana' && option === 'install'
+                    ? 'Install Grafana'
+                    : (componentOptionLabels[option] || option)
+              );
+              return (
+                <GridItem
+                  key={cell.option}
+                  span={4}
+                  data-testid={component === 'rhbk' ? `rhbk-option-cell-${cell.option}` : undefined}
+                >
+                  <Checkbox
+                    id={`${component}-option-${cell.option}`}
+                    label={optionLabel(cell.option)}
+                    isChecked={selected.includes(cell.option)}
+                    onChange={() => toggleComponentOption(component, cell.option)}
+                  />
+                  {cell.children.length > 0 && (
+                    <div
+                      className="ado-rhbk-option-children"
+                      data-testid={`rhbk-option-children-${cell.option}`}
+                    >
+                      {cell.children.map(child => (
+                        <Checkbox
+                          key={child}
+                          id={`${component}-option-${child}`}
+                          label={optionLabel(child)}
+                          isChecked={selected.includes(child)}
+                          onChange={() => toggleComponentOption(component, child)}
+                        />
+                      ))}
+                    </div>
+                  )}
+                </GridItem>
+              );
+            })}
+          </Grid>
+        </div>
       </div>
     );
   };
