@@ -173,6 +173,11 @@ import {
   suggestedLdapGroupMapping
 } from './ldapGroupDefaults.mjs';
 import {
+  rhbkConnectionStatusLabel,
+  rhbkKeycloakConnectionFingerprint,
+  rhbkLdapConnectionFingerprint
+} from './rhbkConnectionStatus.mjs';
+import {
   GIT_FORM_DEFAULTS,
   applyImportedGitFlags,
   gitTlsStage
@@ -3450,6 +3455,20 @@ function App() {
     providers: [],
     verified: false
   });
+  const [rhbkKeycloakConnection, setRhbkKeycloakConnection] = useState({
+    busy: false,
+    status: '',
+    message: '',
+    fingerprint: ''
+  });
+  const [rhbkLdapConnection, setRhbkLdapConnection] = useState({
+    busy: false,
+    status: '',
+    message: '',
+    fingerprint: '',
+    detectedVendor: '',
+    detectedVendorLabel: ''
+  });
   const applyingRhbkGroupDefaultsRef = useRef(false);
   const rhbkGroupMapperOriginsRef = useRef({});
   const [activeGrafanaDetailTab, setActiveGrafanaDetailTab] = useState('connection');
@@ -6154,6 +6173,19 @@ function App() {
         return next;
       });
     }
+    if (['hostname', 'realm', 'admin_user', 'admin_password'].includes(rhbkField)) {
+      setRhbkKeycloakConnection({ busy: false, status: '', message: '', fingerprint: '' });
+    }
+    if (['federation_ldap_url', 'federation_bind_dn', 'federation_bind_password', 'federation_users_dn'].includes(rhbkField)) {
+      setRhbkLdapConnection({
+        busy: false,
+        status: '',
+        message: '',
+        fingerprint: '',
+        detectedVendor: '',
+        detectedVendorLabel: ''
+      });
+    }
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
       const keys = path.split('.');
@@ -6343,6 +6375,9 @@ function App() {
   };
 
   const setDerivedRouteHostname = (component, field, value) => {
+    if (component === 'rhbk' && field === 'hostname') {
+      setRhbkKeycloakConnection({ busy: false, status: '', message: '', fingerprint: '' });
+    }
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
       if (!copy.component_config) copy.component_config = {};
@@ -15704,6 +15739,14 @@ replace: console=tty0`}</pre>
             fill('federation_ldap_url', provider.ldap_url);
             fill('federation_bind_dn', provider.bind_dn);
             fill('federation_users_dn', provider.users_dn);
+            setRhbkLdapConnection({
+              busy: false,
+              status: '',
+              message: '',
+              fingerprint: '',
+              detectedVendor: '',
+              detectedVendorLabel: ''
+            });
             if (provider.vendor === 'ad') next.federation_provider = next.federation_provider || 'ldap';
             if (['rhds', 'freeipa', 'ipa'].includes(String(provider.vendor || '').toLowerCase())
               && origins.federation_provider !== LDAP_GROUP_VALUE_ORIGIN.manual) {
@@ -15750,6 +15793,11 @@ replace: console=tty0`}</pre>
               {rhbkLdapDiscovery.message && (
                 <div style={{ marginTop: '8px' }}>{rhbkLdapDiscovery.message}</div>
               )}
+              {rhbkLdapConnection.status === 'success' && rhbkLdapConnection.fingerprint === rhbkLdapConnectionFingerprint(rhbk) && (
+                <div style={{ marginTop: '8px' }} data-testid="rhbk-ldap-connection-reused">
+                  Discover LDAP Groups reuses the verified Federation connection.
+                </div>
+              )}
             </GridItem>
             {!federationSelected && (
               <>
@@ -15757,6 +15805,18 @@ replace: console=tty0`}</pre>
                 {renderTextField('Bind DN', 'component_config.rhbk.federation_bind_dn', 'text', rhbkHelp.bindDn, { required: true })}
                 {renderTextField('Bind Password', 'component_config.rhbk.federation_bind_password', 'password', rhbkHelp.bindPassword, { required: true })}
                 {renderTextField('Users DN', 'component_config.rhbk.federation_users_dn', 'text', rhbkHelp.usersDn, { required: true })}
+                {renderRhbkConnectionTest({
+                  testId: 'rhbk-ldap-connection',
+                  busy: rhbkLdapConnection.busy,
+                  status: rhbkLdapConnection.fingerprint && rhbkLdapConnection.fingerprint !== rhbkLdapConnectionFingerprint(rhbk)
+                    ? ''
+                    : rhbkLdapConnection.status,
+                  message: rhbkLdapConnection.fingerprint && rhbkLdapConnection.fingerprint !== rhbkLdapConnectionFingerprint(rhbk)
+                    ? ''
+                    : rhbkLdapConnection.message,
+                  disabled: !String(rhbk.federation_ldap_url || '').trim(),
+                  onClick: testRhbkLdapConnection
+                })}
               </>
             )}
             {rhbkLdapDiscovery.providers.length > 1 && (
@@ -15896,7 +15956,16 @@ replace: console=tty0`}</pre>
             )}
           </Grid>
         );
-      case 'federation':
+      case 'federation': {
+        const rhbk = data.component_config?.rhbk || {};
+        const detected = rhbkLdapConnection.detectedVendor;
+        const canOfferVendor = Boolean(
+          detected
+          && rhbkLdapConnection.status === 'success'
+          && rhbkLdapConnection.fingerprint === rhbkLdapConnectionFingerprint(rhbk)
+          && detected !== String(rhbk.federation_provider || '')
+          && (detected === 'freeipa' || detected === 'ldap')
+        );
         return (
           <Grid hasGutter>
             {renderTextField('Federation name', 'component_config.rhbk.federation_name', 'text', rhbkHelp.federationName)}
@@ -15905,8 +15974,34 @@ replace: console=tty0`}</pre>
             {renderTextField('Bind DN', 'component_config.rhbk.federation_bind_dn', 'text', rhbkHelp.bindDn, { required: true })}
             {renderTextField('Bind Password', 'component_config.rhbk.federation_bind_password', 'password', rhbkHelp.bindPassword, { required: true })}
             {renderTextField('Users DN', 'component_config.rhbk.federation_users_dn', 'text', rhbkHelp.usersDn, { required: true })}
+            {renderRhbkConnectionTest({
+              testId: 'rhbk-ldap-connection',
+              busy: rhbkLdapConnection.busy,
+              status: rhbkLdapConnection.fingerprint && rhbkLdapConnection.fingerprint !== rhbkLdapConnectionFingerprint(rhbk)
+                ? ''
+                : rhbkLdapConnection.status,
+              message: rhbkLdapConnection.fingerprint && rhbkLdapConnection.fingerprint !== rhbkLdapConnectionFingerprint(rhbk)
+                ? ''
+                : rhbkLdapConnection.message,
+              disabled: !String(rhbk.federation_ldap_url || '').trim(),
+              onClick: testRhbkLdapConnection
+            })}
+            {canOfferVendor && (
+              <GridItem span={12}>
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' }} data-testid="rhbk-ldap-detected-vendor">
+                  <span>{`Directory type detected: ${rhbkLdapConnection.detectedVendorLabel}.`}</span>
+                  <Button
+                    variant="link"
+                    onClick={() => set('component_config.rhbk.federation_provider', detected)}
+                  >
+                    Use detected directory type
+                  </Button>
+                </div>
+              </GridItem>
+            )}
           </Grid>
         );
+      }
       case 'client_mappers': {
         const cfg = data.component_config?.rhbk || {};
         const rows = rhbkApplicationTokenMappers(cfg);
@@ -16117,11 +16212,153 @@ replace: console=tty0`}</pre>
     );
   };
 
+  const renderRhbkConnectionTest = ({
+    testId,
+    busy,
+    status,
+    message,
+    disabled,
+    onClick
+  }) => {
+    const label = rhbkConnectionStatusLabel({ busy, status });
+    const color = busy
+      ? mutedTextColor
+      : status === 'success'
+        ? '#3e8635'
+        : status === 'error'
+          ? '#c9190b'
+          : mutedTextColor;
+    return (
+      <GridItem span={12}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          <Button
+            variant="secondary"
+            isDisabled={busy || disabled}
+            onClick={onClick}
+            data-testid={`${testId}-button`}
+          >
+            {busy ? 'Testing…' : 'Test Connection'}
+          </Button>
+          <span
+            data-testid={`${testId}-status`}
+            role="status"
+            style={{ color, fontWeight: status || busy ? 600 : 400, fontSize: '13px' }}
+          >
+            {busy ? 'Testing' : (message || label)}
+          </span>
+        </div>
+      </GridItem>
+    );
+  };
+
+  const testRhbkKeycloakConnection = async () => {
+    const rhbk = data.component_config?.rhbk || {};
+    const fingerprint = rhbkKeycloakConnectionFingerprint(rhbk);
+    setRhbkKeycloakConnection({ busy: true, status: '', message: 'Testing', fingerprint: '' });
+    try {
+      const response = await fetch('/api/rhbk/keycloak/connection-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          hostname: rhbk.hostname,
+          realm: rhbk.realm,
+          admin_user: rhbk.admin_user,
+          admin_password: rhbk.admin_password,
+          tls: { mode: 'verify' }
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || body.ok !== true) {
+        setRhbkKeycloakConnection({
+          busy: false,
+          status: 'error',
+          message: `Failed — ${body.error || body.summary || 'Keycloak connection failed.'}`,
+          fingerprint
+        });
+        return;
+      }
+      setRhbkKeycloakConnection({
+        busy: false,
+        status: 'success',
+        message: body.summary || 'Connected — Admin API access verified',
+        fingerprint
+      });
+    } catch {
+      setRhbkKeycloakConnection({
+        busy: false,
+        status: 'error',
+        message: 'Failed — Keycloak could not be reached from Preflight.',
+        fingerprint
+      });
+    }
+  };
+
+  const testRhbkLdapConnection = async () => {
+    const rhbk = data.component_config?.rhbk || {};
+    const fingerprint = rhbkLdapConnectionFingerprint(rhbk);
+    setRhbkLdapConnection({
+      busy: true,
+      status: '',
+      message: 'Testing',
+      fingerprint: '',
+      detectedVendor: '',
+      detectedVendorLabel: ''
+    });
+    try {
+      const response = await fetch('/api/rhbk/ldap/connection-test', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          ldap_url: rhbk.federation_ldap_url,
+          bind_dn: rhbk.federation_bind_dn,
+          bind_password: rhbk.federation_bind_password,
+          users_dn: rhbk.federation_users_dn,
+          vendor: rhbk.federation_provider,
+          tls: { mode: 'verify' }
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || body.ok !== true) {
+        setRhbkLdapConnection({
+          busy: false,
+          status: 'error',
+          message: `Failed — ${body.error || body.summary || 'LDAP connection failed.'}`,
+          fingerprint,
+          detectedVendor: body.detectedVendor || '',
+          detectedVendorLabel: body.detectedVendorLabel || ''
+        });
+        return;
+      }
+      setRhbkLdapConnection({
+        busy: false,
+        status: 'success',
+        message: body.summary || 'Connected — Bind successful',
+        fingerprint,
+        detectedVendor: body.detectedVendor || '',
+        detectedVendorLabel: body.detectedVendorLabel || ''
+      });
+    } catch {
+      setRhbkLdapConnection({
+        busy: false,
+        status: 'error',
+        message: 'Failed — The LDAP server could not be reached from Preflight.',
+        fingerprint,
+        detectedVendor: '',
+        detectedVendorLabel: ''
+      });
+    }
+  };
+
   const renderRhbkConfig = () => {
     const selected = data.component_options?.rhbk || [];
     const showInstall = rhbkShowsInstall(selected);
     const showStandalone = rhbkShowsStandalone(selected);
     const showExistingConnection = rhbkShowsExistingConnection(selected);
+    const rhbkNow = data.component_config?.rhbk || {};
+    const keycloakFingerprint = rhbkKeycloakConnectionFingerprint(rhbkNow);
+    const keycloakStatus = rhbkKeycloakConnection.fingerprint && rhbkKeycloakConnection.fingerprint !== keycloakFingerprint
+      ? { ...rhbkKeycloakConnection, status: '', message: '' }
+      : rhbkKeycloakConnection;
     const rhbkDbStatus = rhbkDbCredentialStatus(data);
     // Default TLS: cert-manager component selected → cert_manager; else edge.
     // Explicit edge / cert_manager / manual from the form always wins.
@@ -16148,6 +16385,14 @@ replace: console=tty0`}</pre>
             {renderTextField('Realm', 'component_config.rhbk.realm', 'text', rhbkHelp.realm)}
             {renderTextField('Admin user', 'component_config.rhbk.admin_user', 'text')}
             {renderTextField('Admin password', 'component_config.rhbk.admin_password', 'password', 'Admin password for the existing Keycloak. Stored in vault_rhbk.yml.')}
+            {renderRhbkConnectionTest({
+              testId: 'rhbk-keycloak-connection',
+              busy: keycloakStatus.busy,
+              status: keycloakStatus.status,
+              message: keycloakStatus.message,
+              disabled: !String(rhbkNow.hostname || '').trim() || !String(rhbkNow.realm || '').trim(),
+              onClick: testRhbkKeycloakConnection
+            })}
           </Grid>
         </div>
       )}

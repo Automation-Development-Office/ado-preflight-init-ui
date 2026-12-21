@@ -25,6 +25,8 @@ Select **RHBK (Keycloak)** to install Red Hat Build of Keycloak. The `install_rh
 
 RHBK is usually the identity provider for other components (Grafana, GitLab, Quay, and others). Realm, client, scope, federation, and mapper work are separate job templates.
 
+Use **Test Connection** under Existing Keycloak connection and LDAP Federation → Connection to check hostname or LDAP reachability, TLS where it applies, credentials, realm or Users DN readability, and directory type. The check is read-only and optional. Changing those fields clears the last result. A failed or skipped test does not block Generate or Bootstrap.
+
 ## Prerequisites
 
 - OpenShift: OpenShift API URL and token, and the RHBK operator catalog.

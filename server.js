@@ -207,6 +207,8 @@ const {
 const { normalizeKeycloakTarget, discoverKeycloak, withholdCredentials } = require('./src/keycloakDiscovery.mjs');
 const { createKeycloakTransport, destinationPolicyFromEnv } = require('./src/keycloakTransport.mjs');
 const { discoverLdapGroups } = require('./src/ldapGroupDiscovery.mjs');
+const { runLdapConnectionTest } = require('./src/ldapConnectionTest.mjs');
+const { runKeycloakConnectionTest } = require('./src/keycloakConnectionTest.mjs');
 const { ldapDestinationPolicyFromEnv } = require('./src/ldapClient.mjs');
 const {
   discoverKeycloakLdapProviders,
@@ -11160,6 +11162,112 @@ app.post('/api/keycloak/discover', async (req, res) => {
     // Neither the log nor the answer quotes the request: it can hold credentials.
     event(`Keycloak discovery @ ${target.host} realm ${target.realm}: failed unexpectedly`);
     return res.status(500).json({ error: 'Keycloak discovery failed unexpectedly. No change was made to Keycloak.' });
+  }
+});
+
+/**
+ * Read-only Existing Keycloak connection test. Checks hostname, TLS, admin
+ * authentication, realm existence and admin API access. Never logs credentials.
+ */
+app.post('/api/rhbk/keycloak/connection-test', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const origin = rhbkKeycloakOrigin(body.hostname);
+  const realm = String(body.realm || '').trim().slice(0, 128);
+  const username = String(body.admin_user || '').trim().slice(0, 256);
+  const password = String(body.admin_password || '').slice(0, 1024);
+  if (!origin || !realm) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Enter the Keycloak hostname and realm to test the connection.'
+    });
+  }
+  const policy = destinationPolicyFromEnv();
+  const target = normalizeKeycloakTarget({ url: origin, realm }, policy);
+  if (!target.ok) return res.status(400).json({ ok: false, error: target.reason });
+  const requestedTls = body.tls && typeof body.tls === 'object' ? body.tls : {};
+  const tlsMode = ['verify', 'ca', 'skip'].includes(requestedTls.mode) ? requestedTls.mode : 'verify';
+  const transport = createKeycloakTransport({
+    origin: target.origin,
+    contextPath: target.contextPath,
+    realm: target.realm,
+    tls: { mode: tlsMode, ca: '' },
+    policy
+  });
+  try {
+    const found = await runKeycloakConnectionTest({
+      target,
+      transport,
+      username,
+      password
+    });
+    const result = withholdLdapSecrets({
+      ok: found.ok === true,
+      code: found.code || '',
+      summary: found.summary || '',
+      error: found.ok ? '' : (found.summary || 'Keycloak connection failed.'),
+      realmExists: found.realmExists === true,
+      adminApi: found.adminApi === true
+    }, [password]);
+    event(`Keycloak connection test @ ${target.host} realm ${target.realm}: ${result.ok ? 'ok' : 'failed'}`);
+    return res.json(result);
+  } catch {
+    event(`Keycloak connection test @ ${target.host} realm ${target.realm}: failed unexpectedly`);
+    return res.status(500).json({
+      ok: false,
+      error: 'Keycloak connection test failed unexpectedly. No change was made to Keycloak.'
+    });
+  }
+});
+
+/**
+ * Read-only LDAP Federation connection test. Reuses the Group Mapping LDAP
+ * transport. Never logs the bind password and never returns user entries.
+ */
+app.post('/api/rhbk/ldap/connection-test', async (req, res) => {
+  const body = req.body && typeof req.body === 'object' ? req.body : {};
+  const ldapUrl = String(body.ldap_url || '').trim().slice(0, 512);
+  const bindDn = String(body.bind_dn || '').slice(0, 512);
+  const bindPassword = String(body.bind_password || '').slice(0, 1024);
+  const usersDn = String(body.users_dn || '').slice(0, 512);
+  const vendor = String(body.vendor || '').trim().slice(0, 64);
+  if (!ldapUrl) {
+    return res.status(400).json({
+      ok: false,
+      error: 'Enter the LDAP URL to test the Federation connection.'
+    });
+  }
+  const requestedTls = body.tls && typeof body.tls === 'object' ? body.tls : {};
+  const tlsMode = requestedTls.mode === 'skip' ? 'skip' : 'verify';
+  try {
+    const found = await runLdapConnectionTest({
+      ldapUrl,
+      bindDn,
+      bindPassword,
+      usersDn,
+      vendor,
+      tls: { mode: tlsMode },
+      policy: ldapDestinationPolicyFromEnv()
+    });
+    const result = withholdLdapSecrets({
+      ok: found.ok === true,
+      verified: found.verified === true,
+      code: found.code || '',
+      summary: found.summary || '',
+      error: found.ok ? '' : (found.summary || 'LDAP connection failed.'),
+      detectedVendor: found.detectedVendor || '',
+      detectedVendorLabel: found.detectedVendorLabel || '',
+      usersDnReadable: found.usersDnReadable === true
+    }, [bindPassword]);
+    let host = 'ldap';
+    try { host = new URL(ldapUrl).hostname || host; } catch { /* keep label */ }
+    event(`LDAP connection test @ ${host}: ${result.ok ? 'ok' : 'failed'}`);
+    return res.json(result);
+  } catch {
+    event('LDAP connection test: failed unexpectedly');
+    return res.status(500).json({
+      ok: false,
+      error: 'LDAP connection test failed unexpectedly. Existing Federation values were left unchanged.'
+    });
   }
 });
 

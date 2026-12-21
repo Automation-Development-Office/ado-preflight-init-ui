@@ -39,6 +39,8 @@ export async function startFakeLdap({
   bindDn = 'uid=bind,cn=users,cn=accounts,dc=example,dc=com',
   password = 'bind-secret',
   namingContext = 'dc=example,dc=com',
+  usersDn = 'cn=users,cn=accounts,dc=example,dc=com',
+  vendorName = 'FreeIPA',
   groups = [
     {
       dn: 'cn=admins,cn=groups,cn=accounts,dc=example,dc=com',
@@ -64,8 +66,14 @@ export async function startFakeLdap({
           const replies = [];
           if (!parsed.baseDn) {
             replies.push(encodeSearchResultEntry(parsed.messageId, '', {
-              namingContexts: [namingContext],
-              defaultNamingContext: [namingContext]
+              namingContexts: [namingContext, 'cn=accounts,dc=example,dc=com'],
+              defaultNamingContext: [namingContext],
+              vendorName: [vendorName]
+            }));
+          } else if (usersDn && parsed.baseDn.toLowerCase() === usersDn.toLowerCase()) {
+            replies.push(encodeSearchResultEntry(parsed.messageId, usersDn, {
+              objectClass: ['top', 'organizationalUnit'],
+              ou: ['users']
             }));
           } else {
             extraContainers.forEach((dn) => {
@@ -80,7 +88,11 @@ export async function startFakeLdap({
                 replies.push(encodeSearchResultEntry(parsed.messageId, entry.dn, entry.attributes));
               });
           }
-          replies.push(encodeSearchResultDone(parsed.messageId, 0));
+          const missingBase = parsed.baseDn
+            && parsed.baseDn.toLowerCase() !== namingContext.toLowerCase()
+            && parsed.baseDn.toLowerCase() !== String(usersDn || '').toLowerCase()
+            && replies.length === 0;
+          replies.push(encodeSearchResultDone(parsed.messageId, missingBase ? 32 : 0));
           socket.write(Buffer.concat(replies));
         } else if (parsed.tag === TAG.UNBIND_REQUEST) {
           socket.end();
