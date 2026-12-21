@@ -14,6 +14,11 @@ import { buildReviewModel } from './reviewModel.mjs';
 import { applyStandaloneRun } from './standaloneRun.mjs';
 import { gatewayTlsIsSkipped, gatewayTlsMode, GATEWAY_TLS_MODE } from './keycloakGatewayTls.mjs';
 import { buildRhbkExecutionPlan } from './rhbkExecutionPlan.mjs';
+import { buildTlsOverview } from './tlsOverview.mjs';
+import {
+  refreshDecisionReason,
+  shouldRefreshControllerDependencies
+} from './controllerDependencyRefresh.mjs';
 
 const PLATFORM_GROUPS = ['openshift', 'rhel', 'patching', 'aws', 'provision', 'satellite'];
 
@@ -43,18 +48,177 @@ function chipLabelForItem(item) {
   return name || platform || item.id;
 }
 
-function resolveGitInfo(data = {}) {
+const GIT_PROVIDER_LABELS = Object.freeze({
+  gitlab: 'GitLab',
+  github: 'GitHub',
+  bitbucket: 'Bitbucket',
+  azure_repos: 'Azure DevOps',
+  gitea: 'Gitea',
+  other: 'Generic Git'
+});
+
+function enabledDisabled(flag) {
+  return flag ? 'Enabled' : 'Disabled';
+}
+
+function gitSkipTlsEnabled(git = {}) {
+  return git.skip_tls_verify === true
+    || git.skip_tls_verify === 'true'
+    || git.skip_tls_verify === 1;
+}
+
+/**
+ * Strip credentials from a repository URL before Review displays it.
+ * Never returns username, password, token, or secret query values.
+ */
+export function sanitizeReviewGitUrl(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  try {
+    const parsed = new URL(text);
+    parsed.username = '';
+    parsed.password = '';
+    const drop = [];
+    parsed.searchParams.forEach((_value, key) => {
+      if (/token|password|passwd|secret|auth|key/i.test(key)) drop.push(key);
+    });
+    drop.forEach((key) => parsed.searchParams.delete(key));
+    return parsed.toString();
+  } catch {
+    return text
+      .replace(/^(https?:\/\/)([^/@\s]+)@/i, '$1')
+      .replace(/\/\/([^/@\s]+)@/, '//')
+      .replace(/([?&])(token|password|passwd|secret|auth|access_token|private_token)=[^&]*/gi, '$1')
+      .replace(/[?&]$/, '');
+  }
+}
+
+function hostnameFromGitUrl(raw) {
+  const text = String(raw || '').trim();
+  if (!text) return '';
+  try {
+    return new URL(text).hostname.toLowerCase();
+  } catch {
+    const ssh = text.match(/^(?:ssh:\/\/)?(?:[^@]+@)?([^/:]+)/i);
+    return ssh ? String(ssh[1] || '').toLowerCase() : '';
+  }
+}
+
+/**
+ * Prefer the Step 2 provider. If it is missing, detect from the hostname.
+ * Self-hosted hosts that contain a known product name still match.
+ */
+export function resolveReviewGitProvider(data = {}, rawUrl = '') {
+  const configured = String(data.scm_tool || data.git?.scm_tool || '').trim().toLowerCase();
+  if (configured && GIT_PROVIDER_LABELS[configured]) {
+    return {
+      id: configured === 'other' ? 'generic' : configured,
+      label: GIT_PROVIDER_LABELS[configured],
+      source: 'configured'
+    };
+  }
+  if (configured) {
+    return { id: configured, label: configured, source: 'configured' };
+  }
+  const host = hostnameFromGitUrl(rawUrl);
+  if (!host) {
+    return { id: 'generic', label: 'Generic Git', source: 'undetected' };
+  }
+  if (host === 'github.com' || host.endsWith('.github.com') || host.includes('github')) {
+    return { id: 'github', label: 'GitHub', source: 'hostname' };
+  }
+  if (host.includes('gitlab')) {
+    return { id: 'gitlab', label: 'GitLab', source: 'hostname' };
+  }
+  if (host.includes('bitbucket')) {
+    return { id: 'bitbucket', label: 'Bitbucket', source: 'hostname' };
+  }
+  if (
+    host === 'dev.azure.com'
+    || host.endsWith('.visualstudio.com')
+    || host.includes('azure.com')
+    || host.includes('azuredevops')
+  ) {
+    return { id: 'azure_repos', label: 'Azure DevOps', source: 'hostname' };
+  }
+  if (host.includes('gitea')) {
+    return { id: 'gitea', label: 'Gitea', source: 'hostname' };
+  }
+  return { id: 'generic', label: 'Generic Git', source: 'hostname' };
+}
+
+function additionalEnvironmentNames(data = {}) {
+  const primary = String(data.environment || data.env || '').trim().toLowerCase();
+  const raw = data.additional_environments;
+  const list = Array.isArray(raw)
+    ? raw
+    : String(raw || '').split(/[,\s]+/);
+  return list
+    .map((name) => String(name || '').trim())
+    .filter((name) => name && name.toLowerCase() !== primary);
+}
+
+function globalTlsBypassLabel(data = {}) {
+  const state = buildTlsOverview(data).preference.state;
+  if (state === 'all') return 'Enabled';
+  if (state === 'mixed') return 'Mixed';
+  return 'Disabled';
+}
+
+function resolveEnvironmentSummary(data = {}, flags = {}) {
+  const extras = additionalEnvironmentNames(data);
+  const connected = data.deployment_mode === 'connected';
+  return {
+    executionMode: flags.aapEnabled ? 'Using AAP' : 'Without AAP',
+    environmentType: textOrNotConfigured(data.environment || data.env),
+    connectivity: connected ? 'Connected' : 'Disconnected (Air-gapped)',
+    globalTlsBypass: globalTlsBypassLabel(data),
+    domain: hasText(data.domain) ? String(data.domain).trim() : '',
+    additionalEnvironments: extras.length ? extras.join(', ') : '',
+    generateAdditionalGroupVars: extras.length
+      ? enabledDisabled(data.additional_environments_create_group_vars === true)
+      : ''
+  };
+}
+
+function resolveGitInfo(data = {}, flags = {}) {
   const aap = data.aap || {};
   const git = data.git || {};
   const enabled = liveAutoGitPush(data);
+  const rawUrl = String(aap.git_url || git.url || '').trim();
+  const sanitized = sanitizeReviewGitUrl(rawUrl);
+  const provider = resolveReviewGitProvider(data, sanitized || rawUrl);
+  const overrides = git.overrides || {};
+  const replaceAll = overrides.all === true || git.overwrite_generated === true;
+  const replaceEnv = replaceAll || overrides.group_vars_current_env === true;
+  const replaceTemplates = replaceAll || overrides.job_and_workflow_templates === true;
   return {
     enabled,
-    statusLabel: enabled ? 'Enabled (auto_push)' : 'Disabled (manual / Review & Publish)',
+    statusLabel: enabled ? 'Enabled' : 'Disabled',
     hint: 'Independent of AAP mode.',
-    url: textOrNotConfigured(aap.git_url || git.url),
+    provider: provider.label,
+    providerSource: provider.source,
+    url: sanitized || 'Not configured',
     branch: textOrNotConfigured(aap.git_branch || git.branch || 'main'),
-    urlConfigured: hasText(aap.git_url || git.url),
-    branchConfigured: hasText(aap.git_branch || git.branch || 'main')
+    urlConfigured: hasText(sanitized),
+    branchConfigured: hasText(aap.git_branch || git.branch || 'main'),
+    autoPush: enabledDisabled(enabled),
+    skipPreflightTls: enabledDisabled(gitSkipTlsEnabled(git)),
+    controllerTlsBypass: flags.aapEnabled
+      ? enabledDisabled(git.controller_skip_tls_verify === true)
+      : '',
+    replaceEnvironmentVariables: replaceAll ? 'Included' : enabledDisabled(replaceEnv),
+    replaceJobTemplates: replaceAll ? 'Included' : enabledDisabled(replaceTemplates),
+    replaceAll: enabledDisabled(replaceAll),
+    replaceAllEnabled: replaceAll,
+    replaceAllWarning: replaceAll
+      ? 'Destructive re-clone and regeneration of generated content.'
+      : '',
+    refreshControllerDependencies: flags.aapEnabled
+      ? (shouldRefreshControllerDependencies(data)
+        ? (refreshDecisionReason(data) === 'replace-all' ? 'Included' : 'Enabled')
+        : 'Disabled')
+      : 'Not applicable'
   };
 }
 
@@ -437,7 +601,8 @@ export function buildReviewPlanView({
     ...scopeAndPlaybook(flags),
     ...executionEnvironmentReview(data, flags)
   };
-  const git = resolveGitInfo(data);
+  const environment = resolveEnvironmentSummary(data, flags);
+  const git = resolveGitInfo(data, flags);
   const security = buildSecuritySection(data, flags);
   const platforms = buildPlatformSections(data, review.items);
   const rhbkPlan = buildRhbkExecutionPlan(data);
@@ -455,6 +620,7 @@ export function buildReviewPlanView({
       chips,
       emptyLabel: 'No platforms, components, or options selected yet.'
     },
+    environment,
     execution,
     git,
     resolvedFlags: flagRows(flags),

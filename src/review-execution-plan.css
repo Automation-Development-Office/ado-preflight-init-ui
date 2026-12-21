@@ -73,6 +73,10 @@
   flex-direction: column;
 }
 
+.ado-review-tile.is-wide {
+  grid-column: 1 / -1;
+}
+
 .ado-init-app.is-dark .ado-review-tile {
   border-color: #4f5255;
   background: #1b1d21;
@@ -102,7 +106,7 @@
 }
 
 .ado-review-tile-body {
-  padding: 10px 12px 12px;
+  padding: 8px 12px 10px;
   font-size: 13px;
   flex: 1 1 auto;
   min-width: 0;
@@ -161,6 +165,21 @@
   grid-template-columns: minmax(7rem, 38%) minmax(0, 1fr);
   gap: 6px 10px;
   align-items: start;
+}
+
+.ado-review-kv.is-summary {
+  grid-template-columns: minmax(12rem, 46%) minmax(0, 1fr);
+  gap: 4px 12px;
+}
+
+.ado-review-kv.is-summary .ado-review-kv-value {
+  text-align: right;
+  font-weight: 600;
+}
+
+.ado-review-kv.is-summary .ado-review-status {
+  justify-content: flex-end;
+  width: 100%;
 }
 
 .ado-review-kv-label {
@@ -282,6 +301,37 @@
   font-size: 12px;
   color: #6a6e73;
   font-weight: 400;
+}
+
+.ado-review-rhbk-steps {
+  margin: 6px 0 0;
+  padding-left: 1.25rem;
+}
+
+.ado-review-rhbk-steps li {
+  margin: 0 0 8px;
+}
+
+.ado-review-rhbk-steps li:last-child {
+  margin-bottom: 0;
+}
+
+.ado-review-git-replace-all {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid #eee;
+  color: #795600;
+  font-size: 12px;
+}
+
+.ado-review-git-replace-all-title {
+  font-weight: 700;
+  margin-bottom: 2px;
+}
+
+.ado-init-app.is-dark .ado-review-git-replace-all {
+  border-top-color: #3c3f42;
+  color: #f0ab00;
 }
 
 .ado-init-app.is-dark .ado-review-hint {

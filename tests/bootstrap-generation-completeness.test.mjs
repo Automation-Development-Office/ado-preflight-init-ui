@@ -138,24 +138,32 @@ function rhbkOauthData(overrides = {}) {
 const RHBK_DEPLOY = 'playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml';
 const RHBK_CLIENT = 'playbooks/rhbk/ado-manage-client-bootstrap.yml';
 const RHBK_SCOPES = 'playbooks/rhbk/ado-manage-client-scope-bootstrap.yml';
+const RHBK_ORCHESTRATE = 'playbooks/rhbk/ado-rhbk-orchestrate-bootstrap.yml';
 const OAUTH_RHBK = 'playbooks/openshift/ado-configure-oauth-with-rhbk-bootstrap.yml';
 
-test('RHBK + OAuth expects deploy, oauth, client, and client-scopes playbooks', () => {
+test('RHBK + OAuth expects deploy, oauth, client, client-scopes, and realm playbooks', () => {
   const data = rhbkOauthData();
   const expected = expectedPlaybooksForSelection(data);
   assert.ok(expected.includes(RHBK_DEPLOY));
   assert.ok(expected.includes(OAUTH_RHBK));
   assert.ok(expected.includes(RHBK_CLIENT));
   assert.ok(expected.includes(RHBK_SCOPES));
-  // Realm is covered by Deploy RHBK when install is selected.
-  assert.ok(!expected.includes('playbooks/rhbk/ado-manage-realm-bootstrap.yml'));
+  // Realm is a dedicated Day-2 playbook even when Install is also selected.
+  assert.ok(expected.includes('playbooks/rhbk/ado-manage-realm-bootstrap.yml'));
 });
 
 test('RHBK + OAuth completeness ok when all expected playbooks are present', () => {
   const data = rhbkOauthData();
   const result = assessBootstrapGenerationCompleteness({
     data,
-    playbookPaths: [RHBK_DEPLOY, OAUTH_RHBK, RHBK_CLIENT, RHBK_SCOPES],
+    playbookPaths: [
+      RHBK_DEPLOY,
+      OAUTH_RHBK,
+      RHBK_CLIENT,
+      RHBK_SCOPES,
+      RHBK_ORCHESTRATE,
+      'playbooks/rhbk/ado-manage-realm-bootstrap.yml'
+    ],
     ansibleExitCode: 0
   });
   assert.equal(result.ok, true, result.errors.join('\n'));
@@ -166,7 +174,12 @@ test('RHBK + OAuth completeness fails when OAuth playbook is missing from the pl
   const data = rhbkOauthData();
   const result = assessBootstrapGenerationCompleteness({
     data,
-    playbookPaths: [RHBK_DEPLOY, RHBK_CLIENT, RHBK_SCOPES],
+    playbookPaths: [
+      RHBK_DEPLOY,
+      RHBK_CLIENT,
+      RHBK_SCOPES,
+      'playbooks/rhbk/ado-manage-realm-bootstrap.yml'
+    ],
     ansibleExitCode: 0
   });
   assert.equal(result.ok, false);
@@ -183,7 +196,7 @@ test('RHBK install only does not require OAuth playbook', () => {
   assert.ok(!expected.includes(OAUTH_RHBK));
   const result = assessBootstrapGenerationCompleteness({
     data,
-    playbookPaths: [RHBK_DEPLOY],
+    playbookPaths: [RHBK_DEPLOY, RHBK_ORCHESTRATE],
     ansibleExitCode: 0
   });
   assert.equal(result.ok, true, result.errors.join('\n'));
@@ -197,4 +210,60 @@ test('OpenShift OAuth only expects the OAuth playbook', () => {
   const expected = expectedPlaybooksForSelection(data);
   assert.ok(expected.includes(OAUTH_RHBK));
   assert.ok(!expected.includes(RHBK_DEPLOY));
+});
+
+const RHBK_FEDERATION = 'playbooks/rhbk/ado-realm-bootstrap.yml';
+const RHBK_MAPPER = 'playbooks/rhbk/ado-setup-mapper-bootstrap.yml';
+
+function rhbkDay2Data(overrides = {}) {
+  return {
+    environment: 'dev',
+    components: ['openshift'],
+    component_apps: { openshift: ['rhbk'] },
+    component_options: {
+      openshift: [],
+      rhbk: ['federation', 'group_mapper', 'client_scopes']
+    },
+    aap: { enabled: true },
+    ...overrides
+  };
+}
+
+test('RHBK Day 2 Using AAP does not require the install playbook', () => {
+  const data = rhbkDay2Data();
+  const expected = expectedPlaybooksForSelection(data);
+  assert.ok(!expected.includes(RHBK_DEPLOY), expected.join('\n'));
+  assert.ok(expected.includes(RHBK_FEDERATION));
+  assert.ok(expected.includes(RHBK_MAPPER));
+  assert.ok(expected.includes(RHBK_SCOPES));
+  const result = assessBootstrapGenerationCompleteness({
+    data,
+    playbookPaths: [RHBK_ORCHESTRATE, RHBK_FEDERATION, RHBK_MAPPER, RHBK_SCOPES],
+    ansibleExitCode: 0
+  });
+  assert.equal(result.ok, true, result.errors.join('\n'));
+});
+
+test('RHBK Day 2 Without AAP expects orchestrator and selected children, not install', () => {
+  const data = rhbkDay2Data({ aap: { enabled: false } });
+  const expected = expectedPlaybooksForSelection(data);
+  assert.ok(!expected.includes(RHBK_DEPLOY), expected.join('\n'));
+  assert.ok(expected.includes(RHBK_ORCHESTRATE));
+  assert.ok(expected.includes(RHBK_FEDERATION));
+  assert.ok(expected.includes(RHBK_MAPPER));
+  assert.ok(expected.includes(RHBK_SCOPES));
+  const result = assessBootstrapGenerationCompleteness({
+    data,
+    playbookPaths: [RHBK_ORCHESTRATE, RHBK_FEDERATION, RHBK_MAPPER, RHBK_SCOPES],
+    ansibleExitCode: 0
+  });
+  assert.equal(result.ok, true, result.errors.join('\n'));
+});
+
+test('parent RHBK selection alone does not expect Deploy RHBK', () => {
+  const data = rhbkDay2Data({
+    component_options: { openshift: [], rhbk: [] }
+  });
+  const expected = expectedPlaybooksForSelection(data);
+  assert.ok(!expected.includes(RHBK_DEPLOY), expected.join('\n'));
 });

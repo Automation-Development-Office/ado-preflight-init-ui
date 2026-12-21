@@ -4,6 +4,12 @@
  * After Bootstrap: callers reuse the existing black command-preview for real argv.
  */
 
+import { buildRhbkExecutionPlan } from './rhbkExecutionPlan.mjs';
+import {
+  RHBK_ORCHESTRATE_PLAYBOOK,
+  rhbkUsesStandaloneOrchestrator
+} from './playbookRunnerMapping.mjs';
+
 function list(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
 }
@@ -32,53 +38,52 @@ export function expectedPlaybookForPlannedId(id) {
     ldap_auth: 'playbooks/openshift/ado-configure-ldap-auth-bootstrap.yml',
     oauth_rhbk: 'playbooks/openshift/ado-configure-oauth-with-rhbk-bootstrap.yml',
     openshift_oauth_rhbk: 'playbooks/openshift/ado-configure-oauth-with-rhbk-bootstrap.yml',
-    rhbk: 'playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml',
+    // Parent ``rhbk`` is not Install. Deploy is authorized only by the install option.
     rhbk_client: 'playbooks/rhbk/ado-manage-client-bootstrap.yml',
     rhbk_client_scopes: 'playbooks/rhbk/ado-manage-client-scope-bootstrap.yml',
+    rhbk_federation: 'playbooks/rhbk/ado-realm-bootstrap.yml',
+    rhbk_mapper: 'playbooks/rhbk/ado-setup-mapper-bootstrap.yml',
+    rhbk_idp: 'playbooks/rhbk/ado-manage-entraid-idp.yml',
     // Realm: manage-realm is the primary day-2 playbook; enable-realm is optional follow-up.
     rhbk_realm: 'playbooks/rhbk/ado-manage-realm-bootstrap.yml',
     realm: 'playbooks/rhbk/ado-manage-realm-bootstrap.yml',
     client: 'playbooks/rhbk/ado-manage-client-bootstrap.yml',
-    client_scopes: 'playbooks/rhbk/ado-manage-client-scope-bootstrap.yml'
+    client_scopes: 'playbooks/rhbk/ado-manage-client-scope-bootstrap.yml',
+    federation: 'playbooks/rhbk/ado-realm-bootstrap.yml',
+    group_mapper: 'playbooks/rhbk/ado-setup-mapper-bootstrap.yml',
+    idp: 'playbooks/rhbk/ado-manage-entraid-idp.yml'
   };
   return map[id] || null;
 }
 
 /**
- * Extra playbook paths required for selected RHBK / OpenShift OAuth options.
- * Deploy RHBK already configures realm during install — still require the
- * dedicated client / client-scopes playbooks when those options are selected.
+ * Playbook paths the generated plan must contain for the current RHBK / OAuth
+ * selection. Parent RHBK selection never authorizes Deploy RHBK.
+ *
+ * Using AAP: selected child playbooks (Controller workflow runs the matching JTs).
+ * Without AAP: those children plus the orchestration parent that imports them.
  */
 export function expectedPlaybooksForRhbkAndOauthSelection(data = {}) {
   const paths = [];
-  const apps = Array.isArray(data.component_apps?.openshift)
-    ? data.component_apps.openshift.map(String)
-    : [];
+  const seen = new Set();
+  const push = (path) => {
+    const n = String(path || '').trim();
+    if (!n || seen.has(n)) return;
+    seen.add(n);
+    paths.push(n);
+  };
+
   const ocpOpts = Array.isArray(data.component_options?.openshift)
     ? data.component_options.openshift.map(String)
     : [];
-  const rhbkOpts = Array.isArray(data.component_options?.rhbk)
-    ? data.component_options.rhbk.map(String)
-    : [];
-  const rhbkSelected = apps.includes('rhbk')
-    || (Array.isArray(data.components) && data.components.includes('rhbk'));
-
-  if (rhbkSelected || rhbkOpts.includes('install')) {
-    paths.push('playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml');
-  }
   if (ocpOpts.includes('oauth_rhbk')) {
-    paths.push('playbooks/openshift/ado-configure-oauth-with-rhbk-bootstrap.yml');
+    push('playbooks/openshift/ado-configure-oauth-with-rhbk-bootstrap.yml');
   }
-  if (rhbkSelected && rhbkOpts.includes('client')) {
-    paths.push('playbooks/rhbk/ado-manage-client-bootstrap.yml');
-  }
-  if (rhbkSelected && rhbkOpts.includes('client_scopes')) {
-    paths.push('playbooks/rhbk/ado-manage-client-scope-bootstrap.yml');
-  }
-  // Realm option with Install: covered by Deploy RHBK. Realm without Install:
-  // require the dedicated manage-realm playbook.
-  if (rhbkSelected && rhbkOpts.includes('realm') && !rhbkOpts.includes('install')) {
-    paths.push('playbooks/rhbk/ado-manage-realm-bootstrap.yml');
+
+  const plan = buildRhbkExecutionPlan(data);
+  (plan.steps || []).forEach((step) => push(step.playbook));
+  if (rhbkUsesStandaloneOrchestrator(data)) {
+    push(RHBK_ORCHESTRATE_PLAYBOOK);
   }
   return paths;
 }

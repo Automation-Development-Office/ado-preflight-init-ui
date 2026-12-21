@@ -54,6 +54,9 @@ export function bootstrapExecutionFingerprint(data = {}) {
     git_branch: String(aap.git_branch || git.branch || 'main').trim() || 'main',
     git_auto_push: bool(git.auto_push),
     git_vars_only: bool(git.vars_only),
+    git_refresh_controller_dependencies: aap.enabled === false
+      ? false
+      : (bool(git.refresh_controller_dependencies) || git?.overrides?.all === true || git.overwrite_generated === true),
     ocp_api_host: String(ocp.api_host || '').trim(),
     ocp_apps_domain: String(ocp.apps_domain || '').trim(),
     storage_class_nfs: ocp.storage_class_nfs !== false,
@@ -111,6 +114,7 @@ const FINGERPRINT_LABELS = Object.freeze({
   standalone_run: 'AAP standalone run',
   git_auto_push: 'Git auto-push',
   git_vars_only: 'Git vars only',
+  git_refresh_controller_dependencies: 'Refresh Controller project dependencies',
   ocp_api_host: 'OpenShift API host',
   ocp_apps_domain: 'OpenShift apps domain',
   storage_class_nfs: 'NFS storage class',

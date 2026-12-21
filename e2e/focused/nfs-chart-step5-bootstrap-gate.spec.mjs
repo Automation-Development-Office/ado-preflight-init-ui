@@ -112,7 +112,7 @@ test.describe('NFS chart Step 5/6 gate', () => {
     await expect(continueBtn).toBeEnabled({ timeout: 20_000 });
     await expect(page.getByText(/Required checks for this operation look ready/i)).toBeVisible();
     await expect(page.getByRole('alert').filter({ hasText: /Blocking errors/i })).toHaveCount(0);
-    await expect(page.getByText(/Git auto_push:\s*on|Git publishing:\s*enabled/i).first()).toBeVisible();
+    await expect(page.getByText(/Automatic Git push|Git auto_push:\s*on|Git publishing:\s*enabled/i).first()).toBeVisible();
     await page.screenshot({
       path: path.join(SHOT_DIR, 'nfs-chart-step5-ready.png'),
       fullPage: true

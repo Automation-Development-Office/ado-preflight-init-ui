@@ -667,33 +667,26 @@ test('389ds + Grafana + RHBK auto-add gives Grafana a client and 389ds none', ()
   assert.equal(copy.component_config.dirsrv.oidc_client_id, undefined);
 });
 
-test('buildRhbkOidcClientPresets in App.jsx does not offer a 389ds client', () => {
-  const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
-  const start = app.indexOf('function buildRhbkOidcClientPresets');
-  assert.notEqual(start, -1);
-  const end = app.indexOf('\nfunction ', start + 1);
-  const fn = app.slice(start, end);
-  assert.match(fn, /key: 'grafana'/);
-  assert.equal(fn.includes("key: 'dirsrv'"), false);
-  assert.equal(fn.includes("source: 'dirsrv'"), false);
-  assert.equal(fn.includes('389ds'), false);
+test('buildRhbkOidcClientPresets does not offer a 389ds client', () => {
+  const src = readFileSync(new URL('../src/rhbkOidcClientPresets.mjs', import.meta.url), 'utf8');
+  assert.match(src, /key: 'grafana'/);
+  assert.equal(src.includes("key: 'dirsrv'"), false);
+  assert.equal(src.includes("source: 'dirsrv'"), false);
+  assert.equal(src.includes('389ds'), false);
 });
 
-test('buildRhbkOidcClientPresets gates app clients on explicit selection and oauth_rhbk', () => {
-  const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
-  const start = app.indexOf('function buildRhbkOidcClientPresets');
-  const end = app.indexOf('\nfunction ', start + 1);
-  const fn = app.slice(start, end);
-  assert.match(fn, /oauth_rhbk/);
-  assert.match(fn, /openShiftOidcSelected/);
+test('buildRhbkOidcClientPresets gates app clients on explicit selection', () => {
+  const src = readFileSync(new URL('../src/rhbkOidcClientPresets.mjs', import.meta.url), 'utf8');
+  assert.match(src, /oauth_rhbk/);
+  assert.match(src, /openShiftPlatformSelected/);
   // Selection wraps hostname resolution — leftover component_config alone is not enough.
   assert.match(
-    fn,
-    /isComponentSelectedInForm\(source, 'bookstack'\)\) \{\s+const bookstackHost = resolveComponentHostname/
+    src,
+    /isOidcConsumerSelected\(source, 'bookstack'\)\) \{\s+const bookstackHost = resolveComponentHostname/
   );
   assert.match(
-    fn,
-    /isComponentSelectedInForm\(source, 'grafana'\)\) \{\s+const grafanaHost = resolveComponentHostname/
+    src,
+    /isOidcConsumerSelected\(source, 'grafana'\)\) \{\s+const grafanaHost = resolveComponentHostname/
   );
 });
 

@@ -88,6 +88,14 @@ const {
 } = require('./src/aapSharedToken.mjs');
 const { ACTION_IDS, resolveRunPlan } = require('./src/runPlan.mjs');
 const {
+  shouldRefreshControllerDependencies,
+  refreshDecisionReason,
+  stampRequirementsYaml,
+  interpretProjectUpdateStdout,
+  formatDependencyRefreshRecap,
+  sameVersionCollectionChanged
+} = require('./src/controllerDependencyRefresh.mjs');
+const {
   AAP_AUTH_WORKFLOW,
   aapControllerAuthConfigured,
   resolveAapAuthWorkflow
@@ -2933,6 +2941,7 @@ function normalizePreflightPayload(input) {
   data.git.controller_skip_tls_verify = data.git.controller_skip_tls_verify === true;
   if (data.git.overwrite_generated === undefined) data.git.overwrite_generated = false;
   if (data.git.vars_only === undefined) data.git.vars_only = false;
+  data.git.refresh_controller_dependencies = data.git.refresh_controller_dependencies === true;
   normalizeGitOverrides(data.git);
   if (data.git.token === undefined) data.git.token = '';
   if (data.git.username === undefined) data.git.username = '';
@@ -12165,6 +12174,196 @@ function controllerHttpRequest(data, {
   });
 }
 
+const LAST_PUBLISHED_ADO_COLLECTION_PATH = path.join(workRoot, '.ado-last-published-ado-collection.json');
+
+function currentAdoCollectionIdentity() {
+  const archive = latestAdoCollectionArchive();
+  if (!archive || !fs.existsSync(archive)) return null;
+  const archiveName = path.basename(archive);
+  const versionMatch = archiveName.match(/-(\d+\.\d+\.\d+(?:[-+][A-Za-z0-9.]+)?)\.tar\.gz$/);
+  return {
+    version: versionMatch ? versionMatch[1] : '',
+    sha256: crypto.createHash('sha256').update(fs.readFileSync(archive)).digest('hex'),
+    archive: archiveName
+  };
+}
+
+function readLastPublishedAdoCollection() {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(LAST_PUBLISHED_ADO_COLLECTION_PATH, 'utf8'));
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch (_err) {
+    return null;
+  }
+}
+
+function writeLastPublishedAdoCollection(identity) {
+  if (!identity?.version || !identity?.sha256) return;
+  fs.writeFileSync(LAST_PUBLISHED_ADO_COLLECTION_PATH, `${JSON.stringify({
+    version: identity.version,
+    sha256: identity.sha256,
+    archive: identity.archive || '',
+    recordedAt: new Date().toISOString()
+  }, null, 2)}\n`);
+}
+
+function waitMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function waitForControllerProjectUpdate(data, updateId, timeoutMs = 15 * 60 * 1000) {
+  const started = Date.now();
+  while (Date.now() - started < timeoutMs) {
+    const resp = await controllerHttpRequest(data, {
+      path: `/api/controller/v2/project_updates/${updateId}/`
+    });
+    if (resp.status >= 400) {
+      throw new Error(`Controller project update ${updateId} lookup failed (${resp.status}).`);
+    }
+    const status = String(resp.body?.status || '');
+    if (['successful', 'failed', 'error', 'canceled'].includes(status)) {
+      return resp.body;
+    }
+    await waitMs(3000);
+  }
+  throw new Error(`Controller project update ${updateId} did not finish within ${Math.round(timeoutMs / 1000)}s.`);
+}
+
+async function fetchControllerProjectUpdateStdout(data, updateId) {
+  const out = await controllerHttpRequest(data, {
+    path: `/api/controller/v2/project_updates/${updateId}/stdout/?format=txt`,
+    timeoutMs: 45000
+  });
+  if (typeof out.text === 'string' && out.text.trim()) return out.text;
+  if (out.body?.raw) return String(out.body.raw);
+  return '';
+}
+
+/**
+ * Project-scoped Controller dependency refresh.
+ * Changes collections/requirements.yml so Controller cannot reuse a stale
+ * requirements cache, then verifies the project update actually installed
+ * collections. Never deletes Hub collections, unrelated projects, or EEs.
+ */
+async function runControllerDependencyRefresh({
+  data,
+  repoDir,
+  autoGitPush,
+  gitToken,
+  scmTool,
+  gitSkipTlsVerify,
+  collectionContentChanged = false,
+  skipReason = ''
+} = {}) {
+  const reason = skipReason || refreshDecisionReason(data, { collectionContentChanged });
+  if (skipReason || !shouldRefreshControllerDependencies(data, { collectionContentChanged })) {
+    const outcome = {
+      requested: false,
+      ok: true,
+      reason,
+      collectionContentChanged: collectionContentChanged === true
+    };
+    return { ...outcome, recap: formatDependencyRefreshRecap(outcome) };
+  }
+
+  const fail = (error, extra = {}) => {
+    const outcome = {
+      requested: true,
+      ok: false,
+      reason,
+      collectionContentChanged: collectionContentChanged === true,
+      error,
+      ...extra
+    };
+    return { ...outcome, recap: formatDependencyRefreshRecap(outcome) };
+  };
+
+  const requirementsPath = path.join(repoDir, 'collections', 'requirements.yml');
+  if (!fs.existsSync(requirementsPath)) {
+    return fail('collections/requirements.yml was not found in the generated bootstrap repository.');
+  }
+
+  const stamp = new Date().toISOString();
+  fs.writeFileSync(
+    requirementsPath,
+    stampRequirementsYaml(fs.readFileSync(requirementsPath, 'utf8'), stamp)
+  );
+  event(`Stamped collections/requirements.yml for Controller dependency refresh (${stamp})`);
+
+  if (autoGitPush !== true) {
+    return fail(
+      'Dependency refresh stamped collections/requirements.yml, but automatic Git push is off. Publish the bootstrap repository, then refresh again so Controller can reinstall project dependencies.'
+    );
+  }
+
+  const repoUrl = data?.aap?.git_url || data?.git?.url;
+  const branch = data?.aap?.git_branch || data?.git?.branch || 'main';
+  const pushed = await gitCommitAndPush({
+    repoDir,
+    repoUrl,
+    branch,
+    pathsToAdd: ['collections/requirements.yml'],
+    commitMessage: 'Refresh Controller project dependencies',
+    token: gitToken,
+    scmTool,
+    gitUsername: data?.git?.username || '',
+    gitSkipTlsVerify
+  });
+  if (!pushed.ok) {
+    return fail(pushed.error || 'Git commit/push of the dependency refresh stamp failed.');
+  }
+
+  const lookup = await fetchControllerProjectScm(data);
+  if (!lookup.ok || !lookup.project?.id) {
+    return fail(lookup.reason || 'Controller project lookup failed.');
+  }
+
+  const start = await controllerHttpRequest(data, {
+    method: 'POST',
+    path: `/api/controller/v2/projects/${lookup.project.id}/update/`,
+    body: {},
+    timeoutMs: 30000
+  });
+  if (start.status >= 300) {
+    return fail(`Controller project update refused (HTTP ${start.status}).`);
+  }
+  const updateId = start.body?.id || start.body?.project_update;
+  if (!updateId) {
+    return fail('Controller did not return a project update id.');
+  }
+  event(`Controller project dependency refresh started update=${updateId} project=${lookup.project.name}`);
+
+  const update = await waitForControllerProjectUpdate(data, updateId);
+  const stdout = await fetchControllerProjectUpdateStdout(data, updateId);
+  const interpreted = interpretProjectUpdateStdout(stdout);
+  const updateOk = String(update?.status || '') === 'successful';
+  if (!updateOk) {
+    return fail(
+      `Controller project update ${updateId} finished with status ${update?.status || 'unknown'}.`,
+      { updateId, skipped: interpreted.skipped, installed: interpreted.installed }
+    );
+  }
+  if (interpreted.installed !== true) {
+    return fail(interpreted.reason, {
+      updateId,
+      skipped: interpreted.skipped,
+      installed: false
+    });
+  }
+
+  const outcome = {
+    requested: true,
+    ok: true,
+    reason,
+    collectionContentChanged: collectionContentChanged === true,
+    updateId,
+    installed: true,
+    skipped: false
+  };
+  return { ...outcome, recap: formatDependencyRefreshRecap(outcome) };
+}
+
 async function findProvisionVirtJobTemplate(data) {
   const {
     PROVISION_VIRT_JT_PLAYBOOK,
@@ -14629,6 +14828,7 @@ for generated_file in ('MANIFEST.json', 'FILES.json'):
     git_skip_tls_verify: gitSkipTlsVerify,
     git_controller_skip_tls_verify: data?.git?.controller_skip_tls_verify === true,
     git_vars_only: varsOnly,
+    git_refresh_controller_dependencies: data?.git?.refresh_controller_dependencies === true,
     scm_tool: scmTool,
     git_auth_mode: gitUsesBearerAuth ? 'bearer' : 'basic',
     aap_enabled: configureAap,
@@ -14869,6 +15069,67 @@ ansible-playbook \\
       event(`Generation note: ${msg}`);
     }
   }
+  const currentCollection = currentAdoCollectionIdentity();
+  const previousPublishedCollection = readLastPublishedAdoCollection();
+  const collectionContentChanged = hubPublishRequested === true
+    && code === 0
+    && sameVersionCollectionChanged({
+      previous: previousPublishedCollection,
+      current: currentCollection
+    });
+  let dependencyRefresh = {
+    requested: false,
+    ok: true,
+    reason: data?.aap?.enabled === false ? 'without-aap' : 'not-requested',
+    recap: formatDependencyRefreshRecap({
+      requested: false,
+      reason: data?.aap?.enabled === false ? 'without-aap' : 'not-requested'
+    })
+  };
+  if (code === 0 && !simulationRequested && !generateOnlyRequested && !applyOnlyRequested) {
+    try {
+      dependencyRefresh = await runControllerDependencyRefresh({
+        data,
+        repoDir,
+        autoGitPush,
+        gitToken,
+        scmTool,
+        gitSkipTlsVerify,
+        collectionContentChanged
+      });
+    } catch (err) {
+      dependencyRefresh = {
+        requested: shouldRefreshControllerDependencies(data, { collectionContentChanged }),
+        ok: false,
+        reason: refreshDecisionReason(data, { collectionContentChanged }),
+        error: err.message,
+        recap: formatDependencyRefreshRecap({
+          requested: shouldRefreshControllerDependencies(data, { collectionContentChanged }),
+          ok: false,
+          error: err.message
+        })
+      };
+    }
+    event(dependencyRefresh.recap);
+    append(`\n=== Controller project dependency refresh ===\n${dependencyRefresh.recap}\n`);
+  } else if (simulationRequested || generateOnlyRequested || applyOnlyRequested) {
+    dependencyRefresh = {
+      requested: false,
+      ok: true,
+      reason: applyOnlyRequested ? 'apply-only' : (simulationRequested ? 'simulation' : 'generate-only'),
+      recap: applyOnlyRequested
+        ? 'Controller project dependency refresh: skipped (Apply AAP Configuration does not publish Git)'
+        : 'Controller project dependency refresh: skipped (local generation only)'
+    };
+  }
+  if (hubPublishRequested && code === 0 && currentCollection) {
+    try {
+      writeLastPublishedAdoCollection(currentCollection);
+    } catch (err) {
+      event(`Warning: could not record published ADO collection identity: ${err.message}`);
+    }
+  }
+
   let bootstrapRecap = buildBootstrapRecap(
     data,
     repoDir,
@@ -14876,6 +15137,7 @@ ansible-playbook \\
     runtimeMs,
     generationCompleteness
   );
+  bootstrapRecap = `${bootstrapRecap || ''}${dependencyRefresh.recap}\n`;
   if (simulationRequested) {
     const simBanner = [
       '',
@@ -14969,9 +15231,10 @@ ansible-playbook \\
     });
   }
 
+  const refreshFailed = dependencyRefresh?.requested === true && dependencyRefresh?.ok !== true;
   latestDebug.result = withRunCorrelation({
-    status: code === 0 ? 'complete' : 'failed',
-    exitCode: code,
+    status: (code === 0 && !refreshFailed) ? 'complete' : 'failed',
+    exitCode: refreshFailed && code === 0 ? 2 : code,
     mode: resultMode,
     label: resultLabel,
     simulation: simulationRequested,
@@ -14987,7 +15250,8 @@ ansible-playbook \\
     controllerApplied: applyOnlyRequested ? code === 0 : false,
     controllerProjectSynced: false,
     jobsLaunched: false,
-    gitPushed: Boolean(autoGitPush && code === 0 && !simulationRequested && !generateOnlyRequested && !applyOnlyRequested),
+    gitPushed: Boolean(autoGitPush && code === 0 && !simulationRequested && !generateOnlyRequested && !applyOnlyRequested)
+      || Boolean(dependencyRefresh?.ok === true && dependencyRefresh?.requested === true),
     generationArtifactId: generationArtifact?.id || null,
     generationFingerprint: generationArtifact?.fingerprint || null,
     scaffoldingFlags: {
@@ -15018,12 +15282,16 @@ ansible-playbook \\
     gitSkipTlsVerify,
     encryptVaultFiles,
     bootstrapRecap,
+    dependencyRefresh,
     generationCompleteness,
     generationComplete: generationCompleteness?.ok !== false,
     ...(gatewayAuthOutcome.outcome !== 'not-requested'
       ? { gatewayAuth: { outcome: gatewayAuthOutcome.outcome, task: gatewayAuthOutcome.task, message: gatewayAuthOutcome.message } }
       : {}),
-    gitTokenProvided: Boolean(gitToken)
+    gitTokenProvided: Boolean(gitToken),
+    ...(refreshFailed
+      ? { error: dependencyRefresh.error || 'Controller project dependency refresh failed.' }
+      : {})
   });
   persistLatestResultToDisk();
 

@@ -15,7 +15,8 @@ const RHBK_AUTO_CLIENT_IDS_BY_SOURCE = {
   quay: ['quay'],
   minio: ['minio'],
   gitlab: ['gitlab'],
-  dev_hub: ['rhdh']
+  dev_hub: ['rhdh'],
+  aap: ['aap-gateway']
 };
 
 /**
@@ -47,6 +48,9 @@ export function rhbkClientPresetSource(row) {
 export function rhbkOidcPresetShouldAutoAdd(preset, copy) {
   const source = String(preset?.client?.source || preset?.key || '').trim().toLowerCase();
   if (RHBK_OIDC_PRESETS_WITHOUT_PROVISION.has(source)) return false;
+  // Dropdown availability is not authorization. OpenShift/AAP presets set
+  // autoAdd false until that platform's OIDC integration is selected.
+  if (preset && preset.autoAdd === false) return false;
   if (source === 'grafana' && copy && grafanaOidcIsExplicitlyDisabled(copy)) return false;
   return true;
 }
@@ -187,6 +191,16 @@ export function applyRhbkOidcClientPreset(copy, presetClient, options = {}) {
     delete copy.component_config.dev_hub.oidc_client_id;
   }
 
+  if (presetClient.source === 'aap') {
+    if (!copy.aap) copy.aap = {};
+    if (!copy.aap.auth) copy.aap.auth = {};
+    if (!copy.aap.auth.keycloak_oidc) copy.aap.auth.keycloak_oidc = {};
+    // Mirror the client ID only. Do not enable AAP Keycloak OIDC from Add Client.
+    if (!String(copy.aap.auth.keycloak_oidc.key || '').trim()) {
+      copy.aap.auth.keycloak_oidc.key = presetClient.id;
+    }
+  }
+
   return copy;
 }
 
@@ -201,7 +215,8 @@ const APP_CLIENT_ID_MIRRORS = [
   ['component_config', 'quay', 'oidc_client_id'],
   ['component_config', 'minio', 'oidc_client_id'],
   ['component_config', 'dev_hub', 'keycloak_client_id'],
-  ['component_config', 'dev_hub', 'oidc_client_id']
+  ['component_config', 'dev_hub', 'oidc_client_id'],
+  ['aap', 'auth', 'keycloak_oidc', 'key']
 ];
 
 const clientIdOf = row => String(row?.id || '').trim();

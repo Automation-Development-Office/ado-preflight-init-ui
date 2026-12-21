@@ -7,7 +7,11 @@ import {
   buildBootstrapExecutionPlan,
   resolveLiveBootstrapFlags
 } from '../src/bootstrapExecutionPlan.mjs';
-import { buildReviewPlanView } from '../src/reviewPlanView.mjs';
+import {
+  buildReviewPlanView,
+  resolveReviewGitProvider,
+  sanitizeReviewGitUrl
+} from '../src/reviewPlanView.mjs';
 
 function base(overrides = {}) {
   return {
@@ -163,5 +167,167 @@ describe('review plan view (presentation only)', () => {
     assert.equal(view.execution.hubPushEe, true);
     assert.equal(view.execution.hubImageName, 'ado-ee');
     assert.equal(view.execution.hubControllerEeName, 'DEV-ee');
+    assert.equal(view.environment.executionMode, 'Using AAP');
+  });
+
+  it('Environment summary reflects Using AAP, Without AAP, connectivity, and TLS', () => {
+    const withoutAap = buildReviewPlanView({
+      data: base({
+        environment: 'DEV',
+        domain: 'dev.example.com',
+        deployment_mode: 'connected',
+        aap: { enabled: false, vault_password: 'vault-test', skip_tls_verify: false },
+        openshift: { skip_tls_verify: false },
+        git: { auto_push: false, skip_tls_verify: false }
+      })
+    });
+    assert.equal(withoutAap.environment.executionMode, 'Without AAP');
+    assert.equal(withoutAap.environment.environmentType, 'DEV');
+    assert.equal(withoutAap.environment.connectivity, 'Connected');
+    assert.equal(withoutAap.environment.globalTlsBypass, 'Disabled');
+    assert.equal(withoutAap.environment.domain, 'dev.example.com');
+
+    const usingAap = buildReviewPlanView({
+      data: base({
+        environment: 'prod',
+        deployment_mode: 'disconnected',
+        aap: {
+          enabled: true,
+          hostname: 'https://aap.example/',
+          organization: 'DEV',
+          vault_password: 'vault-test',
+          skip_tls_verify: true
+        },
+        openshift: { skip_tls_verify: true },
+        git: { auto_push: false, skip_tls_verify: true }
+      })
+    });
+    assert.equal(usingAap.environment.executionMode, 'Using AAP');
+    assert.equal(usingAap.environment.connectivity, 'Disconnected (Air-gapped)');
+    assert.equal(usingAap.environment.globalTlsBypass, 'Enabled');
+    assert.equal(usingAap.execution.organization, 'DEV');
+  });
+
+  it('Git summary uses configured provider, sanitizes URLs, and shows enabled and disabled options', () => {
+    const data = base({
+      scm_tool: 'gitlab',
+      aap: {
+        enabled: true,
+        hostname: 'https://aap.example/',
+        organization: 'DEV',
+        vault_password: 'vault-test',
+        git_url: 'https://oauth2:glpat-SECRET@gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git',
+        git_branch: 'summit-connect'
+      },
+      git: {
+        auto_push: true,
+        skip_tls_verify: true,
+        controller_skip_tls_verify: false,
+        token: 'glpat-SECRET',
+        overrides: {
+          group_vars_current_env: false,
+          job_and_workflow_templates: false,
+          all: false
+        }
+      }
+    });
+    const view = buildReviewPlanView({ data });
+    assert.equal(view.git.provider, 'GitLab');
+    assert.equal(view.git.branch, 'summit-connect');
+    assert.equal(view.git.autoPush, 'Enabled');
+    assert.equal(view.git.skipPreflightTls, 'Enabled');
+    assert.equal(view.git.controllerTlsBypass, 'Disabled');
+    assert.equal(view.git.replaceEnvironmentVariables, 'Disabled');
+    assert.equal(view.git.replaceJobTemplates, 'Disabled');
+    assert.equal(view.git.replaceAll, 'Disabled');
+    assert.equal(view.git.refreshControllerDependencies, 'Disabled');
+    assert.equal(
+      view.git.url,
+      'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git'
+    );
+    assert.ok(!JSON.stringify(view.git).includes('glpat-SECRET'));
+    assert.ok(!JSON.stringify(view.git).includes('oauth2:'));
+  });
+
+  it('Full replacement marks subordinate Git replace options as Included', () => {
+    const view = buildReviewPlanView({
+      data: base({
+        git: {
+          auto_push: false,
+          skip_tls_verify: false,
+          overwrite_generated: true,
+          overrides: {
+            all: true,
+            group_vars_current_env: true,
+            job_and_workflow_templates: true
+          }
+        }
+      })
+    });
+    assert.equal(view.git.replaceAllEnabled, true);
+    assert.equal(view.git.replaceAll, 'Enabled');
+    assert.equal(view.git.replaceEnvironmentVariables, 'Included');
+    assert.equal(view.git.replaceJobTemplates, 'Included');
+    assert.match(view.git.replaceAllWarning, /Destructive re-clone/);
+  });
+
+  it('Individual replacement settings stay Enabled or Disabled when full replacement is off', () => {
+    const view = buildReviewPlanView({
+      data: base({
+        git: {
+          auto_push: false,
+          overrides: {
+            all: false,
+            group_vars_current_env: true,
+            job_and_workflow_templates: false
+          }
+        }
+      })
+    });
+    assert.equal(view.git.replaceAllEnabled, false);
+    assert.equal(view.git.replaceEnvironmentVariables, 'Enabled');
+    assert.equal(view.git.replaceJobTemplates, 'Disabled');
+  });
+});
+
+describe('review Git provider detection', () => {
+  it('prefers the configured provider, including self-hosted GitLab URLs', () => {
+    assert.equal(
+      resolveReviewGitProvider(
+        { scm_tool: 'gitlab' },
+        'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git'
+      ).label,
+      'GitLab'
+    );
+    assert.equal(
+      resolveReviewGitProvider({ scm_tool: 'github' }, 'https://git.example/repo.git').label,
+      'GitHub'
+    );
+    assert.equal(resolveReviewGitProvider({ scm_tool: 'azure_repos' }, '').label, 'Azure DevOps');
+  });
+
+  it('detects provider from hostname and falls back to Generic Git', () => {
+    assert.equal(
+      resolveReviewGitProvider({}, 'https://gitlab-git.apps.ocp.prod.rhlab/group/repo.git').label,
+      'GitLab'
+    );
+    assert.equal(resolveReviewGitProvider({}, 'https://github.com/org/repo.git').label, 'GitHub');
+    assert.equal(resolveReviewGitProvider({}, 'https://bitbucket.org/org/repo.git').label, 'Bitbucket');
+    assert.equal(
+      resolveReviewGitProvider({}, 'https://dev.azure.com/org/project/_git/repo').label,
+      'Azure DevOps'
+    );
+    assert.equal(resolveReviewGitProvider({}, 'https://git.example.lab/org/repo.git').label, 'Generic Git');
+  });
+
+  it('strips credential-bearing repository URLs', () => {
+    assert.equal(
+      sanitizeReviewGitUrl('https://user:token@git.example/repo.git'),
+      'https://git.example/repo.git'
+    );
+    assert.equal(
+      sanitizeReviewGitUrl('https://git.example/repo.git?private_token=abc'),
+      'https://git.example/repo.git'
+    );
   });
 });

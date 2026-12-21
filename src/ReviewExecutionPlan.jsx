@@ -49,9 +49,13 @@ function KvRow({ label, value, href, tone, hint }) {
   );
 }
 
-function Tile({ icon, title, children, testId }) {
+function Tile({ icon, title, children, testId, wide }) {
   return (
-    <section className="ado-review-tile" data-testid={testId} aria-label={title}>
+    <section
+      className={`ado-review-tile${wide ? ' is-wide' : ''}`}
+      data-testid={testId}
+      aria-label={title}
+    >
       <div className="ado-review-tile-head">
         <span className="ado-review-tile-head-icon" aria-hidden>{icon}</span>
         <span>{title}</span>
@@ -76,6 +80,7 @@ export default function ReviewExecutionPlan({ view }) {
   const {
     header,
     selection,
+    environment,
     execution,
     git,
     resolvedFlags,
@@ -103,7 +108,43 @@ export default function ReviewExecutionPlan({ view }) {
       </div>
 
       <div className="ado-review-plan-grid">
-        <Tile icon={<CubesIcon />} title="Selection" testId="review-tile-selection">
+        <Tile icon={<CogIcon />} title="Environment & Execution" testId="review-tile-execution" wide>
+          <div className="ado-review-kv is-summary">
+            <KvRow label="Execution mode" value={environment?.executionMode || execution?.executionMode} />
+            <KvRow label="Environment type" value={environment?.environmentType} />
+            <KvRow label="Connectivity" value={environment?.connectivity} />
+            <KvRow label="Global TLS bypass" value={environment?.globalTlsBypass} />
+            {environment?.domain ? (
+              <KvRow label="Domain" value={environment.domain} />
+            ) : null}
+            {environment?.additionalEnvironments ? (
+              <KvRow label="Additional environments" value={environment.additionalEnvironments} />
+            ) : null}
+            {environment?.generateAdditionalGroupVars ? (
+              <KvRow
+                label="Generate group_vars for additional environments"
+                value={environment.generateAdditionalGroupVars}
+              />
+            ) : null}
+            <KvRow label="Bootstrap scope" value={execution?.bootstrapScope} />
+            <KvRow label="Playbook execution" value={execution?.playbookExecution} />
+            <KvRow label="Controller apply" value={execution?.controllerApply} />
+            {execution?.organization ? (
+              <KvRow label="AAP organization" value={execution.organization} />
+            ) : null}
+            {execution?.executionEnvironment ? (
+              <KvRow label="Execution Environment" value={execution.executionEnvironment} />
+            ) : null}
+            {execution?.hubPushEe ? (
+              <>
+                <KvRow label="Hub image name" value={execution.hubImageName} />
+                <KvRow label="Hub Controller EE name" value={execution.hubControllerEeName} />
+              </>
+            ) : null}
+          </div>
+        </Tile>
+
+        <Tile icon={<CubesIcon />} title="Platform Selection" testId="review-tile-selection" wide>
           {selection?.chips?.length ? (
             <div className="ado-review-chips">
               {selection.chips.map((chip) => (
@@ -127,45 +168,58 @@ export default function ReviewExecutionPlan({ view }) {
           )}
         </Tile>
 
-        <Tile icon={<FlagIcon />} title="Resolved Flags" testId="review-tile-flags">
-          <table className="ado-review-flag-table">
-            <tbody>
-              {(resolvedFlags || []).map((row) => (
-                <tr key={row.key}>
-                  <th scope="row">{row.key}</th>
-                  <td>
-                    <span className={`ado-review-pill is-${row.tone}`}>{row.label}</span>
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </Tile>
-
-        <Tile icon={<CogIcon />} title="Execution" testId="review-tile-execution">
-          <div className="ado-review-kv">
-            <KvRow label="Execution mode" value={execution?.executionMode} />
-            <KvRow label="Bootstrap scope" value={execution?.bootstrapScope} />
-            <KvRow label="Playbook execution" value={execution?.playbookExecution} />
-            <KvRow label="Controller apply" value={execution?.controllerApply} />
-            {execution?.organization ? (
-              <KvRow label="AAP organization" value={execution.organization} />
+        <Tile icon={<CodeBranchIcon />} title="Git Publishing" testId="review-tile-git" wide>
+          <div className="ado-review-kv is-summary">
+            <KvRow label="Git provider" value={git?.provider || 'Generic Git'} />
+            <KvRow label="Branch" value={git?.branch} />
+            <KvRow
+              label="Automatic Git push"
+              value={git?.autoPush || git?.statusLabel}
+              tone={git?.enabled ? 'success' : 'neutral'}
+            />
+            <KvRow label="Skip Preflight Git TLS verification" value={git?.skipPreflightTls} />
+            {git?.controllerTlsBypass ? (
+              <KvRow
+                label="Controller-wide Git TLS bypass"
+                value={git.controllerTlsBypass}
+              />
             ) : null}
-            {execution?.executionEnvironment ? (
-              <KvRow label="Execution Environment" value={execution.executionEnvironment} />
-            ) : null}
-            {execution?.hubPushEe ? (
-              <>
-                <KvRow label="Hub image name" value={execution.hubImageName} />
-                <KvRow label="Hub Controller EE name" value={execution.hubControllerEeName} />
-              </>
-            ) : null}
+            <KvRow
+              label="Replace environment variables"
+              value={git?.replaceEnvironmentVariables}
+            />
+            <KvRow
+              label="Replace job templates and workflows"
+              value={git?.replaceJobTemplates}
+            />
+            <KvRow
+              label="Refresh Controller project dependencies"
+              value={git?.refreshControllerDependencies}
+            />
+            <KvRow
+              label="Repository"
+              value={git?.url}
+              href={git?.urlConfigured ? git.url : null}
+              tone={git?.urlConfigured ? 'info' : (git?.enabled ? 'warning' : 'neutral')}
+            />
           </div>
+          {git?.replaceAllEnabled ? (
+            <div className="ado-review-git-replace-all" data-testid="review-git-replace-all">
+              <div className="ado-review-git-replace-all-title">
+                Replace all generated content — Enabled
+              </div>
+              <div>{git.replaceAllWarning}</div>
+            </div>
+          ) : (
+            <div className="ado-review-kv is-summary" style={{ marginTop: 8 }}>
+              <KvRow label="Replace all generated content" value={git?.replaceAll || 'Disabled'} />
+            </div>
+          )}
         </Tile>
 
         {rhbkPlan?.applicable ? (
-          <Tile icon={<CubesIcon />} title="RHBK execution plan" testId="review-tile-rhbk">
-            <p className="ado-review-empty" style={{ marginBottom: 8 }} data-testid="rhbk-plan-headline">
+          <Tile icon={<CubesIcon />} title="RHBK Execution Plan" testId="review-tile-rhbk" wide>
+            <p className="ado-review-empty" style={{ marginBottom: 4 }} data-testid="rhbk-plan-headline">
               {rhbkPlan.headline}
             </p>
             {rhbkPlan.orchestrator?.label ? (
@@ -184,7 +238,7 @@ export default function ReviewExecutionPlan({ view }) {
             <ol className="ado-review-rhbk-steps" data-testid="rhbk-plan-steps">
               {(rhbkPlan.steps || []).map((step) => (
                 <li key={step.option} data-testid={`rhbk-plan-step-${step.option}`}>
-                  <strong>{step.index}. {step.title}</strong>
+                  <strong>{step.title}</strong>
                   {step.detail ? (
                     <div className="ado-review-hint">{step.detail}</div>
                   ) : null}
@@ -197,7 +251,7 @@ export default function ReviewExecutionPlan({ view }) {
               ))}
             </ol>
             {rhbkPlan.willNotExecuteLabel ? (
-              <div className="ado-review-kv" style={{ marginTop: 12 }}>
+              <div className="ado-review-kv" style={{ marginTop: 10 }}>
                 <KvRow
                   label="Unselected operations"
                   value={rhbkPlan.willNotExecuteLabel}
@@ -207,6 +261,21 @@ export default function ReviewExecutionPlan({ view }) {
             ) : null}
           </Tile>
         ) : null}
+
+        <Tile icon={<FlagIcon />} title="Resolved Flags" testId="review-tile-flags">
+          <table className="ado-review-flag-table">
+            <tbody>
+              {(resolvedFlags || []).map((row) => (
+                <tr key={row.key}>
+                  <th scope="row">{row.key}</th>
+                  <td>
+                    <span className={`ado-review-pill is-${row.tone}`}>{row.label}</span>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </Tile>
 
         <Tile
           icon={platforms?.length === 1 ? platformIcon(platforms[0].id) : <CloudIcon />}
@@ -238,28 +307,6 @@ export default function ReviewExecutionPlan({ view }) {
               ))}
             </div>
           )}
-        </Tile>
-
-        <Tile icon={<CodeBranchIcon />} title="Git Publishing" testId="review-tile-git">
-          <div className="ado-review-kv">
-            <KvRow
-              label="Git publishing"
-              value={git?.statusLabel}
-              tone={git?.enabled ? 'success' : 'neutral'}
-              hint={git?.hint}
-            />
-            <KvRow
-              label="Repository"
-              value={git?.url}
-              href={git?.urlConfigured ? git.url : null}
-              tone={git?.urlConfigured ? 'info' : (git?.enabled ? 'warning' : 'neutral')}
-            />
-            <KvRow
-              label="Branch"
-              value={git?.branch}
-              tone={git?.branchConfigured ? 'info' : 'neutral'}
-            />
-          </div>
         </Tile>
 
         <Tile icon={<LockIcon />} title="Security" testId="review-tile-security">

@@ -118,14 +118,11 @@ import {
   applyRhbkOidcClientPreset,
   autoAddRhbkClientPresets,
   formatRhbkClientErrors,
-  rhbkOidcPresetShouldAutoAdd,
   normalizeDevHubClientFields,
   openShiftVerifySsl,
-  openshiftOauthRedirectUri,
   removeRhbkClientAt,
   resolveOpenShiftOauthSettings,
   resolveOpenShiftOidcClientId,
-  resolveOpenShiftOidcIdpName,
   rhbkClientIsManaged,
   rhbkShowsExistingConnection,
   rhbkShowsInstall,
@@ -138,6 +135,10 @@ import {
   validateOpenShiftOauthSettings,
   validateRhbkClientReferences
 } from './rhbkClients.mjs';
+import {
+  buildRhbkOidcClientPresets,
+  rhbkOidcPresetAlreadyAdded
+} from './rhbkOidcClientPresets.mjs';
 import { rhbkDbCredentialStatus } from './rhbkDbCredentials.mjs';
 import {
   GIT_FORM_DEFAULTS,
@@ -869,11 +870,6 @@ function resolveHubHostnameFromAap(aap = {}, { honorManual = true } = {}) {
   return controllerHost;
 }
 
-function httpsOriginFromHost(value) {
-  const host = hostnameFromUrl(value);
-  return host ? `https://${host}` : '';
-}
-
 function deriveAppsDomainFromInfrastructure(domain) {
   return appsDomainFromInfrastructure(domain);
 }
@@ -1125,192 +1121,6 @@ function isComponentSelectedInForm(source, name) {
   if (components.includes('all') || components.includes(name)) return true;
   const apps = source?.component_apps || {};
   return Object.values(apps).some(list => Array.isArray(list) && list.includes(name));
-}
-
-function resolveComponentHostname(source, component) {
-  const cfg = source?.component_config?.[component] || {};
-  if (component === 'bookstack') {
-    return hostnameFromUrl(cfg.route_host || cfg.hostname);
-  }
-  if (component === 'minio') {
-    return hostnameFromUrl(cfg.console_hostname || cfg.hostname);
-  }
-  if (component === 'aap') {
-    return hostnameFromUrl(source?.aap?.hostname || cfg.hostname);
-  }
-  return hostnameFromUrl(cfg.hostname);
-}
-
-function rhbkEnvClientLabel(env, product) {
-  const e = String(env || '').trim().toLowerCase();
-  const suffix = e === 'dev' ? 'Dev' : e === 'prod' ? 'Prod' : (e ? e.charAt(0).toUpperCase() + e.slice(1) : 'Lab');
-  return `${product}${suffix}`;
-}
-
-/**
- * Build Keycloak OIDC client presets only for apps explicitly selected on this
- * form. Leftover hostnames in component_config (import / prior Bootstrap) must
- * not auto-offer a client. OpenShift requires the oauth_rhbk option — platform
- * API/apps domain alone is not enough. GitLab is omitted: no GitLab OIDC role
- * consumes a Keycloak client.
- */
-function buildRhbkOidcClientPresets(source) {
-  const env = source?.environment || '';
-  const apps = resolveAppsDomain(source);
-  const presets = [];
-  const openShiftOidcSelected = isComponentSelectedInForm(source, 'openshift')
-    && Array.isArray(source?.component_options?.openshift)
-    && source.component_options.openshift.includes('oauth_rhbk');
-
-  if (apps && openShiftOidcSelected) {
-    const oauthHost = `oauth-openshift.${apps}`;
-    const oauthOrigin = `https://${oauthHost}`;
-    const label = rhbkEnvClientLabel(env, 'Openshift');
-    presets.push({
-      key: 'openshift',
-      label: 'OpenShift',
-      hint: oauthHost,
-      client: {
-        id: label,
-        name: label,
-        redirect_uris: openshiftOauthRedirectUri(apps, resolveOpenShiftOidcIdpName(source)),
-        web_origins: oauthOrigin,
-        source: 'openshift'
-      }
-    });
-  }
-
-  const routeDefaults = {
-    grafana: apps ? `grafana.${apps}` : '',
-    bookstack: apps ? `bookstack.${apps}` : '',
-    netbox: apps ? `netbox-netbox.${apps}` : '',
-    quay: apps ? `quay.${apps}` : '',
-    minio: apps ? `minio-console-minio.${apps}` : ''
-  };
-
-  if (isComponentSelectedInForm(source, 'grafana')) {
-    const grafanaHost = resolveComponentHostname(source, 'grafana') || routeDefaults.grafana;
-    if (grafanaHost) {
-      const origin = httpsOriginFromHost(grafanaHost);
-      presets.push({
-        key: 'grafana',
-        label: 'Grafana',
-        hint: grafanaHost,
-        client: {
-          id: 'grafana-client',
-          name: rhbkEnvClientLabel(env, 'Grafana'),
-          redirect_uris: `${origin}/login/generic_oauth,${origin}/*`,
-          web_origins: origin,
-          source: 'grafana'
-        }
-      });
-    }
-  }
-
-  if (isComponentSelectedInForm(source, 'bookstack')) {
-    const bookstackHost = resolveComponentHostname(source, 'bookstack') || routeDefaults.bookstack;
-    if (bookstackHost) {
-      const origin = httpsOriginFromHost(bookstackHost);
-      presets.push({
-        key: 'bookstack',
-        label: 'BookStack',
-        hint: bookstackHost,
-        client: {
-          id: 'bookstack',
-          name: rhbkEnvClientLabel(env, 'BookStack'),
-          redirect_uris: `${origin}/login/service`,
-          web_origins: origin,
-          source: 'bookstack'
-        }
-      });
-    }
-  }
-
-  if (isComponentSelectedInForm(source, 'netbox')) {
-    const netboxHost = resolveComponentHostname(source, 'netbox') || routeDefaults.netbox;
-    if (netboxHost) {
-      const origin = httpsOriginFromHost(netboxHost);
-      presets.push({
-        key: 'netbox',
-        label: 'NetBox',
-        hint: netboxHost,
-        client: {
-          id: 'netbox',
-          name: rhbkEnvClientLabel(env, 'NetBox'),
-          redirect_uris: `${origin}/oauth/complete/oidc/`,
-          web_origins: origin,
-          source: 'netbox'
-        }
-      });
-    }
-  }
-
-  if (isComponentSelectedInForm(source, 'quay')) {
-    const quayHost = resolveComponentHostname(source, 'quay') || routeDefaults.quay;
-    if (quayHost) {
-      const origin = httpsOriginFromHost(quayHost);
-      presets.push({
-        key: 'quay',
-        label: 'Quay',
-        hint: quayHost,
-        client: {
-          id: 'quay',
-          name: rhbkEnvClientLabel(env, 'Quay'),
-          redirect_uris: [
-            `${origin}/oauth2/keycloak/callback`,
-            `${origin}/oauth2/keycloak/callback/attach`,
-            `${origin}/oauth2/keycloak/callback/cli`
-          ].join(','),
-          web_origins: origin,
-          source: 'quay'
-        }
-      });
-    }
-  }
-
-  if (isComponentSelectedInForm(source, 'minio')) {
-    const minioHost = resolveComponentHostname(source, 'minio') || routeDefaults.minio;
-    if (minioHost) {
-      const origin = httpsOriginFromHost(minioHost);
-      presets.push({
-        key: 'minio',
-        label: 'MinIO console',
-        hint: minioHost,
-        client: {
-          id: 'minio',
-          name: rhbkEnvClientLabel(env, 'MinIO'),
-          redirect_uris: `${origin}/oauth_callback,${origin}/*`,
-          web_origins: origin,
-          source: 'minio'
-        }
-      });
-    }
-  }
-
-  if (isComponentSelectedInForm(source, 'dev_hub')) {
-    const instance = String(
-      source?.component_config?.dev_hub?.instance_name || 'chad-lab'
-    ).trim() || 'chad-lab';
-    const hubHost = resolveComponentHostname(source, 'dev_hub')
-      || (apps ? `backstage-${instance}-rhdh.${apps}` : '');
-    if (hubHost) {
-      const origin = httpsOriginFromHost(hubHost);
-      presets.push({
-        key: 'dev_hub',
-        label: 'Developer Hub',
-        hint: hubHost,
-        client: {
-          id: 'rhdh',
-          name: rhbkEnvClientLabel(env, 'Developer Hub'),
-          redirect_uris: `${origin}/api/auth/oidc/handler/frame,${origin}/*`,
-          web_origins: origin,
-          source: 'dev_hub'
-        }
-      });
-    }
-  }
-
-  return presets;
 }
 
 function syncDevHubGitlabTokenFromGit(source, { force = false } = {}) {
@@ -2264,6 +2074,8 @@ const defaults = {
       job_and_workflow_templates: false,
       all: false
     },
+    // Using AAP only. Forces Controller to reinstall project collections/roles.
+    refresh_controller_dependencies: false,
     // When true: only refresh group_vars (vars/vault) + optional git push.
     // Skips playbook regeneration and Controller org/project/JT/workflow apply.
     vars_only: false,
@@ -6228,7 +6040,14 @@ function App() {
     data.component_config?.bookstack?.hostname,
     data.component_config?.bookstack?.route_host,
     data.component_config?.dev_hub?.hostname,
-    data.openshift?.oauth_rhbk?.idp_name
+    data.openshift?.oauth_rhbk?.idp_name,
+    data.environment,
+    data.aap?.enabled,
+    data.aap?.hostname,
+    data.aap?.auth?.keycloak_oidc?.enabled,
+    data.aap?.auth?.keycloak_oidc?.key,
+    data.pre_installs?.install_aap,
+    data.component_config?.aap?.hostname
   ]);
 
   useEffect(() => {
@@ -7644,6 +7463,10 @@ function App() {
     // the incoming object so explicit false is kept and omitted keys keep
     // legacy import semantics (auto_push off, skip TLS on).
     merged.git = applyImportedGitFlags(merged.git, normalizedInput.git);
+    if (merged.git.refresh_controller_dependencies === undefined) {
+      merged.git.refresh_controller_dependencies = false;
+    }
+    merged.git.refresh_controller_dependencies = merged.git.refresh_controller_dependencies === true;
     // Same rule for the Install OpenShift release: an imported block that never had one keeps the
     // value it implied when it was saved. A release that is present, even an old one, is kept as is.
     if (normalizedInput.openshift?.agent_installer
@@ -7958,6 +7781,10 @@ function App() {
     };
     merged.git.overwrite_generated = merged.git.overrides.all === true;
     if (merged.git.vars_only === undefined) merged.git.vars_only = false;
+    if (merged.git.refresh_controller_dependencies === undefined) {
+      merged.git.refresh_controller_dependencies = false;
+    }
+    merged.git.refresh_controller_dependencies = merged.git.refresh_controller_dependencies === true;
     if (merged.git.username === undefined) merged.git.username = '';
     if (merged.additional_environments === undefined) merged.additional_environments = ['prod'];
     merged.additional_environments = parseAdditionalEnvironmentsList(merged.additional_environments);
@@ -14256,6 +14083,7 @@ replace: console=tty0`}</pre>
         <p><strong>Environment variables:</strong> remove and regenerate <code>group_vars/all/&lt;env&gt;</code> for the current Environment Type only.</p>
         <p><strong>Job and workflow templates:</strong> remove and regenerate <code>configs/job_templates</code> and <code>configs/workflows</code>.</p>
         <p><strong>All:</strong> re-clone from Git and wipe <code>group_vars</code>, <code>playbooks</code>, and <code>configs</code> before scaffolding.</p>
+        <p><strong>Refresh Controller project dependencies:</strong> Using AAP only. Changes the generated requirements stamp so Controller reinstalls project collections and roles instead of reusing a stale cache.</p>
       </>
     ),
     overrideGroupVarsEnv: (
@@ -14274,6 +14102,13 @@ replace: console=tty0`}</pre>
       <>
         <p>Re-clones the bootstrap repo from Git and removes all <code>group_vars</code>, <code>playbooks</code>, and <code>configs</code> before scaffolding.</p>
         <p>Equivalent to enabling both replace scopes plus a full wipe. Confirm before enabling.</p>
+      </>
+    ),
+    refreshControllerDependencies: (
+      <>
+        <p>Available only when Using AAP. Default is off.</p>
+        <p>Controller reuses installed collections while <code>collections/requirements.yml</code> is unchanged, even if Hub republished the same version with different files.</p>
+        <p>When enabled, Preflight stamps that requirements file, publishes it, syncs the configured project, and reports failure unless the sync log shows collection installation actually ran.</p>
       </>
     ),
     skipTlsVerify: (
@@ -15419,39 +15254,47 @@ replace: console=tty0`}</pre>
         const addPresetClient = preset => {
           setRhbkAddClientOpen(false);
           if (!preset?.client) return;
-          setData(prev => applyRhbkOidcClientPreset(
-            JSON.parse(JSON.stringify(prev)),
-            preset.client,
-            { origin: 'manual' }
-          ));
+          setData(prev => {
+            const copy = JSON.parse(JSON.stringify(prev));
+            if (rhbkOidcPresetAlreadyAdded(preset, copy.component_config?.rhbk?.clients)) {
+              return prev;
+            }
+            return applyRhbkOidcClientPreset(copy, preset.client, { origin: 'manual' });
+          });
         };
         const addAllPresets = () => {
           setRhbkAddClientOpen(false);
           setData(prev => {
             let copy = JSON.parse(JSON.stringify(prev));
             buildRhbkOidcClientPresets(copy).forEach(preset => {
-              if (!rhbkOidcPresetShouldAutoAdd(preset, copy)) return;
+              if (rhbkOidcPresetAlreadyAdded(preset, copy.component_config?.rhbk?.clients)) return;
               copy = applyRhbkOidcClientPreset(copy, preset.client, { origin: 'manual' });
             });
             return copy;
           });
         };
+        const platformPresets = presets.filter(preset => preset.kind === 'platform');
+        const componentPresets = presets.filter(preset => preset.kind !== 'platform');
+        const pendingPresets = presets.filter(preset => !rhbkOidcPresetAlreadyAdded(preset, clients));
         return (
           <Grid hasGutter>
             <GridItem span={12}>
               <p style={{ margin: 0, color: mutedTextColor, fontSize: '14px' }}>
-                Add Keycloak OIDC clients for apps you already selected. Only selected
-                apps auto-populate Create/manage. Leftover clients from an import or
-                earlier Bootstrap stay visible but Create/manage turns off until you
-                select that app again or toggle it yourself. Manual clients you add
-                are kept as-is. Hostnames come from OpenShift apps domain / Grafana /
-                BookStack / NetBox / Quay / MinIO / Dev Hub fields. GitLab is not added
+                Add Keycloak OIDC clients for platforms and apps you already selected.
+                Choosing a preset fills the client ID, redirect URIs, and web origins
+                from the current platform or component configuration. Selecting a
+                platform only lists its preset; it does not create or manage that
+                client until you add it or select that platform's OIDC integration.
+                Leftover clients from an import or earlier Bootstrap stay visible but
+                Create/manage turns off until you select that app again or toggle it
+                yourself. Manual clients you add are kept as-is. GitLab is not added
                 automatically: no GitLab OIDC role consumes a Keycloak client. Grafana
                 is not added automatically when Grafana OIDC is disabled. OpenShift
-                requires the OpenShift OIDC option and uses the exact callback /oauth2callback/&lt;IdP name&gt; (default Keycloak). Quay here is UI
-                login, not MinIO S3. Create/manage defaults to Yes (ADO creates or
-                updates the client). Set it to No to use an existing client with this
-                ID without create, update, or delete in Keycloak.
+                uses the exact callback /oauth2callback/&lt;IdP name&gt; (default Keycloak).
+                AAP uses the documented Gateway callback https://&lt;aap-host&gt;/*. Quay
+                here is UI login, not MinIO S3. Create/manage defaults to Yes (ADO
+                creates or updates the client). Set it to No to use an existing client
+                with this ID without create, update, or delete in Keycloak.
               </p>
             </GridItem>
             {rhbkClientReferenceErrors(data).length > 0 && (
@@ -15523,28 +15366,55 @@ replace: console=tty0`}</pre>
                 )}
               >
                 <DropdownList>
-                  <DropdownItem key="blank" onClick={() => { setRhbkAddClientOpen(false); addBlankClient(); }}>
-                    Blank client
-                  </DropdownItem>
-                  {presets.map(preset => (
-                    <DropdownItem
-                      key={preset.key}
-                      description={preset.hint}
-                      onClick={() => addPresetClient(preset)}
-                    >
-                      {preset.label}
+                  {platformPresets.length > 0 && (
+                    <DropdownItem key="hdr-platforms" isDisabled>
+                      Selected platforms
                     </DropdownItem>
-                  ))}
+                  )}
+                  {platformPresets.map(preset => {
+                    const alreadyAdded = rhbkOidcPresetAlreadyAdded(preset, clients);
+                    return (
+                      <DropdownItem
+                        key={preset.key}
+                        description={alreadyAdded ? 'Already added' : preset.hint}
+                        isDisabled={alreadyAdded}
+                        onClick={() => addPresetClient(preset)}
+                      >
+                        {preset.label}
+                      </DropdownItem>
+                    );
+                  })}
+                  {componentPresets.length > 0 && (
+                    <DropdownItem key="hdr-components" isDisabled>
+                      Selected components
+                    </DropdownItem>
+                  )}
+                  {componentPresets.map(preset => {
+                    const alreadyAdded = rhbkOidcPresetAlreadyAdded(preset, clients);
+                    return (
+                      <DropdownItem
+                        key={preset.key}
+                        description={alreadyAdded ? 'Already added' : preset.hint}
+                        isDisabled={alreadyAdded}
+                        onClick={() => addPresetClient(preset)}
+                      >
+                        {preset.label}
+                      </DropdownItem>
+                    );
+                  })}
                   {presets.length === 0 && (
                     <DropdownItem key="none" isDisabled>
-                      No selected apps with hostnames yet — set apps domain / select Grafana, BookStack, Quay, …
+                      No selected platforms or apps with hostnames yet
                     </DropdownItem>
                   )}
-                  {presets.length > 1 && (
+                  {pendingPresets.length > 1 && (
                     <DropdownItem key="all" onClick={addAllPresets}>
-                      Add all from form ({presets.length})
+                      Add all from form ({pendingPresets.length})
                     </DropdownItem>
                   )}
+                  <DropdownItem key="custom" onClick={() => { setRhbkAddClientOpen(false); addBlankClient(); }}>
+                    Custom Client
+                  </DropdownItem>
                 </DropdownList>
               </Dropdown>
               {presets.length > 0 && (
@@ -16615,6 +16485,31 @@ replace: console=tty0`}</pre>
                         {overrideDisabledReason}
                       </p>
                     )}
+                    <Checkbox
+                      id="git-refresh-controller-dependencies"
+                      label={labelWithHelp(
+                        'Refresh Controller project dependencies',
+                        gitHelp.refreshControllerDependencies
+                      )}
+                      isChecked={data.aap?.enabled !== false && (
+                        data.git?.refresh_controller_dependencies === true
+                        || data.git?.overrides?.all === true
+                      )}
+                      isDisabled={data.aap?.enabled === false || data.git?.overrides?.all === true}
+                      onChange={(_, v) => {
+                        setData(prev => {
+                          const copy = JSON.parse(JSON.stringify(prev));
+                          if (!copy.git) copy.git = {};
+                          copy.git.refresh_controller_dependencies = v === true;
+                          return copy;
+                        });
+                      }}
+                    />
+                    <p className="ado-git-advanced-note">
+                      Force Controller to reinstall project collection and role dependencies during synchronization, preventing stale cached content after collection updates.
+                      {data.aap?.enabled === false ? ' Not used when AAP is off.' : ''}
+                      {data.git?.overrides?.all === true ? ' Included because Replace all generated content is enabled.' : ''}
+                    </p>
                   </section>
                 </div>
               );

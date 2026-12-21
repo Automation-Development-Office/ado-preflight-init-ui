@@ -323,7 +323,7 @@ test('Install + Realm Without AAP auto-selects orchestration parent only', () =>
       {
         id: 'playbooks/rhbk/ado-realm-bootstrap.yml',
         playbook: 'playbooks/rhbk/ado-realm-bootstrap.yml',
-        title: 'ADO | RHBK 389ds Federation',
+        title: 'ADO | RHBK LDAP Federation',
         component: 'rhbk_federation',
         available: true,
         recommended: true
