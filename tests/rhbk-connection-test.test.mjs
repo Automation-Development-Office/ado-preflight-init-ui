@@ -62,6 +62,20 @@ test('connection fingerprints change when credentials or DNs change', () => {
     federation_bind_password: 'secret',
     federation_users_dn: 'cn=users,cn=accounts,dc=example,dc=com'
   }));
+  assert.notEqual(keycloak, rhbkKeycloakConnectionFingerprint({
+    hostname: 'keycloak.example.test',
+    realm: 'rhdev',
+    admin_user: 'admin',
+    admin_password: 'one',
+    skip_tls_verify: true
+  }));
+  assert.notEqual(ldap, rhbkLdapConnectionFingerprint({
+    federation_ldap_url: 'ldap://idm.example.test',
+    federation_bind_dn: 'cn=Directory Manager',
+    federation_bind_password: 'secret',
+    federation_users_dn: 'cn=users,cn=accounts,dc=example,dc=com',
+    federation_skip_tls_verify: true
+  }));
   assert.equal(rhbkConnectionStatusLabel({ busy: true }), 'Testing');
   assert.equal(rhbkConnectionStatusLabel({ status: 'success' }), 'Connected');
   assert.equal(rhbkConnectionStatusLabel({ status: 'error' }), 'Failed');
@@ -165,6 +179,9 @@ test('LDAP connection test binds and reads the Users DN without returning user d
   assert.equal(found.usersDnReadable, true);
   assert.equal(found.detectedVendor, 'freeipa');
   assert.match(found.summary, /Bind successful/);
+  const tlsRow = (found.rows || []).find((item) => item.id === 'tls');
+  assert.equal(tlsRow?.status, 'skipped');
+  assert.match(String(tlsRow?.detail || ''), /plain LDAP is not encrypted/);
   const payload = JSON.stringify(found);
   assert.equal(payload.includes('bind-secret'), false);
   assert.equal(payload.includes('uid='), false);

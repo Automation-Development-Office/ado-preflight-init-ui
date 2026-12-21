@@ -509,6 +509,11 @@ import { FeatureStatusBadge, DisabledAction } from './FeatureStatus.jsx';
 import { FEATURE_STATUS } from './featureStatus.mjs';
 import { applyGlobalSkipTls, buildTlsOverview } from './tlsOverview.mjs';
 import {
+  keycloakTlsMode,
+  ldapFederationTlsRequest,
+  parseLdapTransport
+} from './platformSkipTls.mjs';
+import {
   GIT_CONNECTION_STATUS,
   buildGitDiagnostics,
   gitConnectionHint,
@@ -2318,6 +2323,9 @@ const defaults = {
       federation_ldap_url: '',
       federation_bind_dn: '',
       federation_bind_password: '',
+      skip_tls_verify: false,
+      federation_skip_tls_verify: false,
+      federation_start_tls: false,
       group_mapper_name: '',
       group_mapper_claim: 'groups',
       ...rhbkDefaultComponentConfigPatch(),
@@ -2401,7 +2409,8 @@ const defaults = {
       ad_two_way: true,
       ad_configure_groups: true,
       ad_map_group: '',
-      ad_map_admins_group: ''
+      ad_map_admins_group: '',
+      skip_tls_verify: false
     },
     aap: {
       hostname: '',
@@ -3372,7 +3381,6 @@ function App() {
   const [storageClassDriverTab, setStorageClassDriverTab] = useState('nfs');
   const [activeCredentialConfigTab, setActiveCredentialConfigTab] = useState('vault');
   const [activeAapConfigTab, setActiveAapConfigTab] = useState('general');
-  const [wizardAapConfigTab, setWizardAapConfigTab] = useState('general');
   const [activeHubSubTab, setActiveHubSubTab] = useState('collections');
   const [hubCollectionInventory, setHubCollectionInventory] = useState({
     status: 'unchecked',
@@ -4494,6 +4502,30 @@ function App() {
               )}
             </GridItem>
           </Grid>
+          {authMode === 'platform' && (
+            <div style={{ marginTop: '16px' }}>
+              <Checkbox
+                id="aap-force-controller-collection-refresh"
+                data-testid="aap-force-controller-collection-refresh"
+                label={labelWithHelp(
+                  'Force Controller collection refresh',
+                  aapHelp.forceControllerCollectionRefresh
+                )}
+                isChecked={data.aap?.force_controller_collection_refresh === true}
+                isDisabled={data.aap?.enabled === false}
+                onChange={(_, v) => {
+                  setData(prev => {
+                    const copy = JSON.parse(JSON.stringify(prev));
+                    if (!copy.aap) copy.aap = {};
+                    if (!copy.git) copy.git = {};
+                    copy.aap.force_controller_collection_refresh = v === true;
+                    copy.git.refresh_controller_dependencies = v === true;
+                    return copy;
+                  });
+                }}
+              />
+            </div>
+          )}
         </div>
       </>
     );
@@ -5182,7 +5214,7 @@ function App() {
   const step4Accessible = isStep4Accessible(wizardData, { installOnly });
   const quickConfigure = quickAction === 'configure-aap';
   const configureAapTabs = ['general', 'license', 'hub', 'tools', 'galaxy', 'authentication', 'credentials'];
-  // Configure / Onboard / Install keep their full AAP tab sets. Wizard Step 3 reuses General + Hub.
+  // Configure / Onboard / Install keep their full AAP tab sets. Wizard Step 3 uses General only.
   const aapTabsForWorkspace = quickAction === 'configure-aap'
     ? configureAapTabs
     : quickAction === 'onboard-aap'
@@ -6721,10 +6753,10 @@ function App() {
         return next;
       });
     }
-    if (['hostname', 'realm', 'admin_user', 'admin_password'].includes(rhbkField)) {
+    if (['hostname', 'realm', 'admin_user', 'admin_password', 'skip_tls_verify'].includes(rhbkField)) {
       setRhbkKeycloakConnection({ busy: false, status: '', message: '', fingerprint: '' });
     }
-    if (['federation_ldap_url', 'federation_bind_dn', 'federation_bind_password', 'federation_users_dn'].includes(rhbkField)) {
+    if (['federation_ldap_url', 'federation_bind_dn', 'federation_bind_password', 'federation_users_dn', 'federation_skip_tls_verify', 'federation_start_tls'].includes(rhbkField)) {
       setRhbkLdapConnection({
         busy: false,
         status: '',
@@ -14510,7 +14542,9 @@ function App() {
     description: 'Optional description for the generated client scope.',
     federationName: 'Exact LDAP federation provider name in the realm. Default: LDAP. Group Mapping reuses this Federation name. LDAP Group Mapping is a separate option and does not create this provider.',
     federationProvider: 'Directory type used to choose LDAP attribute defaults. Generic LDAP or FreeIPA / IdM.',
-    ldapUrl: 'LDAP URL. Example: ldap://idm.example.com.',
+    ldapUrl: 'LDAP URL. Example: ldap://idm.example.com. Use ldaps:// for TLS, or enable StartTLS on ldap://.',
+    skipTls: 'Skip certificate verification for LDAPS or StartTLS. Plain ldap:// is not encrypted and is not treated as certificate-verified. Step 1 global Skip TLS sets this field; this checkbox still wins afterwards.',
+    startTls: 'Upgrade ldap:// to TLS with StartTLS. Leave off for plain LDAP. ldaps:// already uses TLS.',
     bindDn: 'Bind DN for LDAP lookups. Example: uid=svc-keycloak,cn=users,cn=accounts,dc=example,dc=com.',
     bindPassword: 'LDAP bind password. Stored in vault output.',
     usersDn: 'LDAP users DN. Example: cn=users,cn=accounts,dc=example,dc=com.',
@@ -14542,6 +14576,7 @@ function App() {
 
   const idmHelp = {
     hostname: 'Primary IdM server hostname. Example: idm.example.com.',
+    skipTls: 'Skip IdM certificate verification for HTTPS and LDAPS. Step 1 global Skip TLS sets this field; this checkbox still wins afterwards. Default is off, so certificates are verified.',
     domain: 'DNS domain for IdM. Example: example.com.',
     realm: 'Kerberos realm, usually the domain in uppercase. Example: EXAMPLE.COM.',
     replicaHostname: 'Replica host to install when IdM Replica Install is selected. Example: idm-replica.example.com.',
@@ -14847,7 +14882,7 @@ replace: console=tty0`}</pre>
     refreshControllerDependencies: (
       <>
         <p>Available only when Using AAP. Default is off.</p>
-        <p>This Git control moved to AAP Hub → Controller Dependencies, including the normal Using AAP wizard.</p>
+        <p>This Git control moved to Step 3 AAP General and Configure AAP → Hub → Controller Dependencies.</p>
       </>
     ),
     skipTlsVerify: (
@@ -16202,7 +16237,8 @@ replace: console=tty0`}</pre>
                 bind_password: rhbk.federation_bind_password,
                 users_dn: rhbk.federation_users_dn,
                 vendor: rhbk.federation_provider,
-                tls: { mode: 'verify' }
+                start_tls: ldapFederationTlsRequest({ component_config: { rhbk } }).startTls,
+                tls: { mode: ldapFederationTlsRequest({ component_config: { rhbk } }).mode }
               })
             });
             const body = await response.json().catch(() => ({}));
@@ -16266,7 +16302,7 @@ replace: console=tty0`}</pre>
                 realm: rhbk.realm,
                 admin_user: rhbk.admin_user,
                 admin_password: rhbk.admin_password,
-                tls: { mode: 'verify' }
+                tls: { mode: keycloakTlsMode({ component_config: { rhbk } }) }
               })
             });
             const body = await response.json().catch(() => ({}));
@@ -16382,6 +16418,7 @@ replace: console=tty0`}</pre>
                 {renderTextField('Bind DN', 'component_config.rhbk.federation_bind_dn', 'text', rhbkHelp.bindDn, { required: true })}
                 {renderTextField('Bind Password', 'component_config.rhbk.federation_bind_password', 'password', rhbkHelp.bindPassword, { required: true })}
                 {renderTextField('Users DN', 'component_config.rhbk.federation_users_dn', 'text', rhbkHelp.usersDn, { required: true })}
+                {renderLdapFederationTlsControls(rhbk)}
                 {renderRhbkConnectionTest({
                   testId: 'rhbk-ldap-connection',
                   busy: rhbkLdapConnection.busy,
@@ -16392,7 +16429,8 @@ replace: console=tty0`}</pre>
                     ? ''
                     : rhbkLdapConnection.message,
                   disabled: !String(rhbk.federation_ldap_url || '').trim(),
-                  onClick: testRhbkLdapConnection
+                  onClick: testRhbkLdapConnection,
+                  leading: renderLdapSkipTlsCheckbox(rhbk)
                 })}
               </>
             )}
@@ -16551,6 +16589,7 @@ replace: console=tty0`}</pre>
             {renderTextField('Bind DN', 'component_config.rhbk.federation_bind_dn', 'text', rhbkHelp.bindDn, { required: true })}
             {renderTextField('Bind Password', 'component_config.rhbk.federation_bind_password', 'password', rhbkHelp.bindPassword, { required: true })}
             {renderTextField('Users DN', 'component_config.rhbk.federation_users_dn', 'text', rhbkHelp.usersDn, { required: true })}
+            {renderLdapFederationTlsControls(rhbk)}
             {renderRhbkConnectionTest({
               testId: 'rhbk-ldap-connection',
               busy: rhbkLdapConnection.busy,
@@ -16561,7 +16600,8 @@ replace: console=tty0`}</pre>
                 ? ''
                 : rhbkLdapConnection.message,
               disabled: !String(rhbk.federation_ldap_url || '').trim(),
-              onClick: testRhbkLdapConnection
+              onClick: testRhbkLdapConnection,
+              leading: renderLdapSkipTlsCheckbox(rhbk)
             })}
             {canOfferVendor && (
               <GridItem span={12}>
@@ -16789,13 +16829,54 @@ replace: console=tty0`}</pre>
     );
   };
 
+  const renderLdapFederationTlsControls = (rhbk = {}) => {
+    const transport = parseLdapTransport(rhbk.federation_ldap_url, rhbk.federation_start_tls === true);
+    return (
+      <>
+        {transport.ldap && (
+          <GridItem span={12}>
+            <Checkbox
+              id="rhbk-ldap-start-tls"
+              data-testid="rhbk-ldap-start-tls"
+              label={labelWithHelp('Use StartTLS', rhbkHelp.startTls)}
+              isChecked={rhbk.federation_start_tls === true}
+              onChange={(_, v) => set('component_config.rhbk.federation_start_tls', v === true)}
+            />
+          </GridItem>
+        )}
+        {!transport.tlsApplicable && String(rhbk.federation_ldap_url || '').trim() && (
+          <GridItem span={12}>
+            <div style={{ color: mutedTextColor, fontSize: '12px' }} data-testid="rhbk-ldap-plain-note">
+              Plain LDAP is not encrypted. Certificate verification does not apply until LDAPS or StartTLS is used.
+            </div>
+          </GridItem>
+        )}
+      </>
+    );
+  };
+
+  const renderLdapSkipTlsCheckbox = (rhbk = {}) => {
+    const transport = parseLdapTransport(rhbk.federation_ldap_url, rhbk.federation_start_tls === true);
+    return (
+      <Checkbox
+        id="rhbk-ldap-skip-tls-verify"
+        data-testid="rhbk-ldap-skip-tls-verify"
+        label={labelWithHelp('Skip TLS verification', rhbkHelp.skipTls)}
+        isChecked={rhbk.federation_skip_tls_verify === true}
+        isDisabled={!transport.tlsApplicable}
+        onChange={(_, v) => set('component_config.rhbk.federation_skip_tls_verify', v === true)}
+      />
+    );
+  };
+
   const renderRhbkConnectionTest = ({
     testId,
     busy,
     status,
     message,
     disabled,
-    onClick
+    onClick,
+    leading
   }) => {
     const label = rhbkConnectionStatusLabel({ busy, status });
     const color = busy
@@ -16808,6 +16889,7 @@ replace: console=tty0`}</pre>
     return (
       <GridItem span={12}>
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+          {leading}
           <Button
             variant="secondary"
             isDisabled={busy || disabled}
@@ -16841,7 +16923,7 @@ replace: console=tty0`}</pre>
           realm: rhbk.realm,
           admin_user: rhbk.admin_user,
           admin_password: rhbk.admin_password,
-          tls: { mode: 'verify' }
+          tls: { mode: keycloakTlsMode({ component_config: { rhbk } }) }
         })
       });
       const body = await response.json().catch(() => ({}));
@@ -16891,7 +16973,8 @@ replace: console=tty0`}</pre>
           bind_password: rhbk.federation_bind_password,
           users_dn: rhbk.federation_users_dn,
           vendor: rhbk.federation_provider,
-          tls: { mode: 'verify' }
+          start_tls: ldapFederationTlsRequest({ component_config: { rhbk } }).startTls,
+          tls: { mode: ldapFederationTlsRequest({ component_config: { rhbk } }).mode }
         })
       });
       const body = await response.json().catch(() => ({}));
@@ -16968,7 +17051,19 @@ replace: console=tty0`}</pre>
               status: keycloakStatus.status,
               message: keycloakStatus.message,
               disabled: !String(rhbkNow.hostname || '').trim() || !String(rhbkNow.realm || '').trim(),
-              onClick: testRhbkKeycloakConnection
+              onClick: testRhbkKeycloakConnection,
+              leading: (
+                <Checkbox
+                  id="rhbk-keycloak-skip-tls-verify"
+                  data-testid="rhbk-keycloak-skip-tls-verify"
+                  label={labelWithHelp(
+                    'Skip TLS verification',
+                    'Skip certificate verification for this Keycloak connection. Used by Test Connection, discovery, and generated automation. Step 1 global Skip TLS sets this field; this checkbox still wins afterwards.'
+                  )}
+                  isChecked={rhbkNow.skip_tls_verify === true}
+                  onChange={(_, v) => set('component_config.rhbk.skip_tls_verify', v === true)}
+                />
+              )
             })}
           </Grid>
         </div>
@@ -18699,6 +18794,18 @@ replace: console=tty0`}</pre>
             <GridItem span={12}><div style={{ fontWeight: 700 }}>Client configuration</div></GridItem>
           )}
           {showHostname && renderTextField('Hostname', 'component_config.idm.hostname', 'text', idmHelp.hostname)}
+          <GridItem span={12}>
+            <Checkbox
+              id="idm-skip-tls-verify"
+              data-testid="idm-skip-tls-verify"
+              label={labelWithHelp(
+                'Skip TLS verification',
+                idmHelp.skipTls
+              )}
+              isChecked={idm.skip_tls_verify === true}
+              onChange={(_, v) => set('component_config.idm.skip_tls_verify', v === true)}
+            />
+          </GridItem>
           {showClient && !showServer && <GridItem span={12}><p style={{ color: mutedTextColor }}>Client install uses the IPA hostname above plus enrollment secrets from vault/bootstrap.</p></GridItem>}
           {showServer && showClient && (
             <GridItem span={12}><div style={{ fontWeight: 700, marginTop: '8px' }}>Server / replica configuration</div></GridItem>
@@ -32230,7 +32337,18 @@ ${vaultYaml}
                                       id="tls-pref-default-skip"
                                       label="Skip TLS verify on all connections"
                                       isChecked={tls.preference.state === 'all' ? true : (tls.preference.state === 'mixed' ? null : false)}
-                                      onChange={(_, checked) => setData(prev => applyGlobalSkipTls(prev, checked === true))}
+                                      onChange={(_, checked) => {
+                                        setRhbkKeycloakConnection({ busy: false, status: '', message: '', fingerprint: '' });
+                                        setRhbkLdapConnection({
+                                          busy: false,
+                                          status: '',
+                                          message: '',
+                                          fingerprint: '',
+                                          detectedVendor: '',
+                                          detectedVendorLabel: ''
+                                        });
+                                        setData(prev => applyGlobalSkipTls(prev, checked === true));
+                                      }}
                                     />
                                     <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
                                       {tls.preference.state === 'mixed'
@@ -32333,18 +32451,7 @@ ${vaultYaml}
                           <>
                             {renderWizardRequired('aap')}
                             {renderStepHelpLinks('platform.aap', { troubleshooting: 'ado-preflight-ui/docs/preflight-user-guide/troubleshooting.md' })}
-                            <Tabs
-                              activeKey={wizardAapConfigTab === 'hub' ? 'hub' : 'general'}
-                              onSelect={(_, key) => setWizardAapConfigTab(key)}
-                            >
-                              <Tab eventKey="general" title="General" />
-                              <Tab eventKey="hub" title="Hub" />
-                            </Tabs>
-                            <div style={{ marginTop: '16px' }}>
-                              {wizardAapConfigTab === 'hub'
-                                ? renderAapHubConfiguration()
-                                : renderAapGeneralConfiguration({ authMode: 'platform' })}
-                            </div>
+                            {renderAapGeneralConfiguration({ authMode: 'platform' })}
                             {renderWizardContinue('aap')}
                           </>
                         )}

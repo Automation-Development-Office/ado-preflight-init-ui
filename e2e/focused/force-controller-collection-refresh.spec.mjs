@@ -1,7 +1,9 @@
 /**
- * Force Controller collection refresh belongs on AAP Hub Collections.
- * Reachable from Configure AAP and from the normal Using AAP wizard Step 3.
- * Uses the focused stub harness; never talks to live Hub, Git, or 8099.
+ * Force Controller collection refresh stays on the same field in two places:
+ * - normal Using AAP wizard Step 3 General, below execution environment
+ * - Configure AAP Hub → Controller Dependencies
+ * The normal wizard must not show Hub administration. Focused stub harness only;
+ * never talks to live Hub, Git, 8080, or 8099.
  */
 import { test, expect } from '@playwright/test';
 import fs from 'node:fs';
@@ -57,6 +59,17 @@ async function importFixture(page) {
   await page.keyboard.press('Escape');
 }
 
+async function expectNoWizardHubAdmin(page) {
+  await expect(page.getByRole('tab', { name: /^Hub$/i })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: /^Collections$/i })).toHaveCount(0);
+  await expect(page.getByRole('tab', { name: /^Execution Environment$/i })).toHaveCount(0);
+  await expect(page.getByText('Hub settings')).toHaveCount(0);
+  await expect(page.getByText('Install or update infra.automation_development_office')).toHaveCount(0);
+  await expect(page.getByText('Force update if already installed')).toHaveCount(0);
+  await expect(page.getByText('Controller Dependencies')).toHaveCount(0);
+  await expect(page.getByText('Create or update Controller execution environment after push')).toHaveCount(0);
+}
+
 test.beforeAll(async () => {
   tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'force-refresh-e2e-'));
   if (!fs.existsSync(path.join(ROOT, 'dist/index.html'))) {
@@ -72,7 +85,7 @@ test.afterAll(async () => {
   if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test('Hub collections shows Force Controller collection refresh with publishing off', async ({ page }) => {
+test('Configure AAP Hub collections shows Force Controller collection refresh with publishing off', async ({ page }) => {
   await importFixture(page);
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   const hubTab = page.getByRole('tab', { name: /^Hub$/i });
@@ -90,26 +103,34 @@ test('Hub collections shows Force Controller collection refresh with publishing 
   await expect(refresh).toBeEnabled();
   await refresh.check();
   await expect(refresh).toBeChecked();
+  await page.screenshot({
+    path: path.join(ROOT, 'test-results/force-refresh-configure-aap-hub.png'),
+    fullPage: true
+  });
 });
 
-test('normal Using AAP wizard Step 3 Hub shows the same refresh checkbox', async ({ page }) => {
+test('normal Using AAP wizard Step 3 General shows refresh below execution environment and no Hub admin', async ({ page }) => {
   await importFixture(page);
   await page.getByText('Platform Configuration', { exact: true }).first().click();
   await expect(page.getByRole('heading', { name: /Platform Configuration/i })).toBeVisible({ timeout: 10_000 });
-  const hubTab = page.getByRole('tab', { name: /^Hub$/i });
-  await expect(hubTab).toBeVisible({ timeout: 10_000 });
-  await hubTab.click();
-  const collectionsTab = page.getByRole('tab', { name: /^Collections$/i });
-  if (await collectionsTab.isVisible().catch(() => false)) {
-    await collectionsTab.click();
-  }
+  await expectNoWizardHubAdmin(page);
+  const ee = page.locator('[data-testid="aap-execution-environment"]');
+  await expect(ee).toBeVisible({ timeout: 10_000 });
   const refresh = page.locator('#aap-force-controller-collection-refresh');
   await expect(refresh).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByText('Controller Dependencies')).toBeVisible();
+  await expect(page.getByText('Force Controller collection refresh')).toBeVisible();
   await expect(refresh).not.toBeChecked();
   await expect(refresh).toBeEnabled();
+  const eeBox = await ee.boundingBox();
+  const refreshBox = await refresh.boundingBox();
+  expect(eeBox && refreshBox).toBeTruthy();
+  expect(refreshBox.y).toBeGreaterThan(eeBox.y);
   await refresh.check();
   await expect(refresh).toBeChecked();
+  await page.screenshot({
+    path: path.join(ROOT, 'test-results/force-refresh-wizard-step3-general.png'),
+    fullPage: true
+  });
 });
 
 test('Git Configuration does not offer Controller collection refresh', async ({ page }) => {

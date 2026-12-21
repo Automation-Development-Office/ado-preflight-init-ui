@@ -112,6 +112,9 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.rhbk.standalone_tls_key` | — (secret; never shown) |
 | `component_config.rhbk.standalone_rhn_org_id` | — |
 | `component_config.rhbk.standalone_rhn_activation_key` | — (secret; never shown) |
+| `component_config.rhbk.skip_tls_verify` | `false` |
+| `component_config.rhbk.federation_skip_tls_verify` | `false` |
+| `component_config.rhbk.federation_start_tls` | `false` |
 | `component_config.rhbk.group_mapper_name` | — |
 | `component_config.rhbk.group_mapper_claim` | `groups` |
 | `component_config.rhbk.application_token_mappers` | — |

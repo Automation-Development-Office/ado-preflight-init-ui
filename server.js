@@ -3362,6 +3362,7 @@ function normalizePreflightPayload(input) {
     if (data.component_config.idm.ad_configure_groups === undefined) data.component_config.idm.ad_configure_groups = true;
     if (data.component_config.idm.ad_map_group === undefined) data.component_config.idm.ad_map_group = '';
     if (data.component_config.idm.ad_map_admins_group === undefined) data.component_config.idm.ad_map_admins_group = '';
+    if (data.component_config.idm.skip_tls_verify === undefined) data.component_config.idm.skip_tls_verify = false;
   }
 
   if (!data.openshift) data.openshift = {};
@@ -3665,6 +3666,15 @@ function normalizePreflightPayload(input) {
       data.component_config.rhbk.clients = [];
     }
     // Sync first client into legacy single-client fields
+    if (data.component_config.rhbk.skip_tls_verify === undefined) {
+      data.component_config.rhbk.skip_tls_verify = false;
+    }
+    if (data.component_config.rhbk.federation_skip_tls_verify === undefined) {
+      data.component_config.rhbk.federation_skip_tls_verify = false;
+    }
+    if (data.component_config.rhbk.federation_start_tls === undefined) {
+      data.component_config.rhbk.federation_start_tls = false;
+    }
     if (data.component_config.rhbk.clients.length > 0) {
       const firstClient = data.component_config.rhbk.clients[0] || {};
       const clientId = firstClient.id || firstClient.client_id || '';
@@ -11259,6 +11269,7 @@ app.post('/api/rhbk/ldap/connection-test', async (req, res) => {
     });
   }
   const requestedTls = body.tls && typeof body.tls === 'object' ? body.tls : {};
+  const startTls = body.start_tls === true;
   const tlsMode = requestedTls.mode === 'skip' ? 'skip' : 'verify';
   try {
     const found = await runLdapConnectionTest({
@@ -11267,6 +11278,7 @@ app.post('/api/rhbk/ldap/connection-test', async (req, res) => {
       bindPassword,
       usersDn,
       vendor,
+      startTls,
       tls: { mode: tlsMode },
       policy: ldapDestinationPolicyFromEnv()
     });
@@ -11311,6 +11323,7 @@ app.post('/api/rhbk/ldap-groups/discover', async (req, res) => {
     });
   }
   const requestedTls = body.tls && typeof body.tls === 'object' ? body.tls : {};
+  const startTls = body.start_tls === true;
   const tlsMode = requestedTls.mode === 'skip' ? 'skip' : 'verify';
   try {
     const found = await discoverLdapGroups({
@@ -11319,6 +11332,7 @@ app.post('/api/rhbk/ldap-groups/discover', async (req, res) => {
       bindPassword,
       usersDn,
       vendor,
+      startTls,
       tls: { mode: tlsMode },
       policy: ldapDestinationPolicyFromEnv()
     });

@@ -363,16 +363,28 @@ test('verification recap distinguishes sync, install, and unverified content', (
   assert.match(warned, /Dependency freshness warning: Hub collection content changed/);
 });
 
-test('UI places Force Controller collection refresh on Hub, not Git Configuration', () => {
+test('UI places Force Controller collection refresh on wizard General and Configure AAP Hub, not Git Configuration', () => {
   const app = fs.readFileSync(path.join(ROOT, 'src/App.jsx'), 'utf8');
   assert.match(app, /id="aap-force-controller-collection-refresh"/);
   assert.match(app, /Force Controller collection refresh/);
   assert.match(app, /Controller Dependencies/);
   assert.match(app, /const renderAapHubConfiguration = \(\) =>/);
-  assert.match(app, /wizardAapConfigTab === 'hub'/);
-  assert.match(app, /renderAapHubConfiguration\(\)/);
-  assert.match(app, /<Tab eventKey="hub" title="Hub" \/>/);
+  assert.match(app, /authMode === 'platform'/);
+  assert.match(app, /renderAapGeneralConfiguration\(\{ authMode: 'platform' \}\)/);
+  assert.match(app, /\{activeAapConfigTab === 'hub' && renderAapHubConfiguration\(\)\}/);
+  assert.match(app, /aapTabsForWorkspace\.includes\('hub'\) && <Tab eventKey="hub" title="Hub" \/>/);
+  assert.doesNotMatch(app, /wizardAapConfigTab/);
+  assert.doesNotMatch(app, /wizardAapConfigTab === 'hub'/);
   assert.doesNotMatch(app, /id="git-refresh-controller-dependencies"/);
+  const wizardAapPanel = app.slice(
+    app.indexOf("{activePlatformTab === 'aap' && data.aap?.enabled !== false && ("),
+    app.indexOf("{activePlatformTab === 'openshift' && (")
+  );
+  assert.match(wizardAapPanel, /renderAapGeneralConfiguration\(\{ authMode: 'platform' \}\)/);
+  assert.doesNotMatch(wizardAapPanel, /renderAapHubConfiguration/);
+  assert.doesNotMatch(wizardAapPanel, /<Tab eventKey="hub"/);
+  assert.doesNotMatch(wizardAapPanel, /Hub settings/);
+  assert.doesNotMatch(wizardAapPanel, /hub_publish_ado_collection/);
   const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
   assert.match(server, /hubArtifactContentChanged/);
   assert.match(server, /dependencyFreshnessWarning/);

@@ -7,6 +7,11 @@
  */
 
 import { GATEWAY_TLS_MODE, gatewayTlsIsSkipped, gatewayTlsMode } from './keycloakGatewayTls.mjs';
+import {
+  idmSkipTls,
+  keycloakSkipTls,
+  ldapFederationSkipTls
+} from './platformSkipTls.mjs';
 
 export function buildTlsOverview(source = {}) {
   const gitSkip = source?.git?.skip_tls_verify === true
@@ -33,6 +38,27 @@ export function buildTlsOverview(source = {}) {
       path: 'git.skip_tls_verify',
       skipVerify: gitSkip,
       editableIn: 'Step 2 → Git configuration'
+    },
+    {
+      id: 'keycloak',
+      label: 'Existing Keycloak',
+      path: 'component_config.rhbk.skip_tls_verify',
+      skipVerify: keycloakSkipTls(source),
+      editableIn: 'RHBK → Existing Keycloak connection'
+    },
+    {
+      id: 'ldap_federation',
+      label: 'LDAP Federation',
+      path: 'component_config.rhbk.federation_skip_tls_verify',
+      skipVerify: ldapFederationSkipTls(source),
+      editableIn: 'RHBK → LDAP Federation'
+    },
+    {
+      id: 'idm',
+      label: 'IdM',
+      path: 'component_config.idm.skip_tls_verify',
+      skipVerify: idmSkipTls(source),
+      editableIn: 'IdM platform configuration'
     },
     {
       id: 'keycloak_gateway',
@@ -77,13 +103,22 @@ export function tlsPreferenceState(rows = []) {
 export function applyGlobalSkipTls(source = {}, skip = false) {
   const next = JSON.parse(JSON.stringify(source || {}));
   const flag = skip === true;
-  for (const key of ['aap', 'openshift', 'git', 'tls_preferences']) {
+  for (const key of ['aap', 'openshift', 'git', 'tls_preferences', 'component_config']) {
     if (!next[key] || typeof next[key] !== 'object') next[key] = {};
+  }
+  if (!next.component_config.rhbk || typeof next.component_config.rhbk !== 'object') {
+    next.component_config.rhbk = {};
+  }
+  if (!next.component_config.idm || typeof next.component_config.idm !== 'object') {
+    next.component_config.idm = {};
   }
   next.aap.skip_tls_verify = flag;
   next.openshift.skip_tls_verify = flag;
   next.git.skip_tls_verify = flag;
   next.tls_preferences.default_skip_verify = flag;
+  next.component_config.rhbk.skip_tls_verify = flag;
+  next.component_config.rhbk.federation_skip_tls_verify = flag;
+  next.component_config.idm.skip_tls_verify = flag;
   const keycloak = next.aap.auth?.keycloak_oidc;
   if (keycloak && keycloak.enabled === true) keycloak.verify_ssl = !flag;
   return next;

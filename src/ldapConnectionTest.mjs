@@ -8,6 +8,7 @@
 
 import { detectLdapVendor } from './ldapGroupDefaults.mjs';
 import { LDAP_ERROR, LDAP_ERROR_MESSAGE, parseLdapUrl, withLdapConnection } from './ldapClient.mjs';
+import { parseLdapTransport } from './platformSkipTls.mjs';
 
 const LDAP_INVALID_CREDENTIALS = 49;
 const LDAP_INVALID_DN_SYNTAX = 34;
@@ -70,6 +71,7 @@ function attrValues(entry, name) {
  * @param {string} input.usersDn
  * @param {string} [input.vendor]
  * @param {{ mode?: 'verify'|'skip' }} [input.tls]
+ * @param {boolean} [input.startTls]
  * @param {Function} [input.connect]
  */
 export async function runLdapConnectionTest(input = {}) {
@@ -77,8 +79,12 @@ export async function runLdapConnectionTest(input = {}) {
   const bindDn = String(input.bindDn ?? '');
   const usersDn = String(input.usersDn ?? '');
   const parsed = parseLdapUrl(ldapUrl);
-  const tlsApplicable = parsed.ok && parsed.tls === true;
-  const tlsMode = input.tls?.mode === 'skip' ? 'skip' : 'verify';
+  const transport = parseLdapTransport(ldapUrl, input.startTls === true);
+  const tlsApplicable = parsed.ok && transport.tlsApplicable;
+  const tlsMode = tlsApplicable && input.tls?.mode === 'skip' ? 'skip' : 'verify';
+  const tlsNotApplicable = transport.ldap && !transport.startTls
+    ? 'Not applicable — plain LDAP is not encrypted'
+    : 'Not applicable';
 
   const fail = (code, summary, extra = {}) => ({
     ok: false,
@@ -102,7 +108,7 @@ export async function runLdapConnectionTest(input = {}) {
     return fail(/quotation mark/.test(bindProblem) || /not a valid/.test(bindProblem) ? 'malformed-bind-dn' : 'missing-bind-dn', bindProblem, {
       rows: [
         row('ldap', 'LDAP server', 'not_checked'),
-        row('tls', 'TLS verification', tlsApplicable ? 'not_checked' : 'skipped', tlsApplicable ? '' : 'Not applicable'),
+        row('tls', 'TLS verification', tlsApplicable ? 'not_checked' : 'skipped', tlsApplicable ? '' : tlsNotApplicable),
         row('bind', 'Bind authentication', 'fail', bindProblem)
       ]
     });
@@ -128,6 +134,7 @@ export async function runLdapConnectionTest(input = {}) {
     bindDn: text(bindDn),
     password: String(input.bindPassword),
     tls: { mode: tlsMode },
+    startTls: transport.startTls,
     timeoutMs: 8000,
     policy: input.policy
   }, async (session) => {
@@ -168,7 +175,7 @@ export async function runLdapConnectionTest(input = {}) {
         return fail('malformed-bind-dn', 'LDAP rejected the Bind DN syntax. Preflight will not change the value. Check the Bind DN and test again.', {
           rows: [
             row('ldap', 'LDAP server', 'pass', 'Reachable'),
-            row('tls', 'TLS verification', tlsApplicable ? (tlsMode === 'skip' ? 'skipped' : 'pass') : 'skipped', tlsApplicable ? '' : 'Not applicable'),
+            row('tls', 'TLS verification', tlsApplicable ? (tlsMode === 'skip' ? 'skipped' : 'pass') : 'skipped', tlsApplicable ? '' : tlsNotApplicable),
             row('bind', 'Bind authentication', 'fail', 'Malformed Bind DN')
           ]
         });
@@ -176,7 +183,7 @@ export async function runLdapConnectionTest(input = {}) {
       return fail(found.resultCode === LDAP_INVALID_CREDENTIALS ? 'invalid-credentials' : 'bind-failed', 'LDAP bind failed. Check the Bind DN and password. Preflight will not change the Bind DN.', {
         rows: [
           row('ldap', 'LDAP server', 'pass', 'Reachable'),
-          row('tls', 'TLS verification', tlsApplicable ? (tlsMode === 'skip' ? 'skipped' : 'pass') : 'skipped', tlsApplicable ? '' : 'Not applicable'),
+          row('tls', 'TLS verification', tlsApplicable ? (tlsMode === 'skip' ? 'skipped' : 'pass') : 'skipped', tlsApplicable ? '' : tlsNotApplicable),
           row('bind', 'Bind authentication', 'fail', 'Invalid credentials')
         ]
       });
@@ -237,7 +244,7 @@ export async function runLdapConnectionTest(input = {}) {
     usersDnReadable: true,
     rows: [
       row('ldap', 'LDAP server', 'pass', 'Reachable'),
-      row('tls', 'TLS verification', tlsApplicable ? (tlsMode === 'skip' ? 'skipped' : 'pass') : 'skipped', tlsApplicable ? (tlsMode === 'skip' ? 'Skipped' : 'Verified') : 'Not applicable'),
+      row('tls', 'TLS verification', tlsApplicable ? (tlsMode === 'skip' ? 'skipped' : 'pass') : 'skipped', tlsApplicable ? (tlsMode === 'skip' ? 'Skipped' : 'Verified') : tlsNotApplicable),
       row('bind', 'Bind authentication', 'pass', 'Bind successful'),
       row('users', 'Users DN', 'pass', 'Readable'),
       row('vendor', 'Directory type', 'pass', vendorLabel(detectedVendor))

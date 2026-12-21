@@ -13,6 +13,9 @@ test('TLS overview lists AAP OpenShift and Git rows', () => {
   assert.ok(ids.includes('aap'));
   assert.ok(ids.includes('openshift'));
   assert.ok(ids.includes('git'));
+  assert.ok(ids.includes('keycloak'));
+  assert.ok(ids.includes('ldap_federation'));
+  assert.ok(ids.includes('idm'));
   assert.ok(ids.includes('keycloak_gateway'));
   assert.equal(overview.rows.find(r => r.id === 'openshift').skipVerify, false);
   assert.equal(overview.preference.state, 'mixed');
@@ -28,6 +31,10 @@ const FORM = () => ({
   aap: { skip_tls_verify: false, auth: { keycloak_oidc: { enabled: true, verify_ssl: true } } },
   openshift: { skip_tls_verify: false },
   git: { skip_tls_verify: false },
+  component_config: {
+    rhbk: { skip_tls_verify: false, federation_skip_tls_verify: false },
+    idm: { skip_tls_verify: false }
+  },
   tls_preferences: { default_skip_verify: false }
 });
 
@@ -37,6 +44,9 @@ test('checking the global box sets every connection to yes, including the invert
   assert.equal(next.openshift.skip_tls_verify, true);
   assert.equal(next.git.skip_tls_verify, true);
   assert.equal(next.aap.auth.keycloak_oidc.verify_ssl, false);
+  assert.equal(next.component_config.rhbk.skip_tls_verify, true);
+  assert.equal(next.component_config.rhbk.federation_skip_tls_verify, true);
+  assert.equal(next.component_config.idm.skip_tls_verify, true);
   assert.equal(next.tls_preferences.default_skip_verify, true);
   const overview = buildTlsOverview(next);
   assert.ok(overview.rows.every(row => row.skipVerify === true));
@@ -50,6 +60,9 @@ test('unchecking the global box sets every connection to no', () => {
   assert.equal(off.openshift.skip_tls_verify, false);
   assert.equal(off.git.skip_tls_verify, false);
   assert.equal(off.aap.auth.keycloak_oidc.verify_ssl, true);
+  assert.equal(off.component_config.rhbk.skip_tls_verify, false);
+  assert.equal(off.component_config.rhbk.federation_skip_tls_verify, false);
+  assert.equal(off.component_config.idm.skip_tls_verify, false);
   const overview = buildTlsOverview(off);
   assert.ok(overview.rows.every(row => row.skipVerify === false));
   assert.equal(overview.preference.state, 'none');
@@ -75,7 +88,7 @@ test('the Keycloak row is left alone when Keycloak sign-in is off, and the input
 
 test('the Step 1 checkbox writes the connections instead of only a preference', () => {
   const app = readFileSync(new URL('../src/App.jsx', import.meta.url), 'utf8');
-  const block = app.slice(app.indexOf('id="tls-pref-default-skip"'), app.indexOf('id="tls-pref-default-skip"') + 700);
+  const block = app.slice(app.indexOf('id="tls-pref-default-skip"'), app.indexOf('id="tls-pref-default-skip"') + 1400);
   assert.match(block, /applyGlobalSkipTls\(prev, checked === true\)/);
   assert.doesNotMatch(app, /Apply to all connections\s*<\/DisabledAction>/);
 });

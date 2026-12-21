@@ -84,6 +84,7 @@ export async function discoverLdapGroups(input = {}) {
     bindDn: input.bindDn,
     password: input.bindPassword,
     tls: input.tls,
+    startTls: input.startTls === true,
     timeoutMs: 8000,
     policy: input.policy
   }, async (session) => {

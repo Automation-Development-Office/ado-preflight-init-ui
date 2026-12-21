@@ -70,6 +70,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.idm.auto_forwarders` | `true` |
 | `component_config.idm.ad_two_way` | `true` |
 | `component_config.idm.ad_configure_groups` | `true` |
+| `component_config.idm.skip_tls_verify` | `false` |
 <!-- generated:end field-reference -->
 
 <!-- generated:begin options -->

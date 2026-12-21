@@ -18,6 +18,7 @@ import {
   decodeLdapMessage,
   encodeBindRequest,
   encodeSearchRequest,
+  encodeStartTlsRequest,
   encodeUnbindRequest,
   takeLdapMessages
 } from './ldapBer.mjs';
@@ -41,7 +42,7 @@ export const LDAP_ERROR_MESSAGE = Object.freeze({
   [LDAP_ERROR.TIMEOUT]: 'The LDAP server did not answer in time.',
   [LDAP_ERROR.REFUSED]: 'The LDAP server refused the connection.',
   [LDAP_ERROR.NETWORK]: 'The LDAP server could not be reached from Preflight.',
-  [LDAP_ERROR.TLS]: 'Preflight could not complete a TLS connection to the LDAP server.',
+  [LDAP_ERROR.TLS]: 'Preflight could not verify the LDAP server certificate. Check Skip TLS verification for LDAPS or StartTLS, or trust the directory CA.',
   [LDAP_ERROR.BIND]: 'LDAP bind failed. Check the bind DN and password.',
   [LDAP_ERROR.SEARCH]: 'LDAP search failed.'
 });
@@ -77,6 +78,27 @@ export function parseLdapUrl(raw) {
   const port = Number(url.port || (tlsEnabled ? 636 : 389));
   if (!Number.isInteger(port) || port < 1 || port > 65535) return { ok: false, kind: LDAP_ERROR.BAD_URL };
   return { ok: true, host, port, tls: tlsEnabled, url: text };
+}
+
+function upgradeStartTls(socket, { host, rejectUnauthorized, timeoutMs }) {
+  return new Promise((resolve, reject) => {
+    const secure = tls.connect({
+      socket,
+      servername: host,
+      rejectUnauthorized
+    });
+    const onError = (err) => {
+      secure.destroy();
+      reject(err);
+    };
+    secure.setTimeout(timeoutMs, () => onError(Object.assign(new Error('timeout'), { code: 'ETIMEDOUT' })));
+    secure.once('error', onError);
+    secure.once('secureConnect', () => {
+      secure.setTimeout(0);
+      secure.removeListener('error', onError);
+      resolve(secure);
+    });
+  });
 }
 
 function connectSocket({ host, port, tlsEnabled, timeoutMs, rejectUnauthorized }) {
@@ -151,6 +173,7 @@ function kindForSocketError(err) {
  * @param {string} options.bindDn
  * @param {string} options.password
  * @param {{ mode?: 'verify'|'skip' }} [options.tls]
+ * @param {boolean} [options.startTls]
  * @param {number} [options.timeoutMs]
  * @param {ReturnType<typeof ldapDestinationPolicyFromEnv>} [options.policy]
  * @param {typeof dns.lookup} [options.lookup]
@@ -177,6 +200,7 @@ export async function withLdapConnection(options, work) {
 
   const timeoutMs = Number(options.timeoutMs) > 0 ? Number(options.timeoutMs) : 8000;
   const rejectUnauthorized = options.tls?.mode !== 'skip';
+  const startTls = options.startTls === true && parsed.tls !== true;
   let socket;
   try {
     socket = await connectSocket({
@@ -196,6 +220,22 @@ export async function withLdapConnection(options, work) {
   });
 
   try {
+    if (startTls) {
+      await send(encodeStartTlsRequest(messageId));
+      const startTlsMessages = await waitForMessages(socket, timeoutMs, (messages) => (
+        messages.some((item) => item.tag === TAG.EXTENDED_RESPONSE)
+      ));
+      const started = startTlsMessages.find((item) => item.tag === TAG.EXTENDED_RESPONSE);
+      if (!started || started.resultCode !== 0) {
+        return failure(LDAP_ERROR.TLS);
+      }
+      socket = await upgradeStartTls(socket, {
+        host: parsed.host,
+        rejectUnauthorized,
+        timeoutMs
+      });
+      messageId += 1;
+    }
     await send(encodeBindRequest(messageId, options.bindDn || '', options.password || ''));
     const bindMessages = await waitForMessages(socket, timeoutMs, (messages) => (
       messages.some((item) => item.tag === TAG.BIND_RESPONSE)

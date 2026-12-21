@@ -149,9 +149,9 @@ Runs `POST /api/bootstrap` and follows progress through `/api/logs` and `/api/bo
 One checkbox, **Skip TLS verify on all connections**, under Advanced in the TLS / Certificate Verification summary in Step 1.
 
 ### What does it do?
-Checking it sets **Skip TLS verify** to **yes** on every connection in the summary: AAP / Controller API, OpenShift API, Git, and AAP Gateway → Keycloak when Keycloak sign-in is enabled. Unchecking it sets them all to **no**. The table updates at once and the values are saved in the form like any other field.
+Checking it sets **Skip TLS verify** to **yes** on every connection in the summary: AAP / Controller API, OpenShift API, Git, Existing Keycloak, LDAP Federation, IdM, and AAP Gateway → Keycloak when Keycloak sign-in is enabled. Unchecking it sets them all to **no**. The table updates at once and the values are saved in the form like any other field.
 
-Each connection keeps its own checkbox in its own form (Configure AAP → General, Configure OpenShift → General, Step 2 → Git configuration, Configure AAP → Authentication). Changing one of those afterwards wins over the global checkbox. When the connections differ, the global checkbox shows a mixed state. Clicking it from the mixed state sets them all to yes, and clicking again sets them all to no.
+Each connection keeps its own checkbox in its own form (Configure AAP → General, Configure OpenShift → General, Step 2 → Git configuration, RHBK Existing Keycloak connection, RHBK LDAP Federation, IdM platform configuration, Configure AAP → Authentication). Changing one of those afterwards wins over the global checkbox. When the connections differ, the global checkbox shows a mixed state. Clicking it from the mixed state sets them all to yes, and clicking again sets them all to no. When every Skip TLS setting is off, Preflight and generated automation verify certificates. LDAP Federation Skip TLS applies to LDAPS and StartTLS. Plain `ldap://` is not encrypted and is not reported as certificate-verified.
 
 Skipping verification makes Preflight and Controller trust any certificate. Leave it off for a connection that has a valid certificate.
 

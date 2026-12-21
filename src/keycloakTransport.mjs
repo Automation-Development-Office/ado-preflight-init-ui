@@ -49,7 +49,7 @@ export const KC_ERROR_MESSAGE = Object.freeze({
   [KC_ERROR.DNS]: 'The Keycloak host name could not be resolved from Preflight.',
   [KC_ERROR.REFUSED]: 'Keycloak refused the connection.',
   [KC_ERROR.NETWORK]: 'Keycloak could not be reached from Preflight.',
-  [KC_ERROR.TLS_UNTRUSTED]: 'Preflight does not trust the Keycloak certificate. Provide the Keycloak CA certificate, or (lab only) skip verification for this check.',
+  [KC_ERROR.TLS_UNTRUSTED]: 'Preflight does not trust the Keycloak certificate. Check Skip TLS verification on the Existing Keycloak connection, or trust the Keycloak CA.',
   [KC_ERROR.TLS_EXPIRED]: 'The Keycloak certificate has expired or is not valid yet.',
   [KC_ERROR.TLS_HOSTNAME]: 'The Keycloak certificate does not name the host in the URL.',
   [KC_ERROR.SERVER]: 'Keycloak returned an error.',

@@ -116,6 +116,8 @@ test('Keycloak and LDAP Test Connection show success, failure and stale status',
   await openRhbkEditor(page);
 
   await expect(page.getByText('Existing Keycloak connection')).toBeVisible();
+  await expect(page.getByTestId('rhbk-keycloak-skip-tls-verify')).toBeVisible();
+  await expect(page.getByTestId('rhbk-keycloak-skip-tls-verify')).not.toBeChecked();
   await expect(page.getByTestId('rhbk-keycloak-connection-button')).toBeVisible();
   await expect(page.getByTestId('rhbk-option-grid')).toBeVisible();
   await expect(page.getByRole('tab', { name: 'LDAP Federation' })).toBeVisible();
@@ -123,6 +125,7 @@ test('Keycloak and LDAP Test Connection show success, failure and stale status',
   await page.route('**/api/rhbk/keycloak/connection-test', async (route) => {
     const body = route.request().postDataJSON();
     expect(JSON.stringify(body)).toContain('Chosen-admin-1');
+    expect(body.tls?.mode).toBe('verify');
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -161,11 +164,15 @@ test('Keycloak and LDAP Test Connection show success, failure and stale status',
 
   await page.getByRole('tab', { name: 'LDAP Federation' }).click();
   await expect(page.getByRole('tab', { name: 'Connection', exact: true })).toBeVisible();
+  await expect(page.getByTestId('rhbk-ldap-skip-tls-verify')).toBeVisible();
+  await expect(page.getByTestId('rhbk-ldap-plain-note')).toBeVisible();
   await expect(page.getByTestId('rhbk-ldap-connection-button')).toBeVisible();
 
   await page.route('**/api/rhbk/ldap/connection-test', async (route) => {
     const body = route.request().postDataJSON();
     expect(body.bind_password).toBe('bind-secret');
+    expect(body.tls?.mode).toBe('verify');
+    expect(body.start_tls).toBe(false);
     await route.fulfill({
       status: 200,
       contentType: 'application/json',
@@ -209,4 +216,176 @@ test('Keycloak and LDAP Test Connection show success, failure and stale status',
 
   await page.getByRole('tab', { name: 'Group Mapping' }).click();
   await expect(page.getByTestId('rhbk-discover-ldap-groups')).toBeVisible();
+});
+
+async function openIdmEditor(page) {
+  await page.getByText('Components & Profiles', { exact: true }).first().click();
+  const box = page.locator('#step4-row-app-idm');
+  if (await box.count() === 0) {
+    await page.getByRole('button', { name: /All Components|Explore Components/i }).first().click();
+    const search = page.getByPlaceholder(/Search components/i);
+    if (await search.isVisible().catch(() => false)) await search.fill('idm');
+  }
+  await expect(page.locator('#step4-row-app-idm')).toBeVisible({ timeout: 15_000 });
+  if (!(await page.locator('#step4-row-app-idm').isChecked())) {
+    await page.locator('#step4-row-app-idm').check();
+  }
+  const row = page.locator('.ado-step4-row').filter({ has: page.locator('#step4-row-app-idm') });
+  await row.getByRole('button', { name: 'Edit', exact: true }).click();
+  await expect(page.getByTestId('idm-skip-tls-verify')).toBeVisible({ timeout: 20_000 });
+}
+
+test('Skip TLS controls apply to Keycloak, LDAP, IdM, global TLS and persistence', async ({ page }) => {
+  const file = path.join(tmp, 'tls.json');
+  const form = baseForm();
+  form.aap.enabled = true;
+  form.aap.standalone_run = false;
+  fs.writeFileSync(file, JSON.stringify(form));
+  await importFile(page, file);
+
+  await page.locator('.ado-tls-summary').getByRole('button', { name: /Advanced|Hide Advanced/ }).click();
+  await expect(page.getByText('Existing Keycloak', { exact: true })).toBeVisible();
+  await expect(page.getByText('LDAP Federation', { exact: true })).toBeVisible();
+  await expect(page.getByText('IdM', { exact: true })).toBeVisible();
+  await page.getByText('Existing Keycloak', { exact: true }).scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(SHOT_DIR, 'step1-tls-overview-rhbk-idm.png'),
+    fullPage: false
+  });
+  await page.locator('#tls-pref-default-skip').check();
+  await expect(page.getByRole('row', { name: /Existing Keycloak/ })).toContainText('yes');
+  await expect(page.getByRole('row', { name: /LDAP Federation/ })).toContainText('yes');
+  await expect(page.getByRole('row', { name: /^IdM/ })).toContainText('yes');
+
+  await openRhbkEditor(page);
+  await expect(page.getByTestId('rhbk-keycloak-skip-tls-verify')).toBeChecked();
+  await page.getByTestId('rhbk-keycloak-skip-tls-verify').scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(SHOT_DIR, 'rhbk-keycloak-skip-tls.png'),
+    fullPage: false
+  });
+
+  await page.route('**/api/rhbk/keycloak/connection-test', async (route) => {
+    const body = route.request().postDataJSON();
+    expect(body.tls?.mode).toBe('skip');
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, summary: 'Connected — Admin API access verified' })
+    });
+  });
+  await page.getByTestId('rhbk-keycloak-connection-button').click();
+  await expect(page.getByTestId('rhbk-keycloak-connection-status')).toHaveText('Connected — Admin API access verified');
+  await page.getByTestId('rhbk-keycloak-skip-tls-verify').uncheck();
+  await expect(page.getByTestId('rhbk-keycloak-connection-status')).toHaveText('Not tested');
+
+  await page.unroute('**/api/rhbk/keycloak/connection-test');
+  await page.route('**/api/rhbk/keycloak/connection-test', async (route) => {
+    const body = route.request().postDataJSON();
+    expect(body.tls?.mode).toBe('verify');
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: false,
+        error: 'Preflight does not trust the Keycloak certificate. Check Skip TLS verification on the Existing Keycloak connection, or trust the Keycloak CA.'
+      })
+    });
+  });
+  await page.getByTestId('rhbk-keycloak-connection-button').click();
+  await expect(page.getByTestId('rhbk-keycloak-connection-status')).toContainText('does not trust the Keycloak certificate');
+  await expect(page.getByTestId('rhbk-keycloak-connection-status')).toContainText('Skip TLS');
+
+  await page.getByRole('tab', { name: 'LDAP Federation' }).click();
+  await expect(page.getByTestId('rhbk-ldap-skip-tls-verify')).toBeDisabled();
+  await expect(page.getByTestId('rhbk-ldap-plain-note')).toBeVisible();
+  await page.locator('[data-field-path="component_config.rhbk.federation_ldap_url"]').fill('ldaps://idm.example.test');
+  await expect(page.getByTestId('rhbk-ldap-skip-tls-verify')).toBeEnabled();
+  await expect(page.getByTestId('rhbk-ldap-skip-tls-verify')).toBeChecked();
+  await page.getByTestId('rhbk-ldap-skip-tls-verify').scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(SHOT_DIR, 'rhbk-ldap-skip-tls.png'),
+    fullPage: false
+  });
+
+  await page.route('**/api/rhbk/ldap/connection-test', async (route) => {
+    const body = route.request().postDataJSON();
+    expect(body.tls?.mode).toBe('skip');
+    expect(body.start_tls).toBe(false);
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({ ok: true, summary: 'Connected — Bind successful' })
+    });
+  });
+  await page.getByTestId('rhbk-ldap-connection-button').click();
+  await expect(page.getByTestId('rhbk-ldap-connection-status')).toHaveText('Connected — Bind successful');
+  await page.getByTestId('rhbk-ldap-skip-tls-verify').uncheck();
+  await expect(page.getByTestId('rhbk-ldap-connection-status')).toHaveText('Not tested');
+
+  await page.getByRole('tab', { name: 'Group Mapping' }).click();
+  await page.route('**/api/rhbk/ldap-groups/discover', async (route) => {
+    const body = route.request().postDataJSON();
+    expect(body.tls?.mode).toBe('verify');
+    await route.fulfill({
+      status: 200,
+      contentType: 'application/json',
+      body: JSON.stringify({
+        ok: true,
+        groups_dn: 'cn=groups,cn=accounts,dc=example,dc=com',
+        groupContainers: ['cn=groups,cn=accounts,dc=example,dc=com']
+      })
+    });
+  });
+  await page.getByTestId('rhbk-discover-ldap-groups').click();
+
+  await page.getByRole('button', { name: /^Download JSON$/i }).click();
+  const [download] = await Promise.all([
+    page.waitForEvent('download'),
+    page.getByRole('menuitem', { name: /Download JSON — Without Secrets/i }).click()
+  ]);
+  const downloaded = JSON.parse(fs.readFileSync(await download.path(), 'utf8'));
+  expect(downloaded.component_config.rhbk.skip_tls_verify).toBe(false);
+  expect(downloaded.component_config.rhbk.federation_ldap_url).toBe('ldaps://idm.example.test');
+  expect(downloaded.component_config.rhbk.federation_skip_tls_verify).toBe(false);
+
+  const standalone = { ...form, aap: { ...form.aap, enabled: false, standalone_run: true } };
+  const standaloneFile = path.join(tmp, 'tls-standalone.json');
+  fs.writeFileSync(standaloneFile, JSON.stringify(standalone));
+  await importFile(page, standaloneFile);
+  await openRhbkEditor(page);
+  await expect(page.getByTestId('rhbk-keycloak-skip-tls-verify')).toBeVisible();
+  await expect(page.getByTestId('rhbk-keycloak-skip-tls-verify')).not.toBeChecked();
+});
+
+test('IdM platform Skip TLS is visible and follows the individual setting', async ({ page }) => {
+  const file = path.join(tmp, 'idm-tls.json');
+  fs.writeFileSync(file, JSON.stringify({
+    environment: 'DEV',
+    domain: 'example.test',
+    deployment_mode: 'disconnected',
+    components: ['rhel'],
+    component_apps: { rhel: ['idm'] },
+    component_options: { idm: ['idm_client_tools'] },
+    component_config: {
+      idm: { hostname: 'idm.example.test', skip_tls_verify: false }
+    },
+    aap: { enabled: false, vault_password: 'CANARY-idm-vault', skip_tls_verify: false },
+    git: { auto_push: false, skip_tls_verify: false, url: 'https://git.example.test/bootstrap.git', token: 'glpat-E2E-IDM-TLS' },
+    vault: { encrypt: true }
+  }));
+  await importFile(page, file);
+  await openIdmEditor(page);
+  await expect(page.getByTestId('idm-skip-tls-verify')).not.toBeChecked();
+  await page.getByTestId('idm-skip-tls-verify').check();
+  await expect(page.getByTestId('idm-skip-tls-verify')).toBeChecked();
+  await page.getByTestId('idm-skip-tls-verify').scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: path.join(SHOT_DIR, 'idm-skip-tls.png'),
+    fullPage: false
+  });
+
+  await page.getByText('Environment & Platform Selection', { exact: true }).first().click();
+  await page.locator('.ado-tls-summary').getByRole('button', { name: /Advanced|Hide Advanced/ }).click();
+  await expect(page.getByRole('row', { name: /^IdM/ })).toContainText('yes');
 });

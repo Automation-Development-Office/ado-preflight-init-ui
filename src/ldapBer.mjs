@@ -19,8 +19,12 @@ const TAG = Object.freeze({
   SEARCH_REQUEST: 0x63,
   SEARCH_RESULT_ENTRY: 0x64,
   SEARCH_RESULT_DONE: 0x65,
-  SEARCH_RESULT_REF: 0x73
+  SEARCH_RESULT_REF: 0x73,
+  EXTENDED_REQUEST: 0x77,
+  EXTENDED_RESPONSE: 0x78
 });
+
+export const LDAP_STARTTLS_OID = '1.3.6.1.4.1.1466.20037';
 
 export { TAG };
 
@@ -117,6 +121,13 @@ export function encodeBindRequest(messageId, bindDn, password) {
 
 export function encodeUnbindRequest(messageId) {
   return encodeLdapMessage(messageId, encodeTlv(TAG.UNBIND_REQUEST, Buffer.alloc(0)));
+}
+
+export function encodeStartTlsRequest(messageId) {
+  return encodeLdapMessage(
+    messageId,
+    encodeTlv(TAG.EXTENDED_REQUEST, encodeTlv(0x80, Buffer.from(LDAP_STARTTLS_OID, 'utf8')))
+  );
 }
 
 function encodeFilter(filter) {
@@ -245,7 +256,7 @@ export function decodeLdapMessage(buffer) {
     diagnostic: '',
     entry: null
   };
-  if (op.tag === TAG.BIND_RESPONSE || op.tag === TAG.SEARCH_RESULT_DONE) {
+  if (op.tag === TAG.BIND_RESPONSE || op.tag === TAG.SEARCH_RESULT_DONE || op.tag === TAG.EXTENDED_RESPONSE) {
     Object.assign(message, parseResult(op));
   } else if (op.tag === TAG.SEARCH_RESULT_ENTRY) {
     message.entry = parseSearchEntry(op);
