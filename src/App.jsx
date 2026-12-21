@@ -2112,6 +2112,7 @@ const defaults = {
       all: false
     },
     // Using AAP only. Forces Controller to reinstall project collections/roles.
+    // Legacy alias kept for imported JSON. Canonical control is aap.force_controller_collection_refresh.
     refresh_controller_dependencies: false,
     // When true: only refresh group_vars (vars/vault) + optional git push.
     // Skips playbook regeneration and Controller org/project/JT/workflow apply.
@@ -2722,6 +2723,8 @@ const defaults = {
     hub_publish_preflight_collection_names: [...PREFLIGHT_HUB_COLLECTION_OPTIONS],
     hub_mark_ado_validated: false,
     hub_force_ado_collection_update: false,
+    // Independent of Hub publishing and Replace all generated content.
+    force_controller_collection_refresh: false,
     // When true: run Hub collection and/or EE push without scaffolding playbooks / Contoller apply / other components
     hub_update_collection_only: false,
     standalone_run: false,
@@ -3369,6 +3372,7 @@ function App() {
   const [storageClassDriverTab, setStorageClassDriverTab] = useState('nfs');
   const [activeCredentialConfigTab, setActiveCredentialConfigTab] = useState('vault');
   const [activeAapConfigTab, setActiveAapConfigTab] = useState('general');
+  const [wizardAapConfigTab, setWizardAapConfigTab] = useState('general');
   const [activeHubSubTab, setActiveHubSubTab] = useState('collections');
   const [hubCollectionInventory, setHubCollectionInventory] = useState({
     status: 'unchecked',
@@ -4495,6 +4499,550 @@ function App() {
     );
   };
 
+  const renderAapHubConfiguration = () => (
+    <Grid hasGutter>
+      <GridItem span={12}>
+        <div style={{ marginBottom: '8px', marginTop: '4px' }}>
+          {labelWithHelp(
+            'Hub settings',
+            aapHelp.hubTabAuth,
+            '',
+            '',
+            { required: false }
+          )}
+        </div>
+        {(() => {
+          const hubReadiness = evaluateConfigureAapHubReadiness(data);
+          if (!hubReadiness.applicable || hubReadiness.ready) return null;
+          return (
+            <div
+              className="ado-field-error"
+              role="alert"
+              data-testid="configure-aap-hub-missing"
+              style={{
+                marginBottom: '12px',
+                padding: '8px 10px',
+                border: '1px solid #c9190b',
+                borderRadius: '4px',
+                background: 'rgba(201, 25, 11, 0.06)'
+              }}
+            >
+              <div style={{ fontWeight: 600, marginBottom: '6px' }}>
+                Missing required Hub settings
+                {' '}
+                ({hubReadiness.missing.length})
+              </div>
+              <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
+                {hubReadiness.missing.map((item) => (
+                  <li key={item.label} style={{ marginBottom: '4px' }}>
+                    <button
+                      type="button"
+                      className="ado-missing-field-link"
+                      data-testid={`configure-aap-hub-missing-${item.field || item.label}`}
+                      onClick={() => {
+                        if (item.tab) setActiveAapConfigTab(item.tab);
+                        if (item.hubSubTab) setActiveHubSubTab(item.hubSubTab);
+                      }}
+                    >
+                      {item.label}
+                    </button>
+                    {item.detail ? (
+                      <span style={{ display: 'block', fontWeight: 400, marginTop: '2px' }}>
+                        {item.detail}
+                      </span>
+                    ) : null}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          );
+        })()}
+      </GridItem>
+      <GridItem span={12}>
+        <FormGroup
+          label={labelWithHelp(
+            'Hub hostname',
+            aapHelp.hubHostname,
+            '',
+            'aap.hub_hostname',
+            {
+              required: Boolean(
+                data.aap.hub_publish_ado_collection
+                || data.aap.hub_publish_preflight_collections
+                || data.aap.hub_push_ee
+              )
+            }
+          )}
+        >
+          <TextInput
+            value={data.aap.hub_hostname || ''}
+            onChange={(_, v) => setAapHubHostname(v)}
+            placeholder={
+              hostnameFromUrl(data.aap.hostname)
+              || 'aap.example.com'
+            }
+            isRequired={Boolean(
+              data.aap.hub_publish_ado_collection
+              || data.aap.hub_publish_preflight_collections
+              || data.aap.hub_push_ee
+            )}
+          />
+        </FormGroup>
+      </GridItem>
+      <GridItem span={12}>
+        <Tabs
+          activeKey={activeHubSubTab}
+          onSelect={(_, key) => setActiveHubSubTab(key)}
+        >
+          <Tab eventKey="collections" title="Collections" />
+          <Tab eventKey="execution_environment" title="Execution Environment" />
+        </Tabs>
+      </GridItem>
+      {activeHubSubTab === 'collections' && (
+        <GridItem span={12}>
+          <FormGroup label={labelWithHelp('Collections', aapHelp.hubCollections)}>
+            <Checkbox
+              label={labelWithHelp(
+                'Install or update infra.automation_development_office',
+                aapHelp.hubPublishCollection
+              )}
+              isChecked={data.aap.hub_publish_ado_collection === true}
+              onChange={(_, v) => setAapHubValidated(v)}
+            />
+            <div style={{ marginTop: '10px' }}>
+              <Checkbox
+                label={labelWithHelp(
+                  'Force update if already installed',
+                  aapHelp.hubForceCollectionUpdate
+                )}
+                isChecked={data.aap.hub_force_ado_collection_update}
+                isDisabled={!data.aap.hub_publish_ado_collection}
+                onChange={(_, v) => set('aap.hub_force_ado_collection_update', v)}
+              />
+            </div>
+            <div style={{ marginTop: '10px' }}>
+              <Checkbox
+                id="aap-hub-publish-preflight-collections"
+                label={labelWithHelp(
+                  'Install additional playbook requirement collections',
+                  aapHelp.hubPublishPreflightCollections
+                )}
+                isChecked={data.aap.hub_publish_preflight_collections === true}
+                onChange={(_, v) => setAapHubPublishPreflightCollections(v)}
+              />
+            </div>
+            {data.aap.hub_publish_preflight_collections === true && (
+              <div style={{ marginTop: '10px' }}>
+                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' }}>
+                  <span style={{ fontWeight: 600 }}>
+                    Select collections
+                    {' '}
+                    ({(data.aap.hub_publish_preflight_collection_names || []).length}/
+                    {PREFLIGHT_HUB_COLLECTION_OPTIONS.length})
+                  </span>
+                  <Button
+                    variant="link"
+                    isInline
+                    onClick={() => {
+                      set(
+                        'aap.hub_publish_preflight_collection_names',
+                        [...PREFLIGHT_HUB_COLLECTION_OPTIONS]
+                      );
+                    }}
+                  >
+                    Select all
+                  </Button>
+                  <Button
+                    variant="link"
+                    isInline
+                    onClick={() => {
+                      set('aap.hub_publish_preflight_collection_names', []);
+                    }}
+                  >
+                    Clear all
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    isSmall
+                    isDisabled={hubInventoryBound.busy}
+                    onClick={() => { checkHubCollectionInventory(); }}
+                    data-testid="hub-collection-inventory-check"
+                  >
+                    {hubInventoryBound.busy
+                      ? 'Checking…'
+                      : 'Check installed collections'}
+                  </Button>
+                  <span style={{ fontSize: '13px' }}>
+                    {labelWithHelp('', aapHelp.hubInventoryCheck)}
+                  </span>
+                </div>
+                {(() => {
+                  const inventorySummary = summarizeHubCollectionInventory({
+                    inventory: hubInventoryBound,
+                    requirements: HUB_ADO_REQUIRED_CONSTRAINTS,
+                    busy: hubInventoryBound.busy === true
+                  });
+                  const depEval = evaluateHubPreflightDependencySatisfaction({
+                    selectedNames: data.aap.hub_publish_preflight_collection_names,
+                    inventory: hubInventoryBound,
+                    requirements: HUB_ADO_REQUIRED_CONSTRAINTS
+                  });
+
+                  const panels = [];
+                  if (inventorySummary.kind === 'loading') {
+                    panels.push(
+                      <div
+                        key="inv-loading"
+                        role="status"
+                        data-testid="hub-collection-inventory-loading"
+                        style={{
+                          marginBottom: '8px',
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          border: `1px solid ${borderColor}`,
+                          background: isDark ? '#1f1f1f' : '#f5f5f5',
+                          color: mutedTextColor,
+                          fontSize: '13px'
+                        }}
+                      >
+                        {inventorySummary.headline}
+                      </div>
+                    );
+                  } else if (inventorySummary.kind === 'error') {
+                    panels.push(
+                      <div
+                        key="inv-error"
+                        role="alert"
+                        data-testid="hub-collection-inventory-error"
+                        style={{
+                          marginBottom: '8px',
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          border: `1px solid ${borderColor}`,
+                          background: isDark ? '#1f1f1f' : '#f5f5f5',
+                          color: mutedTextColor,
+                          fontSize: '13px'
+                        }}
+                      >
+                        <div style={{ fontWeight: 600 }}>{inventorySummary.headline}</div>
+                        <div style={{ marginTop: '4px' }}>{inventorySummary.detail}</div>
+                        {inventorySummary.error ? (
+                          <div style={{ marginTop: '4px' }}>{inventorySummary.error}</div>
+                        ) : null}
+                      </div>
+                    );
+                  } else if (inventorySummary.kind === 'ok') {
+                    panels.push(
+                      <div
+                        key="inv-ok"
+                        role="status"
+                        data-testid="hub-collection-inventory-result"
+                        style={{
+                          marginBottom: '8px',
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          border: `1px solid ${borderColor}`,
+                          background: isDark ? '#1f1f1f' : '#f5f5f5',
+                          fontSize: '13px'
+                        }}
+                      >
+                        <div style={{ fontWeight: 600 }}>{inventorySummary.headline}</div>
+                        {inventorySummary.detail ? (
+                          <div style={{ marginTop: '4px', color: mutedTextColor }}>
+                            {inventorySummary.detail}
+                          </div>
+                        ) : null}
+                        <Button
+                          variant="link"
+                          isInline
+                          isSmall
+                          style={{ marginTop: '4px', paddingLeft: 0 }}
+                          data-testid="hub-collection-inventory-details-toggle"
+                          onClick={() => {
+                            setHubCollectionInventory((prev) => ({
+                              ...prev,
+                              detailsOpen: !prev.detailsOpen
+                            }));
+                          }}
+                        >
+                          {hubInventoryBound.detailsOpen
+                            ? 'Hide installed versions'
+                            : 'Show installed versions'}
+                        </Button>
+                        {hubInventoryBound.detailsOpen ? (
+                          <ul
+                            data-testid="hub-collection-inventory-details"
+                            style={{ margin: '6px 0 0 18px', padding: 0 }}
+                          >
+                            {inventorySummary.installedRows.length === 0 ? (
+                              <li style={{ color: mutedTextColor }}>
+                                No required collections found on Hub.
+                              </li>
+                            ) : inventorySummary.installedRows.map((row) => (
+                              <li key={row.name}>
+                                <code>{row.name}</code>
+                                {': '}
+                                {row.versions.join(', ')}
+                              </li>
+                            ))}
+                            {inventorySummary.missing.length ? (
+                              <li style={{ marginTop: '4px' }}>
+                                Missing:
+                                {' '}
+                                {inventorySummary.missing.map((name) => (
+                                  <code key={name} style={{ marginRight: '6px' }}>{name}</code>
+                                ))}
+                              </li>
+                            ) : null}
+                          </ul>
+                        ) : null}
+                      </div>
+                    );
+                  }
+
+                  // Selection-aware warning (confirmed missing only after inventory).
+                  if (depEval.status === HUB_DEP_STATUS.WARNING) {
+                    panels.push(
+                      <div
+                        key="dep-warn"
+                        role="alert"
+                        data-testid="hub-collection-deps-warning"
+                        style={{
+                          marginBottom: '8px',
+                          padding: '8px 10px',
+                          borderRadius: '6px',
+                          border: '1px solid #c9190b',
+                          background: 'rgba(201, 25, 11, 0.06)',
+                          color: isDark ? '#f5c6c2' : '#5c1a14',
+                          fontSize: '13px'
+                        }}
+                      >
+                        {depEval.message}
+                      </div>
+                    );
+                  }
+
+                  return panels;
+                })()}
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
+                    gap: '4px 12px',
+                    maxHeight: '240px',
+                    overflowY: 'auto',
+                    padding: '10px 12px',
+                    border: `1px solid ${borderColor}`,
+                    borderRadius: '6px',
+                    background: isDark ? '#1f1f1f' : '#fafafa'
+                  }}
+                >
+                  {PREFLIGHT_HUB_COLLECTION_OPTIONS.map(name => {
+                    const selected = (data.aap.hub_publish_preflight_collection_names || [])
+                      .includes(name);
+                    return (
+                      <Checkbox
+                        key={name}
+                        id={`hub-preflight-col-${name}`}
+                        label={name}
+                        isChecked={selected}
+                        onChange={(_, v) => toggleHubPreflightCollectionName(name, v)}
+                      />
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </FormGroup>
+          <FormGroup
+            label={labelWithHelp(
+              'Controller Dependencies',
+              aapHelp.forceControllerCollectionRefresh
+            )}
+            style={{ marginTop: '16px' }}
+          >
+            <Checkbox
+              id="aap-force-controller-collection-refresh"
+              data-testid="aap-force-controller-collection-refresh"
+              label={labelWithHelp(
+                'Force Controller collection refresh',
+                aapHelp.forceControllerCollectionRefresh
+              )}
+              isChecked={data.aap?.force_controller_collection_refresh === true}
+              isDisabled={data.aap?.enabled === false}
+              onChange={(_, v) => {
+                setData(prev => {
+                  const copy = JSON.parse(JSON.stringify(prev));
+                  if (!copy.aap) copy.aap = {};
+                  if (!copy.git) copy.git = {};
+                  copy.aap.force_controller_collection_refresh = v === true;
+                  copy.git.refresh_controller_dependencies = v === true;
+                  return copy;
+                });
+              }}
+            />
+            <p className="ado-git-advanced-note">
+              Download collections again during project synchronization, even when versions are unchanged.
+            </p>
+          </FormGroup>
+        </GridItem>
+      )}
+      {activeHubSubTab === 'execution_environment' && (
+        <>
+          <GridItem span={12}>
+            <FormGroup label={labelWithHelp('Execution environment (optional)', aapHelp.hubExecutionEnvironment)}>
+              <Checkbox
+                id="aap-hub-push-ee"
+                label="Push ADO EE image to AAP Hub"
+                isChecked={data.aap.hub_push_ee === true}
+                onChange={(_, v) => setAapHubPushEe(v)}
+              />
+            </FormGroup>
+          </GridItem>
+          {data.aap.hub_push_ee && (
+            <>
+              <GridItem span={12}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', flexWrap: 'wrap' }}>
+                  <Checkbox
+                    id="aap-hub-ee-pull"
+                    label="Pull source from a registry"
+                    isChecked={data.aap.hub_ee_pull === true}
+                    onChange={(_, v) => {
+                      setData(prev => {
+                        const copy = JSON.parse(JSON.stringify(prev));
+                        if (!copy.aap) copy.aap = {};
+                        copy.aap.hub_ee_pull = v === true;
+                        copy.aap.hub_ee_source_image = v
+                          ? HUB_EE_REGISTRY_SOURCE
+                          : HUB_EE_BAKED_SOURCE;
+                        return copy;
+                      });
+                    }}
+                  />
+                  {labelWithHelp('', aapHelp.hubEePullSource)}
+                </div>
+                <p style={{ color: mutedTextColor, marginTop: '4px', marginBottom: 0, fontSize: '13px' }}>
+                  Leave unchecked for disconnected labs.
+                </p>
+              </GridItem>
+              <GridItem span={8}>
+                <FormGroup
+                  label={labelWithHelp('Source image', aapHelp.hubEeSourceImage)}
+                >
+                  <TextInput
+                    value={data.aap.hub_ee_source_image || (data.aap.hub_ee_pull ? HUB_EE_REGISTRY_SOURCE : HUB_EE_BAKED_SOURCE)}
+                    onChange={(_, v) => set('aap.hub_ee_source_image', v)}
+                    placeholder={data.aap.hub_ee_pull ? HUB_EE_REGISTRY_SOURCE : HUB_EE_BAKED_SOURCE}
+                  />
+                </FormGroup>
+              </GridItem>
+              <GridItem span={4}>
+                <FormGroup
+                  label={labelWithHelp('Registry image name', aapHelp.hubEeImageName)}
+                >
+                  <TextInput
+                    value={data.aap.hub_ee_name}
+                    onChange={(_, v) => setAapHubEeNameField('hub_ee_name', normalizeHubImageName(v))}
+                    placeholder={defaultHubImageName()}
+                  />
+                  <p style={{ color: mutedTextColor, marginTop: '4px', marginBottom: 0, fontSize: '13px' }}>
+                    Registry image name must be lowercase.
+                  </p>
+                </FormGroup>
+              </GridItem>
+              <GridItem span={4}>
+                <FormGroup label="Tag">
+                  <TextInput
+                    value={data.aap.hub_ee_tag}
+                    onChange={(_, v) => set('aap.hub_ee_tag', v)}
+                  />
+                </FormGroup>
+              </GridItem>
+              <GridItem span={8}>
+                <FormGroup
+                  label={labelWithHelp('Hub registry host', aapHelp.hubEeRegistryHost)}
+                >
+                  <TextInput
+                    value={data.aap.hub_ee_registry}
+                    onChange={(_, v) => set('aap.hub_ee_registry', v)}
+                    placeholder={
+                      data.aap.hub_hostname
+                      || hostnameFromUrl(data.aap.hostname)
+                      || 'aap.example.com'
+                    }
+                  />
+                </FormGroup>
+              </GridItem>
+              <GridItem span={12}>
+                <FormGroup
+                  label={labelWithHelp(
+                    'Registry authentication',
+                    aapHelp.containerRegistryCredential
+                  )}
+                >
+                  <Grid hasGutter>
+                    <GridItem span={8}>
+                      <FormGroup label="Registry host">
+                        <TextInput
+                          id="field-aap-registry-host"
+                          value={data.aap.container_registry_credential?.host || ''}
+                          onChange={(_, v) => set('aap.container_registry_credential.host', v)}
+                          placeholder={
+                            data.aap.hub_ee_registry
+                            || data.aap.hub_hostname
+                            || hostnameFromUrl(data.aap.hostname)
+                            || 'aap.example.com'
+                          }
+                        />
+                      </FormGroup>
+                    </GridItem>
+                    <GridItem span={12}>
+                      {renderRegistryAuthenticationControls('hub-ee-registry')}
+                    </GridItem>
+                  </Grid>
+                </FormGroup>
+              </GridItem>
+              <GridItem span={12}>
+                <Checkbox
+                  id="aap-hub-ee-create-ee"
+                  label="Create or update Controller execution environment after push"
+                  isChecked={data.aap.hub_ee_create_execution_environment !== false}
+                  onChange={(_, v) => set('aap.hub_ee_create_execution_environment', v)}
+                />
+              </GridItem>
+              {data.aap.hub_ee_create_execution_environment !== false && (
+                <GridItem span={6}>
+                  <FormGroup
+                    label={labelWithHelp(
+                      'Controller EE name',
+                      aapHelp.hubEeControllerName
+                    )}
+                  >
+                    <TextInput
+                      value={data.aap.hub_ee_execution_environment_name}
+                      onChange={(_, v) => setAapHubEeNameField('hub_ee_execution_environment_name', v)}
+                      placeholder={defaultOrgEeName(data.aap.organization || 'ADO')}
+                    />
+                  </FormGroup>
+                </GridItem>
+              )}
+              <GridItem span={12}>
+                <FormGroup label="Description">
+                  <textarea
+                    value={data.aap.hub_ee_description}
+                    onChange={e => set('aap.hub_ee_description', e.target.value)}
+                    rows={3}
+                    style={{ width: '100%', padding: '8px' }}
+                  />
+                </FormGroup>
+              </GridItem>
+            </>
+          )}
+        </>
+      )}
+    </Grid>
+  );
+
   const renderPlatformAccordion = (id, title, body) => (
     <div
       id={id === 'aap' ? 'aap-configuration' : `platform-card-${id}`}
@@ -4634,7 +5182,7 @@ function App() {
   const step4Accessible = isStep4Accessible(wizardData, { installOnly });
   const quickConfigure = quickAction === 'configure-aap';
   const configureAapTabs = ['general', 'license', 'hub', 'tools', 'galaxy', 'authentication', 'credentials'];
-  // Nested AAP tool tabs live in Configure / Onboard / Install workspaces — not wizard Step 3.
+  // Configure / Onboard / Install keep their full AAP tab sets. Wizard Step 3 reuses General + Hub.
   const aapTabsForWorkspace = quickAction === 'configure-aap'
     ? configureAapTabs
     : quickAction === 'onboard-aap'
@@ -7585,7 +8133,12 @@ function App() {
     if (merged.git.refresh_controller_dependencies === undefined) {
       merged.git.refresh_controller_dependencies = false;
     }
-    merged.git.refresh_controller_dependencies = merged.git.refresh_controller_dependencies === true;
+    merged.git.refresh_controller_dependencies = merged.git.refresh_controller_dependencies === true
+      || merged.aap?.force_controller_collection_refresh === true
+      || normalizedInput.aap?.force_controller_collection_refresh === true
+      || normalizedInput.git?.refresh_controller_dependencies === true;
+    if (!merged.aap) merged.aap = {};
+    merged.aap.force_controller_collection_refresh = merged.git.refresh_controller_dependencies === true;
     // Same rule for the Install OpenShift release: an imported block that never had one keeps the
     // value it implied when it was saved. A release that is present, even an old one, is kept as is.
     if (normalizedInput.openshift?.agent_installer
@@ -7708,6 +8261,12 @@ function App() {
       id: credential.id || `imported-credential-${index + 1}`
     }));
     if (merged.aap.hub_force_ado_collection_update === undefined) merged.aap.hub_force_ado_collection_update = false;
+    if (merged.aap.force_controller_collection_refresh === undefined) {
+      merged.aap.force_controller_collection_refresh = merged.git?.refresh_controller_dependencies === true;
+    }
+    merged.aap.force_controller_collection_refresh = merged.aap.force_controller_collection_refresh === true
+      || merged.git?.refresh_controller_dependencies === true;
+    merged.git.refresh_controller_dependencies = merged.aap.force_controller_collection_refresh === true;
     if (merged.aap.hub_publish_ado_collection === undefined) merged.aap.hub_publish_ado_collection = false;
     if (merged.aap.hub_publish_preflight_collections === undefined) {
       merged.aap.hub_publish_preflight_collections = false;
@@ -7747,6 +8306,10 @@ function App() {
       }
       if (merged.hub.force_ado_collection_update !== undefined) {
         merged.aap.hub_force_ado_collection_update = merged.hub.force_ado_collection_update === true;
+      }
+      if (merged.hub.force_controller_collection_refresh !== undefined) {
+        merged.aap.force_controller_collection_refresh = merged.hub.force_controller_collection_refresh === true;
+        merged.git.refresh_controller_dependencies = merged.aap.force_controller_collection_refresh;
       }
       if (merged.hub.push_ee !== undefined) merged.aap.hub_push_ee = merged.hub.push_ee === true;
       if (merged.hub.hostname) merged.aap.hub_hostname = merged.hub.hostname;
@@ -7903,7 +8466,10 @@ function App() {
     if (merged.git.refresh_controller_dependencies === undefined) {
       merged.git.refresh_controller_dependencies = false;
     }
-    merged.git.refresh_controller_dependencies = merged.git.refresh_controller_dependencies === true;
+    merged.git.refresh_controller_dependencies = merged.git.refresh_controller_dependencies === true
+      || merged.aap?.force_controller_collection_refresh === true;
+    if (!merged.aap) merged.aap = {};
+    merged.aap.force_controller_collection_refresh = merged.git.refresh_controller_dependencies === true;
     if (merged.git.username === undefined) merged.git.username = '';
     if (merged.additional_environments === undefined) merged.additional_environments = ['prod'];
     merged.additional_environments = parseAdditionalEnvironmentsList(merged.additional_environments);
@@ -8504,6 +9070,10 @@ function App() {
       payload.aap.machine_credential.name = normalizeOrgScopedName(payload.aap.machine_credential.name, org, 'machine');
       payload.aap.hub_mark_ado_validated = payload.aap.hub_publish_ado_collection === true;
       if (payload.aap.hub_force_ado_collection_update === undefined) payload.aap.hub_force_ado_collection_update = false;
+      payload.aap.force_controller_collection_refresh = payload.aap.force_controller_collection_refresh === true
+        || payload.git?.refresh_controller_dependencies === true;
+      if (!payload.git) payload.git = {};
+      payload.git.refresh_controller_dependencies = payload.aap.force_controller_collection_refresh === true;
       syncAapStandaloneFields(payload.aap);
       if (payload.aap.standalone_run === true) {
         const keepHubHarden = dedicatedHubPostgresRequested(payload);
@@ -8558,6 +9128,7 @@ function App() {
           ? payload.aap.hub_publish_preflight_collection_names
           : [],
         force_ado_collection_update: payload.aap.hub_force_ado_collection_update === true,
+        force_controller_collection_refresh: payload.aap.force_controller_collection_refresh === true,
         mark_ado_validated: payload.aap.hub_mark_ado_validated === true,
         update_only: payload.aap.hub_update_collection_only === true,
         push_ee: payload.aap.hub_push_ee === true
@@ -14253,7 +14824,6 @@ replace: console=tty0`}</pre>
         <p><strong>Environment variables:</strong> remove and regenerate <code>group_vars/all/&lt;env&gt;</code> for the current Environment Type only.</p>
         <p><strong>Job and workflow templates:</strong> remove and regenerate <code>configs/job_templates</code> and <code>configs/workflows</code>.</p>
         <p><strong>All:</strong> re-clone from Git and wipe <code>group_vars</code>, <code>playbooks</code>, and <code>configs</code> before scaffolding.</p>
-        <p><strong>Refresh Controller project dependencies:</strong> Using AAP only. Changes the generated requirements stamp so Controller reinstalls project collections and roles instead of reusing a stale cache.</p>
       </>
     ),
     overrideGroupVarsEnv: (
@@ -14277,8 +14847,7 @@ replace: console=tty0`}</pre>
     refreshControllerDependencies: (
       <>
         <p>Available only when Using AAP. Default is off.</p>
-        <p>Controller reuses installed collections while <code>collections/requirements.yml</code> is unchanged, even if Hub republished the same version with different files.</p>
-        <p>When enabled, Preflight stamps that requirements file, publishes it, syncs the configured project, and reports failure unless the sync log shows collection installation actually ran.</p>
+        <p>This Git control moved to AAP Hub → Controller Dependencies, including the normal Using AAP wizard.</p>
       </>
     ),
     skipTlsVerify: (
@@ -14394,6 +14963,14 @@ replace: console=tty0`}</pre>
           Overwrites an existing <code>infra.automation_development_office</code> in Hub validated
           content. Additional playbook collections always skip when the version already exists.
         </p>
+      </>
+    ),
+    forceControllerCollectionRefresh: (
+      <>
+        <p>Available when Using AAP, including when Hub publishing is off. Default is off.</p>
+        <p>Independent of collection publishing, force publishing, and Replace all generated content.</p>
+        <p>Only this checkbox generates a new Controller collection refresh. Hub content changes are reported as a warning and do not refresh automatically.</p>
+        <p>When enabled, Preflight downloads collections again during project synchronization and reports failure unless the sync log shows collection installation actually ran.</p>
       </>
     ),
     hubInventoryCheck: (
@@ -17348,31 +17925,6 @@ replace: console=tty0`}</pre>
                         {overrideDisabledReason}
                       </p>
                     )}
-                    <Checkbox
-                      id="git-refresh-controller-dependencies"
-                      label={labelWithHelp(
-                        'Refresh Controller project dependencies',
-                        gitHelp.refreshControllerDependencies
-                      )}
-                      isChecked={data.aap?.enabled !== false && (
-                        data.git?.refresh_controller_dependencies === true
-                        || data.git?.overrides?.all === true
-                      )}
-                      isDisabled={data.aap?.enabled === false || data.git?.overrides?.all === true}
-                      onChange={(_, v) => {
-                        setData(prev => {
-                          const copy = JSON.parse(JSON.stringify(prev));
-                          if (!copy.git) copy.git = {};
-                          copy.git.refresh_controller_dependencies = v === true;
-                          return copy;
-                        });
-                      }}
-                    />
-                    <p className="ado-git-advanced-note">
-                      Force Controller to reinstall project collection and role dependencies during synchronization, preventing stale cached content after collection updates.
-                      {data.aap?.enabled === false ? ' Not used when AAP is off.' : ''}
-                      {data.git?.overrides?.all === true ? ' Included because Replace all generated content is enabled.' : ''}
-                    </p>
                   </section>
                 </div>
               );
@@ -31781,7 +32333,18 @@ ${vaultYaml}
                           <>
                             {renderWizardRequired('aap')}
                             {renderStepHelpLinks('platform.aap', { troubleshooting: 'ado-preflight-ui/docs/preflight-user-guide/troubleshooting.md' })}
-                            {renderAapGeneralConfiguration({ authMode: 'platform' })}
+                            <Tabs
+                              activeKey={wizardAapConfigTab === 'hub' ? 'hub' : 'general'}
+                              onSelect={(_, key) => setWizardAapConfigTab(key)}
+                            >
+                              <Tab eventKey="general" title="General" />
+                              <Tab eventKey="hub" title="Hub" />
+                            </Tabs>
+                            <div style={{ marginTop: '16px' }}>
+                              {wizardAapConfigTab === 'hub'
+                                ? renderAapHubConfiguration()
+                                : renderAapGeneralConfiguration({ authMode: 'platform' })}
+                            </div>
                             {renderWizardContinue('aap')}
                           </>
                         )}
@@ -31930,518 +32493,7 @@ ${vaultYaml}
                   )}
                   {activeAapConfigTab === 'general' && renderAapGeneralConfiguration({ authMode: 'configure-aap' })}
                   
-                  {activeAapConfigTab === 'hub' && (
-                    <Grid hasGutter>
-                      <GridItem span={12}>
-                        <div style={{ marginBottom: '8px', marginTop: '4px' }}>
-                          {labelWithHelp(
-                            'Hub settings',
-                            aapHelp.hubTabAuth,
-                            '',
-                            '',
-                            { required: false }
-                          )}
-                        </div>
-                        {(() => {
-                          const hubReadiness = evaluateConfigureAapHubReadiness(data);
-                          if (!hubReadiness.applicable || hubReadiness.ready) return null;
-                          return (
-                            <div
-                              className="ado-field-error"
-                              role="alert"
-                              data-testid="configure-aap-hub-missing"
-                              style={{
-                                marginBottom: '12px',
-                                padding: '8px 10px',
-                                border: '1px solid #c9190b',
-                                borderRadius: '4px',
-                                background: 'rgba(201, 25, 11, 0.06)'
-                              }}
-                            >
-                              <div style={{ fontWeight: 600, marginBottom: '6px' }}>
-                                Missing required Hub settings
-                                {' '}
-                                ({hubReadiness.missing.length})
-                              </div>
-                              <ul style={{ margin: '0 0 0 18px', padding: 0 }}>
-                                {hubReadiness.missing.map((item) => (
-                                  <li key={item.label} style={{ marginBottom: '4px' }}>
-                                    <button
-                                      type="button"
-                                      className="ado-missing-field-link"
-                                      data-testid={`configure-aap-hub-missing-${item.field || item.label}`}
-                                      onClick={() => {
-                                        if (item.tab) setActiveAapConfigTab(item.tab);
-                                        if (item.hubSubTab) setActiveHubSubTab(item.hubSubTab);
-                                      }}
-                                    >
-                                      {item.label}
-                                    </button>
-                                    {item.detail ? (
-                                      <span style={{ display: 'block', fontWeight: 400, marginTop: '2px' }}>
-                                        {item.detail}
-                                      </span>
-                                    ) : null}
-                                  </li>
-                                ))}
-                              </ul>
-                            </div>
-                          );
-                        })()}
-                      </GridItem>
-                      <GridItem span={12}>
-                        <FormGroup
-                          label={labelWithHelp(
-                            'Hub hostname',
-                            aapHelp.hubHostname,
-                            '',
-                            'aap.hub_hostname',
-                            {
-                              required: Boolean(
-                                data.aap.hub_publish_ado_collection
-                                || data.aap.hub_publish_preflight_collections
-                                || data.aap.hub_push_ee
-                              )
-                            }
-                          )}
-                        >
-                          <TextInput
-                            value={data.aap.hub_hostname || ''}
-                            onChange={(_, v) => setAapHubHostname(v)}
-                            placeholder={
-                              hostnameFromUrl(data.aap.hostname)
-                              || 'aap.example.com'
-                            }
-                            isRequired={Boolean(
-                              data.aap.hub_publish_ado_collection
-                              || data.aap.hub_publish_preflight_collections
-                              || data.aap.hub_push_ee
-                            )}
-                          />
-                        </FormGroup>
-                      </GridItem>
-                      <GridItem span={12}>
-                        <Tabs
-                          activeKey={activeHubSubTab}
-                          onSelect={(_, key) => setActiveHubSubTab(key)}
-                        >
-                          <Tab eventKey="collections" title="Collections" />
-                          <Tab eventKey="execution_environment" title="Execution Environment" />
-                        </Tabs>
-                      </GridItem>
-                      {activeHubSubTab === 'collections' && (
-                        <GridItem span={12}>
-                          <FormGroup label={labelWithHelp('Collections', aapHelp.hubCollections)}>
-                            <Checkbox
-                              label={labelWithHelp(
-                                'Install or update infra.automation_development_office',
-                                aapHelp.hubPublishCollection
-                              )}
-                              isChecked={data.aap.hub_publish_ado_collection === true}
-                              onChange={(_, v) => setAapHubValidated(v)}
-                            />
-                            <div style={{ marginTop: '10px' }}>
-                              <Checkbox
-                                label={labelWithHelp(
-                                  'Force update if already installed',
-                                  aapHelp.hubForceCollectionUpdate
-                                )}
-                                isChecked={data.aap.hub_force_ado_collection_update}
-                                isDisabled={!data.aap.hub_publish_ado_collection}
-                                onChange={(_, v) => set('aap.hub_force_ado_collection_update', v)}
-                              />
-                            </div>
-                            <div style={{ marginTop: '10px' }}>
-                              <Checkbox
-                                id="aap-hub-publish-preflight-collections"
-                                label={labelWithHelp(
-                                  'Install additional playbook requirement collections',
-                                  aapHelp.hubPublishPreflightCollections
-                                )}
-                                isChecked={data.aap.hub_publish_preflight_collections === true}
-                                onChange={(_, v) => setAapHubPublishPreflightCollections(v)}
-                              />
-                            </div>
-                            {data.aap.hub_publish_preflight_collections === true && (
-                              <div style={{ marginTop: '10px' }}>
-                                <div style={{ display: 'flex', gap: '10px', flexWrap: 'wrap', alignItems: 'center', marginBottom: '8px' }}>
-                                  <span style={{ fontWeight: 600 }}>
-                                    Select collections
-                                    {' '}
-                                    ({(data.aap.hub_publish_preflight_collection_names || []).length}/
-                                    {PREFLIGHT_HUB_COLLECTION_OPTIONS.length})
-                                  </span>
-                                  <Button
-                                    variant="link"
-                                    isInline
-                                    onClick={() => {
-                                      set(
-                                        'aap.hub_publish_preflight_collection_names',
-                                        [...PREFLIGHT_HUB_COLLECTION_OPTIONS]
-                                      );
-                                    }}
-                                  >
-                                    Select all
-                                  </Button>
-                                  <Button
-                                    variant="link"
-                                    isInline
-                                    onClick={() => {
-                                      set('aap.hub_publish_preflight_collection_names', []);
-                                    }}
-                                  >
-                                    Clear all
-                                  </Button>
-                                  <Button
-                                    variant="secondary"
-                                    isSmall
-                                    isDisabled={hubInventoryBound.busy}
-                                    onClick={() => { checkHubCollectionInventory(); }}
-                                    data-testid="hub-collection-inventory-check"
-                                  >
-                                    {hubInventoryBound.busy
-                                      ? 'Checking…'
-                                      : 'Check installed collections'}
-                                  </Button>
-                                  <span style={{ fontSize: '13px' }}>
-                                    {labelWithHelp('', aapHelp.hubInventoryCheck)}
-                                  </span>
-                                </div>
-                                {(() => {
-                                  const inventorySummary = summarizeHubCollectionInventory({
-                                    inventory: hubInventoryBound,
-                                    requirements: HUB_ADO_REQUIRED_CONSTRAINTS,
-                                    busy: hubInventoryBound.busy === true
-                                  });
-                                  const depEval = evaluateHubPreflightDependencySatisfaction({
-                                    selectedNames: data.aap.hub_publish_preflight_collection_names,
-                                    inventory: hubInventoryBound,
-                                    requirements: HUB_ADO_REQUIRED_CONSTRAINTS
-                                  });
-
-                                  const panels = [];
-                                  if (inventorySummary.kind === 'loading') {
-                                    panels.push(
-                                      <div
-                                        key="inv-loading"
-                                        role="status"
-                                        data-testid="hub-collection-inventory-loading"
-                                        style={{
-                                          marginBottom: '8px',
-                                          padding: '8px 10px',
-                                          borderRadius: '6px',
-                                          border: `1px solid ${borderColor}`,
-                                          background: isDark ? '#1f1f1f' : '#f5f5f5',
-                                          color: mutedTextColor,
-                                          fontSize: '13px'
-                                        }}
-                                      >
-                                        {inventorySummary.headline}
-                                      </div>
-                                    );
-                                  } else if (inventorySummary.kind === 'error') {
-                                    panels.push(
-                                      <div
-                                        key="inv-error"
-                                        role="alert"
-                                        data-testid="hub-collection-inventory-error"
-                                        style={{
-                                          marginBottom: '8px',
-                                          padding: '8px 10px',
-                                          borderRadius: '6px',
-                                          border: `1px solid ${borderColor}`,
-                                          background: isDark ? '#1f1f1f' : '#f5f5f5',
-                                          color: mutedTextColor,
-                                          fontSize: '13px'
-                                        }}
-                                      >
-                                        <div style={{ fontWeight: 600 }}>{inventorySummary.headline}</div>
-                                        <div style={{ marginTop: '4px' }}>{inventorySummary.detail}</div>
-                                        {inventorySummary.error ? (
-                                          <div style={{ marginTop: '4px' }}>{inventorySummary.error}</div>
-                                        ) : null}
-                                      </div>
-                                    );
-                                  } else if (inventorySummary.kind === 'ok') {
-                                    panels.push(
-                                      <div
-                                        key="inv-ok"
-                                        role="status"
-                                        data-testid="hub-collection-inventory-result"
-                                        style={{
-                                          marginBottom: '8px',
-                                          padding: '8px 10px',
-                                          borderRadius: '6px',
-                                          border: `1px solid ${borderColor}`,
-                                          background: isDark ? '#1f1f1f' : '#f5f5f5',
-                                          fontSize: '13px'
-                                        }}
-                                      >
-                                        <div style={{ fontWeight: 600 }}>{inventorySummary.headline}</div>
-                                        {inventorySummary.detail ? (
-                                          <div style={{ marginTop: '4px', color: mutedTextColor }}>
-                                            {inventorySummary.detail}
-                                          </div>
-                                        ) : null}
-                                        <Button
-                                          variant="link"
-                                          isInline
-                                          isSmall
-                                          style={{ marginTop: '4px', paddingLeft: 0 }}
-                                          data-testid="hub-collection-inventory-details-toggle"
-                                          onClick={() => {
-                                            setHubCollectionInventory((prev) => ({
-                                              ...prev,
-                                              detailsOpen: !prev.detailsOpen
-                                            }));
-                                          }}
-                                        >
-                                          {hubInventoryBound.detailsOpen
-                                            ? 'Hide installed versions'
-                                            : 'Show installed versions'}
-                                        </Button>
-                                        {hubInventoryBound.detailsOpen ? (
-                                          <ul
-                                            data-testid="hub-collection-inventory-details"
-                                            style={{ margin: '6px 0 0 18px', padding: 0 }}
-                                          >
-                                            {inventorySummary.installedRows.length === 0 ? (
-                                              <li style={{ color: mutedTextColor }}>
-                                                No required collections found on Hub.
-                                              </li>
-                                            ) : inventorySummary.installedRows.map((row) => (
-                                              <li key={row.name}>
-                                                <code>{row.name}</code>
-                                                {': '}
-                                                {row.versions.join(', ')}
-                                              </li>
-                                            ))}
-                                            {inventorySummary.missing.length ? (
-                                              <li style={{ marginTop: '4px' }}>
-                                                Missing:
-                                                {' '}
-                                                {inventorySummary.missing.map((name) => (
-                                                  <code key={name} style={{ marginRight: '6px' }}>{name}</code>
-                                                ))}
-                                              </li>
-                                            ) : null}
-                                          </ul>
-                                        ) : null}
-                                      </div>
-                                    );
-                                  }
-
-                                  // Selection-aware warning (confirmed missing only after inventory).
-                                  if (depEval.status === HUB_DEP_STATUS.WARNING) {
-                                    panels.push(
-                                      <div
-                                        key="dep-warn"
-                                        role="alert"
-                                        data-testid="hub-collection-deps-warning"
-                                        style={{
-                                          marginBottom: '8px',
-                                          padding: '8px 10px',
-                                          borderRadius: '6px',
-                                          border: '1px solid #c9190b',
-                                          background: 'rgba(201, 25, 11, 0.06)',
-                                          color: isDark ? '#f5c6c2' : '#5c1a14',
-                                          fontSize: '13px'
-                                        }}
-                                      >
-                                        {depEval.message}
-                                      </div>
-                                    );
-                                  }
-
-                                  return panels;
-                                })()}
-                                <div
-                                  style={{
-                                    display: 'grid',
-                                    gridTemplateColumns: 'repeat(auto-fill, minmax(240px, 1fr))',
-                                    gap: '4px 12px',
-                                    maxHeight: '240px',
-                                    overflowY: 'auto',
-                                    padding: '10px 12px',
-                                    border: `1px solid ${borderColor}`,
-                                    borderRadius: '6px',
-                                    background: isDark ? '#1f1f1f' : '#fafafa'
-                                  }}
-                                >
-                                  {PREFLIGHT_HUB_COLLECTION_OPTIONS.map(name => {
-                                    const selected = (data.aap.hub_publish_preflight_collection_names || [])
-                                      .includes(name);
-                                    return (
-                                      <Checkbox
-                                        key={name}
-                                        id={`hub-preflight-col-${name}`}
-                                        label={name}
-                                        isChecked={selected}
-                                        onChange={(_, v) => toggleHubPreflightCollectionName(name, v)}
-                                      />
-                                    );
-                                  })}
-                                </div>
-                              </div>
-                            )}
-                          </FormGroup>
-                        </GridItem>
-                      )}
-                      {activeHubSubTab === 'execution_environment' && (
-                        <>
-                          <GridItem span={12}>
-                            <FormGroup label={labelWithHelp('Execution environment (optional)', aapHelp.hubExecutionEnvironment)}>
-                              <Checkbox
-                                id="aap-hub-push-ee"
-                                label="Push ADO EE image to AAP Hub"
-                                isChecked={data.aap.hub_push_ee === true}
-                                onChange={(_, v) => setAapHubPushEe(v)}
-                              />
-                            </FormGroup>
-                          </GridItem>
-                          {data.aap.hub_push_ee && (
-                            <>
-                              <GridItem span={12}>
-                                <div style={{ display: 'flex', alignItems: 'flex-start', gap: '6px', flexWrap: 'wrap' }}>
-                                  <Checkbox
-                                    id="aap-hub-ee-pull"
-                                    label="Pull source from a registry"
-                                    isChecked={data.aap.hub_ee_pull === true}
-                                    onChange={(_, v) => {
-                                      setData(prev => {
-                                        const copy = JSON.parse(JSON.stringify(prev));
-                                        if (!copy.aap) copy.aap = {};
-                                        copy.aap.hub_ee_pull = v === true;
-                                        copy.aap.hub_ee_source_image = v
-                                          ? HUB_EE_REGISTRY_SOURCE
-                                          : HUB_EE_BAKED_SOURCE;
-                                        return copy;
-                                      });
-                                    }}
-                                  />
-                                  {labelWithHelp('', aapHelp.hubEePullSource)}
-                                </div>
-                                <p style={{ color: mutedTextColor, marginTop: '4px', marginBottom: 0, fontSize: '13px' }}>
-                                  Leave unchecked for disconnected labs.
-                                </p>
-                              </GridItem>
-                              <GridItem span={8}>
-                                <FormGroup
-                                  label={labelWithHelp('Source image', aapHelp.hubEeSourceImage)}
-                                >
-                                  <TextInput
-                                    value={data.aap.hub_ee_source_image || (data.aap.hub_ee_pull ? HUB_EE_REGISTRY_SOURCE : HUB_EE_BAKED_SOURCE)}
-                                    onChange={(_, v) => set('aap.hub_ee_source_image', v)}
-                                    placeholder={data.aap.hub_ee_pull ? HUB_EE_REGISTRY_SOURCE : HUB_EE_BAKED_SOURCE}
-                                  />
-                                </FormGroup>
-                              </GridItem>
-                              <GridItem span={4}>
-                                <FormGroup
-                                  label={labelWithHelp('Registry image name', aapHelp.hubEeImageName)}
-                                >
-                                  <TextInput
-                                    value={data.aap.hub_ee_name}
-                                    onChange={(_, v) => setAapHubEeNameField('hub_ee_name', normalizeHubImageName(v))}
-                                    placeholder={defaultHubImageName()}
-                                  />
-                                  <p style={{ color: mutedTextColor, marginTop: '4px', marginBottom: 0, fontSize: '13px' }}>
-                                    Registry image name must be lowercase.
-                                  </p>
-                                </FormGroup>
-                              </GridItem>
-                              <GridItem span={4}>
-                                <FormGroup label="Tag">
-                                  <TextInput
-                                    value={data.aap.hub_ee_tag}
-                                    onChange={(_, v) => set('aap.hub_ee_tag', v)}
-                                  />
-                                </FormGroup>
-                              </GridItem>
-                              <GridItem span={8}>
-                                <FormGroup
-                                  label={labelWithHelp('Hub registry host', aapHelp.hubEeRegistryHost)}
-                                >
-                                  <TextInput
-                                    value={data.aap.hub_ee_registry}
-                                    onChange={(_, v) => set('aap.hub_ee_registry', v)}
-                                    placeholder={
-                                      data.aap.hub_hostname
-                                      || hostnameFromUrl(data.aap.hostname)
-                                      || 'aap.example.com'
-                                    }
-                                  />
-                                </FormGroup>
-                              </GridItem>
-                              <GridItem span={12}>
-                                <FormGroup
-                                  label={labelWithHelp(
-                                    'Registry authentication',
-                                    aapHelp.containerRegistryCredential
-                                  )}
-                                >
-                                  <Grid hasGutter>
-                                    <GridItem span={8}>
-                                      <FormGroup label="Registry host">
-                                        <TextInput
-                                          id="field-aap-registry-host"
-                                          value={data.aap.container_registry_credential?.host || ''}
-                                          onChange={(_, v) => set('aap.container_registry_credential.host', v)}
-                                          placeholder={
-                                            data.aap.hub_ee_registry
-                                            || data.aap.hub_hostname
-                                            || hostnameFromUrl(data.aap.hostname)
-                                            || 'aap.example.com'
-                                          }
-                                        />
-                                      </FormGroup>
-                                    </GridItem>
-                                    <GridItem span={12}>
-                                      {renderRegistryAuthenticationControls('hub-ee-registry')}
-                                    </GridItem>
-                                  </Grid>
-                                </FormGroup>
-                              </GridItem>
-                              <GridItem span={12}>
-                                <Checkbox
-                                  id="aap-hub-ee-create-ee"
-                                  label="Create or update Controller execution environment after push"
-                                  isChecked={data.aap.hub_ee_create_execution_environment !== false}
-                                  onChange={(_, v) => set('aap.hub_ee_create_execution_environment', v)}
-                                />
-                              </GridItem>
-                              {data.aap.hub_ee_create_execution_environment !== false && (
-                                <GridItem span={6}>
-                                  <FormGroup
-                                    label={labelWithHelp(
-                                      'Controller EE name',
-                                      aapHelp.hubEeControllerName
-                                    )}
-                                  >
-                                    <TextInput
-                                      value={data.aap.hub_ee_execution_environment_name}
-                                      onChange={(_, v) => setAapHubEeNameField('hub_ee_execution_environment_name', v)}
-                                      placeholder={defaultOrgEeName(data.aap.organization || 'ADO')}
-                                    />
-                                  </FormGroup>
-                                </GridItem>
-                              )}
-                              <GridItem span={12}>
-                                <FormGroup label="Description">
-                                  <textarea
-                                    value={data.aap.hub_ee_description}
-                                    onChange={e => set('aap.hub_ee_description', e.target.value)}
-                                    rows={3}
-                                    style={{ width: '100%', padding: '8px' }}
-                                  />
-                                </FormGroup>
-                              </GridItem>
-                            </>
-                          )}
-                        </>
-                      )}
-                    </Grid>
-                  )}
+                  {activeAapConfigTab === 'hub' && renderAapHubConfiguration()}
                   {activeAapConfigTab === 'tools' && (
                     <Grid hasGutter>
                       <GridItem span={12}>

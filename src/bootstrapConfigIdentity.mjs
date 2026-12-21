@@ -56,7 +56,8 @@ export function bootstrapExecutionFingerprint(data = {}) {
     git_vars_only: bool(git.vars_only),
     git_refresh_controller_dependencies: aap.enabled === false
       ? false
-      : (bool(git.refresh_controller_dependencies) || git?.overrides?.all === true || git.overwrite_generated === true),
+      : (bool(aap.force_controller_collection_refresh)
+        || bool(git.refresh_controller_dependencies)),
     ocp_api_host: String(ocp.api_host || '').trim(),
     ocp_apps_domain: String(ocp.apps_domain || '').trim(),
     storage_class_nfs: ocp.storage_class_nfs !== false,

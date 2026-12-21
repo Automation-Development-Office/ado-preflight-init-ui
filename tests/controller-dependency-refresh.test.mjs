@@ -5,14 +5,21 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   stampRequirementsYaml,
+  preserveRequirementsStamp,
+  applyGeneratedRequirementsStamp,
+  extractRequirementsStamp,
   shouldRefreshControllerDependencies,
   refreshDecisionReason,
+  forceControllerCollectionRefresh,
   interpretProjectUpdateStdout,
   inspectProjectUpdateStdoutResponse,
   interpretProjectUpdateEvents,
   verifyDependencyInstallation,
   formatDependencyRefreshRecap,
+  formatDependencyVerificationRecap,
   sameVersionCollectionChanged,
+  hubArtifactContentChanged,
+  dependencyFreshnessWarning,
   REFRESH_VERIFICATION,
   COLLECTION_FETCH_TASK
 } from '../src/controllerDependencyRefresh.mjs';
@@ -49,7 +56,7 @@ test('ordinary Using AAP run leaves refresh off', () => {
   assert.equal(refreshDecisionReason(data), 'not-requested');
 });
 
-test('operator checkbox, replace-all, and same-version content change request refresh', () => {
+test('only the operator checkbox requests a new refresh stamp', () => {
   assert.equal(shouldRefreshControllerDependencies({
     aap: { enabled: true },
     git: { refresh_controller_dependencies: true }
@@ -57,11 +64,40 @@ test('operator checkbox, replace-all, and same-version content change request re
   assert.equal(refreshDecisionReason({
     aap: { enabled: true },
     git: { overrides: { all: true } }
-  }), 'replace-all');
+  }), 'not-requested');
   assert.equal(shouldRefreshControllerDependencies({
     aap: { enabled: true },
     git: {}
-  }, { collectionContentChanged: true }), true);
+  }, { collectionContentChanged: true }), false);
+});
+
+test('Force Controller collection refresh is independent of publishing and Replace all', () => {
+  const forced = {
+    aap: {
+      enabled: true,
+      force_controller_collection_refresh: true,
+      hub_publish_ado_collection: false,
+      hub_force_ado_collection_update: false
+    },
+    git: { overrides: { all: false }, refresh_controller_dependencies: false }
+  };
+  assert.equal(forceControllerCollectionRefresh(forced), true);
+  assert.equal(shouldRefreshControllerDependencies(forced), true);
+  assert.equal(refreshDecisionReason(forced), 'operator-selected');
+  const ordinary = {
+    aap: {
+      enabled: true,
+      force_controller_collection_refresh: false,
+      hub_publish_ado_collection: true,
+      hub_force_ado_collection_update: true
+    },
+    git: { overrides: { all: false } }
+  };
+  assert.equal(shouldRefreshControllerDependencies(ordinary), false);
+  assert.equal(refreshDecisionReason({
+    aap: { enabled: true, force_controller_collection_refresh: false },
+    git: { overrides: { all: true } }
+  }), 'not-requested');
 });
 
 test('requirements stamp changes file text without pinning collection versions', () => {
@@ -104,6 +140,150 @@ test('same-version checksum change is detected', () => {
   }), false);
 });
 
+test('Hub artifact SHA change is detected even when version stays 2.1.4', () => {
+  assert.equal(hubArtifactContentChanged({
+    previous: { version: '2.1.4', sha256: '43259cf2' },
+    current: { version: '2.1.4', sha256: '65a2dd41' }
+  }), true);
+  assert.equal(hubArtifactContentChanged({
+    previous: null,
+    current: { version: '2.1.4', sha256: '65a2dd41' }
+  }), false);
+  assert.equal(hubArtifactContentChanged({
+    previous: { version: '2.1.4', sha256: '65a2dd41' },
+    current: { version: '2.1.4', sha256: '65a2dd41' }
+  }), false);
+});
+
+test('Without AAP regeneration preserves an existing dependency stamp', () => {
+  const generated = '---\ncollections:\n  - name: infra.automation_development_office\n  - name: ansible.controller\n';
+  const previous = '2026-12-21T18:12:00.000Z';
+  const preserved = applyGeneratedRequirementsStamp(generated, {
+    refresh: false,
+    previousStamp: previous
+  });
+  assert.equal(extractRequirementsStamp(preserved), previous);
+  assert.match(preserved, /name: ansible.controller/);
+  assert.doesNotMatch(preserved, /version:/);
+  const unstamped = preserveRequirementsStamp(generated, '');
+  assert.equal(extractRequirementsStamp(unstamped), '');
+});
+
+test('Replace all enabled with refresh unchecked does not write a new stamp', () => {
+  const generated = '---\ncollections:\n  - name: infra.automation_development_office\n';
+  const previous = '2026-12-21T18:12:00.000Z';
+  const replaceAllUnchecked = {
+    aap: { enabled: true, force_controller_collection_refresh: false },
+    git: { overrides: { all: true } }
+  };
+  assert.equal(shouldRefreshControllerDependencies(replaceAllUnchecked), false);
+  assert.equal(refreshDecisionReason(replaceAllUnchecked), 'not-requested');
+  const after = applyGeneratedRequirementsStamp(generated, {
+    refresh: shouldRefreshControllerDependencies(replaceAllUnchecked),
+    previousStamp: previous,
+    stamp: '2026-12-21T19:00:00.000Z'
+  });
+  assert.equal(extractRequirementsStamp(after), previous);
+});
+
+test('Hub artifact SHA change with refresh unchecked warns and does not write a new stamp', () => {
+  const previous = { version: '2.1.4', sha256: '43259cf2' };
+  const current = { version: '2.1.4', sha256: '65a2dd41' };
+  assert.equal(hubArtifactContentChanged({ previous, current }), true);
+  const data = {
+    aap: { enabled: true, force_controller_collection_refresh: false },
+    git: { overrides: { all: false } }
+  };
+  assert.equal(shouldRefreshControllerDependencies(data, { collectionContentChanged: true }), false);
+  assert.equal(refreshDecisionReason(data, { collectionContentChanged: true }), 'not-requested');
+  const warning = dependencyFreshnessWarning({
+    collectionContentChanged: true,
+    refreshRequested: false
+  });
+  assert.match(warning, /Hub collection content changed/);
+  assert.match(warning, /Force Controller collection refresh/);
+  const generated = '---\ncollections:\n  - name: infra.automation_development_office\n';
+  const stamp = '2026-12-21T18:12:00.000Z';
+  const after = applyGeneratedRequirementsStamp(generated, {
+    refresh: false,
+    previousStamp: stamp,
+    stamp: '2026-12-21T20:00:00.000Z'
+  });
+  assert.equal(extractRequirementsStamp(after), stamp);
+});
+
+test('refresh checked with publishing disabled writes a new stamp', () => {
+  const generated = '---\ncollections:\n  - name: infra.automation_development_office\n';
+  const previous = '2026-12-21T18:12:00.000Z';
+  const next = '2026-12-21T21:00:00.000Z';
+  const data = {
+    aap: {
+      enabled: true,
+      force_controller_collection_refresh: true,
+      hub_publish_ado_collection: false,
+      hub_force_ado_collection_update: false
+    },
+    git: { overrides: { all: false } }
+  };
+  assert.equal(shouldRefreshControllerDependencies(data), true);
+  assert.equal(refreshDecisionReason(data), 'operator-selected');
+  const after = applyGeneratedRequirementsStamp(generated, {
+    refresh: true,
+    previousStamp: previous,
+    stamp: next
+  });
+  assert.equal(extractRequirementsStamp(after), next);
+  assert.notEqual(extractRequirementsStamp(after), previous);
+});
+
+test('Without AAP with Replace all enabled preserves the existing stamp', () => {
+  const generated = '---\ncollections:\n  - name: infra.automation_development_office\n';
+  const previous = '2026-12-21T18:12:00.000Z';
+  const withoutAap = {
+    aap: { enabled: false, force_controller_collection_refresh: true },
+    git: { overrides: { all: true }, refresh_controller_dependencies: true }
+  };
+  assert.equal(shouldRefreshControllerDependencies(withoutAap, { collectionContentChanged: true }), false);
+  const after = applyGeneratedRequirementsStamp(generated, {
+    refresh: shouldRefreshControllerDependencies(withoutAap),
+    previousStamp: previous,
+    stamp: '2026-12-21T22:00:00.000Z'
+  });
+  assert.equal(extractRequirementsStamp(after), previous);
+});
+
+test('jobs #130/#138 sequence: Using AAP stamp, Without AAP preserve, Using AAP reevaluate', () => {
+  const generated = '---\ncollections:\n  - name: infra.automation_development_office\n';
+  const usingAapReplaceAll = {
+    aap: { enabled: true, force_controller_collection_refresh: false },
+    git: { overrides: { all: true } }
+  };
+  assert.equal(shouldRefreshControllerDependencies(usingAapReplaceAll), false);
+  const stamped = applyGeneratedRequirementsStamp(generated, {
+    refresh: true,
+    stamp: '2026-12-21T18:12:00.000Z'
+  });
+  const withoutAap = { aap: { enabled: false }, git: { overrides: { all: true } } };
+  assert.equal(shouldRefreshControllerDependencies(withoutAap, { collectionContentChanged: true }), false);
+  const afterWithoutAap = applyGeneratedRequirementsStamp(generated, {
+    refresh: shouldRefreshControllerDependencies(withoutAap),
+    previousStamp: extractRequirementsStamp(stamped)
+  });
+  assert.equal(extractRequirementsStamp(afterWithoutAap), '2026-12-21T18:12:00.000Z');
+  const switchBackSameHub = {
+    aap: { enabled: true, force_controller_collection_refresh: false },
+    git: { overrides: { all: false } }
+  };
+  assert.equal(shouldRefreshControllerDependencies(switchBackSameHub, { collectionContentChanged: false }), false);
+  assert.equal(shouldRefreshControllerDependencies(switchBackSameHub, { collectionContentChanged: true }), false);
+  assert.equal(refreshDecisionReason(switchBackSameHub, { collectionContentChanged: true }), 'not-requested');
+  const warning = dependencyFreshnessWarning({
+    collectionContentChanged: true,
+    refreshRequested: false
+  });
+  assert.match(warning, /Check Force Controller collection refresh/);
+});
+
 test('refresh flag changes execution identity', () => {
   const base = {
     environment: 'dev',
@@ -120,28 +300,85 @@ test('refresh flag changes execution identity', () => {
   );
 });
 
-test('Step 5 Review shows the effective dependency refresh setting', () => {
+test('Step 5 Review shows Force Controller collection refresh outside Git', () => {
   const off = buildReviewPlanView({
     data: {
       aap: { enabled: true, hostname: 'https://aap.example', organization: 'DEV', project: 'DEV-project' },
       git: { refresh_controller_dependencies: false, overrides: { all: false } }
     }
   });
-  assert.equal(off.git.refreshControllerDependencies, 'Disabled');
+  assert.equal(off.execution.forceControllerCollectionRefresh, 'Disabled');
+  assert.equal(off.git.refreshControllerDependencies, undefined);
   const included = buildReviewPlanView({
     data: {
       aap: { enabled: true, hostname: 'https://aap.example', organization: 'DEV', project: 'DEV-project' },
       git: { overrides: { all: true, group_vars_current_env: true, job_and_workflow_templates: true } }
     }
   });
-  assert.equal(included.git.refreshControllerDependencies, 'Included');
+  assert.equal(included.execution.forceControllerCollectionRefresh, 'Disabled');
+  const forced = buildReviewPlanView({
+    data: {
+      aap: {
+        enabled: true,
+        hostname: 'https://aap.example',
+        organization: 'DEV',
+        project: 'DEV-project',
+        force_controller_collection_refresh: true,
+        hub_publish_ado_collection: false
+      },
+      git: { overrides: { all: false } }
+    }
+  });
+  assert.equal(forced.execution.forceControllerCollectionRefresh, 'Enabled');
   const noAap = buildReviewPlanView({
     data: {
-      aap: { enabled: false },
+      aap: { enabled: false, force_controller_collection_refresh: true },
       git: { refresh_controller_dependencies: true }
     }
   });
-  assert.equal(noAap.git.refreshControllerDependencies, 'Not applicable');
+  assert.equal(noAap.execution.forceControllerCollectionRefresh, 'Not applicable');
+});
+
+test('verification recap distinguishes sync, install, and unverified content', () => {
+  const recap = formatDependencyVerificationRecap({
+    projectSync: 'successful',
+    dependencyInstallation: 'installed',
+    hubCollectionContent: 'Not verified',
+    controllerCollectionContent: 'Not verified'
+  });
+  assert.match(recap, /Controller project sync: successful/);
+  assert.match(recap, /Controller dependency installation: installed/);
+  assert.match(recap, /Hub collection content: Not verified/);
+  assert.match(recap, /Controller collection content: Not verified/);
+  const warned = formatDependencyVerificationRecap({
+    projectSync: 'successful',
+    dependencyInstallation: 'not requested (cache reuse allowed)',
+    hubCollectionContent: '2.1.4 published sha256:65a2dd41 changed',
+    controllerCollectionContent: 'Not verified',
+    freshnessWarning: dependencyFreshnessWarning({
+      collectionContentChanged: true,
+      refreshRequested: false
+    })
+  });
+  assert.match(warned, /Dependency freshness warning: Hub collection content changed/);
+});
+
+test('UI places Force Controller collection refresh on Hub, not Git Configuration', () => {
+  const app = fs.readFileSync(path.join(ROOT, 'src/App.jsx'), 'utf8');
+  assert.match(app, /id="aap-force-controller-collection-refresh"/);
+  assert.match(app, /Force Controller collection refresh/);
+  assert.match(app, /Controller Dependencies/);
+  assert.match(app, /const renderAapHubConfiguration = \(\) =>/);
+  assert.match(app, /wizardAapConfigTab === 'hub'/);
+  assert.match(app, /renderAapHubConfiguration\(\)/);
+  assert.match(app, /<Tab eventKey="hub" title="Hub" \/>/);
+  assert.doesNotMatch(app, /id="git-refresh-controller-dependencies"/);
+  const server = fs.readFileSync(path.join(ROOT, 'server.js'), 'utf8');
+  assert.match(server, /hubArtifactContentChanged/);
+  assert.match(server, /dependencyFreshnessWarning/);
+  assert.match(server, /!previousHubCollection \|\| refreshSucceeded/);
+  assert.doesNotMatch(server, /collectionContentChanged = hubPublishRequested === true/);
+  assert.match(server, /Preserved Controller dependency refresh stamp/);
 });
 
 test('recap reports failed refresh instead of sync success', () => {

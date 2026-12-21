@@ -16,7 +16,6 @@ import { gatewayTlsIsSkipped, gatewayTlsMode, GATEWAY_TLS_MODE } from './keycloa
 import { buildRhbkExecutionPlan } from './rhbkExecutionPlan.mjs';
 import { buildTlsOverview } from './tlsOverview.mjs';
 import {
-  refreshDecisionReason,
   shouldRefreshControllerDependencies
 } from './controllerDependencyRefresh.mjs';
 
@@ -214,11 +213,6 @@ function resolveGitInfo(data = {}, flags = {}) {
     replaceAllWarning: replaceAll
       ? 'Destructive re-clone and regeneration of generated content.'
       : '',
-    refreshControllerDependencies: flags.aapEnabled
-      ? (shouldRefreshControllerDependencies(data)
-        ? (refreshDecisionReason(data) === 'replace-all' ? 'Included' : 'Enabled')
-        : 'Disabled')
-      : 'Not applicable'
   };
 }
 
@@ -599,7 +593,10 @@ export function buildReviewPlanView({
 
   const execution = {
     ...scopeAndPlaybook(flags),
-    ...executionEnvironmentReview(data, flags)
+    ...executionEnvironmentReview(data, flags),
+    forceControllerCollectionRefresh: flags.aapEnabled
+      ? (shouldRefreshControllerDependencies(data) ? 'Enabled' : 'Disabled')
+      : 'Not applicable'
   };
   const environment = resolveEnvironmentSummary(data, flags);
   const git = resolveGitInfo(data, flags);

@@ -1,13 +1,15 @@
 /**
  * Controller project dependency refresh.
  *
- * AAP 2.5–2.6 project sync reuses collections when collections/requirements.yml
+ * AAP project sync reuses collections when collections/requirements.yml
  * is unchanged, even if Hub republished the same collection version with new
  * content. Changing that file changes the Controller requirements hash and
  * forces ansible-galaxy to reinstall. Ordinary project sync success is not
  * proof that installation ran.
  *
- * Without AAP never contacts Controller.
+ * Without AAP never contacts Controller. Regenerating the bootstrap repo must
+ * keep an existing dependency-refresh stamp so a later Using AAP sync does not
+ * fall back to an older unstamped requirements hash.
  */
 
 export const REQUIREMENTS_REFRESH_MARKER = 'ado-preflight-dependency-refresh';
@@ -26,27 +28,51 @@ export function replaceAllGeneratedContent(data = {}) {
 }
 
 /**
- * Effective refresh for this run.
- * `collectionContentChanged` is true when Preflight detected a same-version
- * ADO collection tarball whose checksum differs from the last recorded artifact.
+ * Operator-selected Controller collection refresh.
+ * Canonical field is aap.force_controller_collection_refresh.
+ * git.refresh_controller_dependencies remains accepted for imported JSON.
  */
-export function shouldRefreshControllerDependencies(data = {}, {
-  collectionContentChanged = false
-} = {}) {
-  if (!usingAap(data)) return false;
-  if (replaceAllGeneratedContent(data)) return true;
-  if (bool(data?.git?.refresh_controller_dependencies)) return true;
-  return collectionContentChanged === true;
+export function forceControllerCollectionRefresh(data = {}) {
+  return bool(data?.aap?.force_controller_collection_refresh)
+    || bool(data?.git?.refresh_controller_dependencies);
 }
 
-export function refreshDecisionReason(data = {}, {
-  collectionContentChanged = false
-} = {}) {
+/**
+ * Effective refresh for this run.
+ * Only the explicit Force Controller collection refresh checkbox generates a
+ * new stamp. Replace all and Hub SHA256 changes do not.
+ */
+export function shouldRefreshControllerDependencies(data = {}, _options = {}) {
+  if (!usingAap(data)) return false;
+  return forceControllerCollectionRefresh(data);
+}
+
+export function refreshDecisionReason(data = {}, _options = {}) {
   if (!usingAap(data)) return 'without-aap';
-  if (replaceAllGeneratedContent(data)) return 'replace-all';
-  if (bool(data?.git?.refresh_controller_dependencies)) return 'operator-selected';
-  if (collectionContentChanged === true) return 'same-version-collection-changed';
+  if (forceControllerCollectionRefresh(data)) return 'operator-selected';
   return 'not-requested';
+}
+
+/**
+ * Warn when Hub content changed or cannot be matched, without forcing refresh.
+ */
+export function dependencyFreshnessWarning({
+  collectionContentChanged = false,
+  localHubMismatch = false,
+  hubVerified = true,
+  refreshRequested = false
+} = {}) {
+  if (refreshRequested === true) return '';
+  if (collectionContentChanged === true) {
+    return 'Hub collection content changed. Check Force Controller collection refresh if Controller should download collections again.';
+  }
+  if (localHubMismatch === true) {
+    return 'Hub collection content does not match the local Preflight collection. Check Force Controller collection refresh after Hub has the intended artifact.';
+  }
+  if (hubVerified === false) {
+    return 'Hub collection content could not be verified. Check Force Controller collection refresh only after Hub content is confirmed.';
+  }
+  return '';
 }
 
 export function stampRequirementsYaml(text, stamp) {
@@ -62,6 +88,39 @@ export function stampRequirementsYaml(text, stamp) {
   }
   const trimmed = source.replace(/\s*$/, '');
   return `${trimmed}\n${line}\n`;
+}
+
+export function extractRequirementsStamp(text) {
+  const match = String(text || '').match(
+    new RegExp(`^# ${REQUIREMENTS_REFRESH_MARKER}:\\s*(.+)$`, 'm')
+  );
+  return match ? String(match[1] || '').trim() : '';
+}
+
+/**
+ * Keep a previously published stamp after generation rewrites requirements.yml.
+ * Does not add a stamp when none existed.
+ */
+export function preserveRequirementsStamp(text, previousStamp) {
+  const stamp = String(previousStamp || '').trim();
+  if (!stamp) return String(text || '');
+  return stampRequirementsYaml(text, stamp);
+}
+
+/**
+ * After generation rewrites collections/requirements.yml, either write a new
+ * refresh stamp or restore the previous one. Collection names and versions
+ * already in the file are left unchanged.
+ */
+export function applyGeneratedRequirementsStamp(text, {
+  refresh = false,
+  previousStamp = '',
+  stamp = ''
+} = {}) {
+  if (refresh === true) {
+    return stampRequirementsYaml(text, stamp);
+  }
+  return preserveRequirementsStamp(text, previousStamp);
 }
 
 export const COLLECTION_FETCH_TASK = 'Fetch galaxy collections from collections/requirements.(yml/yaml)';
@@ -297,6 +356,21 @@ export function formatDependencyRefreshRecap(outcome = {}) {
   return `Controller project dependency refresh: failed — ${outcome.error || outcome.reason || 'installation was not verified'}`;
 }
 
+export function formatDependencyVerificationRecap(outcome = {}) {
+  const lines = [];
+  const sync = String(outcome.projectSync || '').trim();
+  if (sync) lines.push(`Controller project sync: ${sync}`);
+  const install = String(outcome.dependencyInstallation || '').trim();
+  if (install) lines.push(`Controller dependency installation: ${install}`);
+  const hub = String(outcome.hubCollectionContent || '').trim();
+  if (hub) lines.push(`Hub collection content: ${hub}`);
+  const controller = String(outcome.controllerCollectionContent || '').trim();
+  if (controller) lines.push(`Controller collection content: ${controller}`);
+  const warning = String(outcome.freshnessWarning || '').trim();
+  if (warning) lines.push(`Dependency freshness warning: ${warning}`);
+  return lines.join('\n');
+}
+
 export function sameVersionCollectionChanged({
   previous = null,
   current = null
@@ -308,4 +382,19 @@ export function sameVersionCollectionChanged({
   const currSha = String(current.sha256 || '').trim();
   if (!prevVersion || !currVersion || !prevSha || !currSha) return false;
   return prevVersion === currVersion && prevSha !== currSha;
+}
+
+/**
+ * Hub artifact bytes changed. Version may stay the same.
+ * Missing previous identity is not treated as a change.
+ */
+export function hubArtifactContentChanged({
+  previous = null,
+  current = null
+} = {}) {
+  if (!previous || !current) return false;
+  const prevSha = String(previous.sha256 || '').trim();
+  const currSha = String(current.sha256 || '').trim();
+  if (!prevSha || !currSha) return false;
+  return prevSha !== currSha;
 }

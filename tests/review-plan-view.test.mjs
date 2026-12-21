@@ -240,7 +240,8 @@ describe('review plan view (presentation only)', () => {
     assert.equal(view.git.replaceEnvironmentVariables, 'Disabled');
     assert.equal(view.git.replaceJobTemplates, 'Disabled');
     assert.equal(view.git.replaceAll, 'Disabled');
-    assert.equal(view.git.refreshControllerDependencies, 'Disabled');
+    assert.equal(view.execution.forceControllerCollectionRefresh, 'Disabled');
+    assert.equal(view.git.refreshControllerDependencies, undefined);
     assert.equal(
       view.git.url,
       'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git'

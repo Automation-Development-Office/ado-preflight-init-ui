@@ -135,6 +135,12 @@ export default function ReviewExecutionPlan({ view }) {
             {execution?.executionEnvironment ? (
               <KvRow label="Execution Environment" value={execution.executionEnvironment} />
             ) : null}
+            {execution?.forceControllerCollectionRefresh ? (
+              <KvRow
+                label="Force Controller collection refresh"
+                value={execution.forceControllerCollectionRefresh}
+              />
+            ) : null}
             {execution?.hubPushEe ? (
               <>
                 <KvRow label="Hub image name" value={execution.hubImageName} />
@@ -191,10 +197,6 @@ export default function ReviewExecutionPlan({ view }) {
             <KvRow
               label="Replace job templates and workflows"
               value={git?.replaceJobTemplates}
-            />
-            <KvRow
-              label="Refresh Controller project dependencies"
-              value={git?.refreshControllerDependencies}
             />
             <KvRow
               label="Repository"
