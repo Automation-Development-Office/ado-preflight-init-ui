@@ -36,7 +36,7 @@ before rebuilding the knowledge bundle when the sibling `ado` collection changes
 | --- | --- | --- |
 | `ocp-wait-operator-namespace.md` | source-fixed | Jinja `namespace()` shadowed by a string variable |
 | `ocp-namespace-csv-cleanup.md` | source-fixed | Namespace / CSV cleanup after absent |
-| `openshift-oidc-keycloak-read.md` | source-fixed | OpenShift OIDC Keycloak TLS, realm, client |
+| `openshift-oidc-keycloak-read.md` | source-fixed | OpenShift OIDC Keycloak TLS, realm, client, Configure OpenShift only TLS settings |
 | `openshift-oidc-could-not-create-user.md` | source-fixed | Could not create user after Keycloak login |
 
 ### RHBK / Keycloak

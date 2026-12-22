@@ -425,7 +425,9 @@ test('Configure OpenShift only excludes saved RHBK and keeps OAuth, both AAP mod
     assert.ok(!ids(plan.included).includes('component:rhbk'));
     assert.equal(plan.excluded.find((op) => op.id === 'component:rhbk')?.code, 'quick-action-scope');
     assert.deepEqual(plan.effectiveData.component_apps.openshift, []);
-    assert.equal(plan.effectiveData.component_config?.rhbk, undefined);
+    assert.equal(plan.effectiveData.component_config?.rhbk?.realm, 'rhdev');
+    assert.equal(plan.effectiveData.component_config?.rhbk?.hostname, 'keycloak.apps.ocp.example');
+    assert.equal(plan.effectiveData.component_options?.rhbk, undefined);
     assert.equal(plan.effectiveData.openshift.oauth_rhbk.realm, 'rhdev');
     assert.equal(plan.effectiveData.openshift.oauth_rhbk.keycloak_hostname, 'keycloak.apps.ocp.example');
     if (aapEnabled) {
@@ -503,6 +505,8 @@ test('prepared Configure OpenShift payload cannot generate RHBK playbooks from t
   assert.ok(!listApps(accepted.payload).includes('rhbk'));
   assert.ok((accepted.payload.component_options?.openshift || []).includes('oauth_rhbk'));
   assert.equal(accepted.payload.openshift.oauth_rhbk.realm, 'rhdev');
+  assert.equal(accepted.payload.component_config?.rhbk?.realm, 'rhdev');
+  assert.equal(accepted.payload.component_options?.rhbk, undefined);
   assert.deepEqual(wizard.component_apps.openshift, ['rhbk'], 'saved RHBK remains selected');
 });
 

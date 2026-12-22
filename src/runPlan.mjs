@@ -446,7 +446,7 @@ export const QUICK_ACTION_MAP = deepFreeze({
     invokesOnlyWhenEnabledInSavedConfig: true,
     groups: ['openshift'],
     effectiveCopy: {
-      quickOnly: 'Only Configure OpenShift operations are kept: OpenShift options and operator apps. Catalog components such as RHBK stay saved and are removed from the run copy. Nothing is added.',
+      quickOnly: 'Only Configure OpenShift operations are kept: OpenShift options and operator apps. Catalog components such as RHBK stay saved and are removed from execution. Supporting configuration those operations still need (for example RHBK TLS settings for OAuth) stays on the run copy. Nothing is added.',
       quickPlusSelected: 'Nothing is removed. Configure OpenShift stays as saved plus the other selected components.'
     },
     engine: { quickOnly: 'full', quickPlusSelected: 'full' },
@@ -564,8 +564,13 @@ function savedRhbkSelected(data) {
 }
 
 /**
- * Configure OpenShift only: drop catalog apps from the OpenShift group in the run copy.
+ * Configure OpenShift only: drop catalog apps from execution in the run copy.
  * Saved wizard configuration is never passed here.
+ *
+ * Execution scope and configuration scope stay independent: excluding RHBK (or
+ * cert-manager) from this run must not delete supporting TLS / issuer / CA
+ * settings that Configure OpenShift OAuth still needs. Execution options for
+ * those apps are still removed so leftover config cannot authorize playbooks.
  */
 function narrowConfigureOpenShiftQuickOnly(copy) {
   if (!isPlainObject(copy.component_apps)) copy.component_apps = {};
@@ -582,10 +587,31 @@ function narrowConfigureOpenShiftQuickOnly(copy) {
   if (Array.isArray(copy.selected_component_apps)) {
     copy.selected_component_apps = copy.selected_component_apps.filter((id) => !removed.includes(id));
   }
+  const oauthRhbk = list(copy.component_options?.openshift).includes('oauth_rhbk');
   removed.forEach((app) => {
-    if (isPlainObject(copy.component_config)) delete copy.component_config[app];
+    const keepSupporting = oauthRhbk && (app === 'rhbk' || app === 'cert_manager');
+    if (!keepSupporting && isPlainObject(copy.component_config)) delete copy.component_config[app];
     if (isPlainObject(copy.component_options) && app !== 'openshift') delete copy.component_options[app];
   });
+  keepOpenShiftOauthSupportingConfig(copy, kept);
+}
+
+/**
+ * Keep saved RHBK and cert-manager *configuration* for a focused OAuth run.
+ * Does not put those apps back into component_apps or component_options.
+ */
+function keepOpenShiftOauthSupportingConfig(copy, keptApps) {
+  if (!list(copy?.component_options?.openshift).includes('oauth_rhbk')) return;
+  const kept = new Set(list(keptApps));
+  const ingressOption = list(copy.component_options?.openshift).includes('update_default_ingress');
+  if (
+    !kept.has('cert_manager')
+    && !ingressOption
+    && isPlainObject(copy.component_config?.cert_manager)
+    && copy.component_config.cert_manager.update_default_ingress === true
+  ) {
+    copy.component_config.cert_manager.update_default_ingress = false;
+  }
 }
 
 /**

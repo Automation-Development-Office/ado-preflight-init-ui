@@ -53,6 +53,8 @@ This is separate from **NFS version** (protocol v3 / v4) on the same panel.
 
 When saved components outside this operation exist (for example a saved OpenShift Virt VM or RHBK), **Save** asks **What should this run cover?** The choices are **Configure OpenShift only**, **Configure OpenShift plus the selected components**, **Run everything saved (current behavior)**, and **Keep editing**. Keep editing leaves the draft open and saves nothing. The same choices stay on Step 5 **Review** so the scope can be changed while looking at the server plan. Nothing is unselected, and the reviewed plan on Step 5 and Step 6 lists what is included and what is left out.
 
+**Configure OpenShift only** does not deploy RHBK, configure the realm, or install cert-manager unless those operations are selected. Saved RHBK TLS, issuer, namespace, Secret name, verification, and IdM CA settings stay available so Configure OpenShift OAuth can trust an existing in-cluster Keycloak.
+
 ### One OpenShift connection
 
 Step 3, this workspace and OpenShift Virt use one connection. An explicit setting for an operation wins, then the Step 3 connection. If Step 3 has no API URL but an imported OpenShift Virt connection does, Preflight suggests it and shows whether the token is set, missing or redacted, and whether TLS verification is off. **Use this connection** copies the address (and a real token) to Step 3 and leaves the VM settings alone. If two components point at different clusters you see the choice. Tokens are never shown.

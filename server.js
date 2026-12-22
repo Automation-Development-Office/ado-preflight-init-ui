@@ -2731,6 +2731,60 @@ async function checkAapExecutionEnvironment(aap = {}) {
   return { ...classified, fingerprint, available: [], name: eeName, found: false, image: '' };
 }
 
+function openshiftOauthRhbkRequested(data) {
+  return Array.isArray(data?.component_options?.openshift)
+    && data.component_options.openshift.includes('oauth_rhbk');
+}
+
+function rhbkSelectedForExecution(data) {
+  const apps = Array.isArray(data?.component_apps?.openshift) ? data.component_apps.openshift : [];
+  const components = Array.isArray(data?.components) ? data.components : [];
+  return apps.includes('rhbk') || components.includes('rhbk');
+}
+
+function certManagerSelectedForExecution(data) {
+  const apps = Array.isArray(data?.component_apps?.openshift) ? data.component_apps.openshift : [];
+  const components = Array.isArray(data?.components) ? data.components : [];
+  return apps.includes('cert_manager') || components.includes('cert_manager');
+}
+
+/**
+ * Configure OpenShift OAuth may consume saved RHBK / cert-manager settings
+ * without selecting those apps for execution. Keep existing config; do not hydrate
+ * defaults and do not add the apps to the selected execution list.
+ */
+function keepOauthRhbkSupportingConfiguration(data, allowedConfig) {
+  if (!openshiftOauthRhbkRequested(data)) return;
+  if (data.component_config?.rhbk && typeof data.component_config.rhbk === 'object') {
+    allowedConfig.add('rhbk');
+  }
+  if (data.component_config?.cert_manager && typeof data.component_config.cert_manager === 'object') {
+    allowedConfig.add('cert_manager');
+  }
+}
+
+function stripOauthSupportingExecutionOptions(data) {
+  if (!data || typeof data !== 'object') return;
+  if (!data.component_options || typeof data.component_options !== 'object') {
+    data.component_options = {};
+  }
+  if (!rhbkSelectedForExecution(data)) {
+    delete data.component_options.rhbk;
+  }
+  const ingressOption = Array.isArray(data.component_options.openshift)
+    && data.component_options.openshift.includes('update_default_ingress');
+  if (
+    openshiftOauthRhbkRequested(data)
+    && !certManagerSelectedForExecution(data)
+    && !ingressOption
+    && data.component_config?.cert_manager
+    && typeof data.component_config.cert_manager === 'object'
+    && data.component_config.cert_manager.update_default_ingress === true
+  ) {
+    data.component_config.cert_manager.update_default_ingress = false;
+  }
+}
+
 function hydrateSelectedComponentConfigs(data) {
   const selectedComponentApps = selectedComponentAppsFrom(data);
   const allowedConfig = new Set([
@@ -2741,6 +2795,7 @@ function hydrateSelectedComponentConfigs(data) {
   if (dedicatedHubPostgresRequested(data)) allowedConfig.add('aap_hub_harden');
   // Ingress option needs cert_manager config for collection scaffolding — not deploy.
   if (defaultIngressRequested(data)) allowedConfig.add('cert_manager');
+  keepOauthRhbkSupportingConfiguration(data, allowedConfig);
 
   if (!data.component_config) data.component_config = {};
 
@@ -2770,6 +2825,7 @@ function hydrateSelectedComponentConfigs(data) {
   data.component_config = Object.fromEntries(
     Object.entries(data.component_config).filter(([component]) => allowedConfig.has(component))
   );
+  stripOauthSupportingExecutionOptions(data);
 
   // Self Service approved defaults mirror the VM form; no-op when it is not configured.
   syncSelfServiceDefaults(data);
@@ -5326,6 +5382,7 @@ function pruneSelectedPayload(data, selectedComponentApps) {
   // Keep cert_manager config when Default Ingress Certificate is selected so
   // infra.ado can scaffold ado-update-default-ingress-cert-bootstrap.yml.
   if (defaultIngressRequested(data)) allowedConfig.add('cert_manager');
+  keepOauthRhbkSupportingConfiguration(data, allowedConfig);
   const componentConfig = {};
   const componentOptions = {};
 
@@ -5352,6 +5409,7 @@ function pruneSelectedPayload(data, selectedComponentApps) {
 
   data.component_config = componentConfig;
   data.component_options = componentOptions;
+  stripOauthSupportingExecutionOptions(data);
   ensureDefaultIngressConfig(data);
 
   // Shared OpenShift API host/token must survive for any selected component that
