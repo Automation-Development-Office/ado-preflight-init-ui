@@ -4,8 +4,8 @@
  *   - Apps Domain can be typed, pasted, replaced and cleared; a suggestion follows the API URL;
  *     a value the user chose is never replaced; "Detect from cluster" is read only.
  *   - Saving Configure OpenShift syncs only the Step 4 options the user changed in that session,
- *     with a count and Undo, and without any dialog.
- *   - What the run covers is chosen on Step 5, next to the plan, never in a dialog.
+ *     with a count and Undo, and without a Step 4 selection dialog.
+ *   - When Step 4 has components this operation does not own, save asks what the run covers.
  *   - An imported OpenShift Virt connection is a suggestion for the shared connection.
  *
  * Real UI (the built dist/), a private copy of server.js, a fake OpenShift API on 127.0.0.1.
@@ -21,6 +21,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const base = JSON.parse(fs.readFileSync(path.join(here, '..', 'fixtures', 'focused-run.json'), 'utf8'));
@@ -212,6 +213,7 @@ test('apps domain: the saved value reaches Step 5 and survives reopening Configu
   await appsField(page).fill('apps.saved.example.test');
   await appsField(page).blur();
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toBeVisible({ timeout: 15_000 });
 
   await page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).click();
@@ -283,7 +285,8 @@ test('save: only the options changed in this session are synced to Step 4, with 
 
   await nextButton(page).click();
   await expect(page.getByTestId('selection-change-confirm')).toHaveCount(0);
-  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
+  await expect(page.getByTestId('run-scope-choice')).toBeVisible();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('selection-sync-message')).toHaveText('Configuration saved \u00b7 2 component selections updated.');
   await expect(page.getByTestId('run-plan-review-status')).toBeVisible({ timeout: 15_000 });
   // Admin HTPasswd was switched on without a password. That is a message on Step 5, not a crash.
@@ -310,6 +313,7 @@ test('save: no changes means no selection updates, and canceling an edit syncs n
   await page.locator('#ocp-configure-admin_htpasswd').check();
   await page.locator('#ocp-configure-admin_htpasswd').uncheck();
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('selection-sync-message')).toHaveCount(0);
   await expect(page.getByTestId('selection-sync-toast')).toHaveCount(0);
@@ -317,7 +321,7 @@ test('save: no changes means no selection updates, and canceling an edit syncs n
 
 /* ------------------------------------------------------------ run scope */
 
-test('scope: navigating Configure OpenShift never asks; Step 5 defaults to the focused operation and offers the others', async ({ page }) => {
+test('scope: navigating Configure OpenShift does not ask until save; Step 5 keeps the chosen focused operation', async ({ page }) => {
   await importForm(page, openshiftForm('scope.json', { openshift: { api_host: API_URL, token: TOKEN }, options: ['console_banner'] }));
   await openConfigureOpenShift(page);
   for (const name of [/Access/i, /Networking/i, /General/i]) {
@@ -326,7 +330,8 @@ test('scope: navigating Configure OpenShift never asks; Step 5 defaults to the f
   }
 
   await nextButton(page).click();
-  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
+  await expect(page.getByTestId('run-scope-choice')).toBeVisible();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   const selector = page.getByTestId('run-scope-selector');
   await expect(selector).toBeVisible({ timeout: 15_000 });
   await expect(page.getByTestId('run-scope-quick-only')).toBeChecked();
@@ -339,7 +344,7 @@ test('scope: navigating Configure OpenShift never asks; Step 5 defaults to the f
   await page.getByTestId('run-scope-quick-only').click();
   await expect(page.getByTestId('run-scope-quick-only')).toBeChecked();
 
-  // Back to the Quick Action and forward again: still no question, the choice is kept.
+  // Back to the Quick Action and forward again: the earlier answer is kept.
   await reopenConfigureOpenShift(page);
   await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
   await nextButton(page).click();

@@ -248,10 +248,11 @@ test('selecting the saved VM does not change when it is only excluded from the f
 
 /* ------------------------------------------------------------- the source */
 
-test('App.jsx: no dialog on save or on navigation, and the save syncs, announces and offers Undo', () => {
+test('App.jsx: no Step 4 selection dialog; save still syncs, announces and offers Undo; scope question returns', () => {
   assert.equal(/Save configuration only, or also change Step 4\?/.test(code), false);
-  assert.equal(/What should this run cover\?/.test(code), false);
-  assert.equal(/setSelectionConfirm|setScopeChoice|selectionConfirm|scopeChoice/.test(code), false);
+  assert.equal(/setSelectionConfirm|selectionConfirm/.test(code), false);
+  assert.match(code, /What should this run cover\?/);
+  assert.match(code, /setScopeChoice/);
   assert.match(code, /data-testid="selection-sync-toast"/);
   assert.match(code, /data-testid="selection-sync-undo"/);
   assert.match(code, /revertSelectionChanges\(wizardData, notice\.changes\)/);

@@ -21,7 +21,8 @@ import {
   selectionSignature,
   isRunScopeCurrent,
   resolverEntryFor,
-  ALWAYS_FOCUSED_ACTIONS
+  ALWAYS_FOCUSED_ACTIONS,
+  SCOPE_CHOICE_ACTIONS
 } from './runScopeSession.mjs';
 import { resolveRunPlan, AAP_TAB_ACTIONS } from './runPlan.mjs';
 
@@ -103,6 +104,10 @@ export function isWizardExclusionScope(runScope) {
  * Install AAP (ALWAYS_FOCUSED_ACTIONS) is never legacy: a missing or mismatched session scope
  * still asks the server for focused quick-only. Saved OpenShift options stay in wizardData but
  * must not authorize a full Bootstrap under the Install AAP label.
+ *
+ * Configure AAP / Configure OpenShift with a missing session scope (reload drops the in-memory
+ * choice) stay focused quick-only for that operation. They must not fall back to a full
+ * Bootstrap just because the saved form still holds catalog components.
  */
 export function serverRunScopeFor(runScope, { data, action } = {}) {
   if (ALWAYS_FOCUSED_ACTIONS.includes(action) && resolverEntryFor(action)) {
@@ -115,6 +120,10 @@ export function serverRunScopeFor(runScope, { data, action } = {}) {
       return { kind: 'focused', scope: { mode: 'quick-only', entry: runScope.entry } };
     }
     // No chooser and no legacy fallback — always review/execute Install AAP alone.
+    return { kind: 'focused', scope: { mode: 'quick-only', entry: action } };
+  }
+  if (SCOPE_CHOICE_ACTIONS.includes(action) && resolverEntryFor(action)
+    && (!runScope || typeof runScope !== 'object')) {
     return { kind: 'focused', scope: { mode: 'quick-only', entry: action } };
   }
   if (!runScope || typeof runScope !== 'object') return { kind: 'legacy', scope: null };

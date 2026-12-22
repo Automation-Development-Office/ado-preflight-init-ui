@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'focused-run.json');
 const shots = (name) => ({ path: `test-results/focused/${name}.png`, fullPage: true });
@@ -41,7 +42,7 @@ async function quickOnlyToReview(page) {
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
 }
 
@@ -223,7 +224,7 @@ test('previous run history: shown below the logs, and the current summary does n
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
   await toStep6(page);
 

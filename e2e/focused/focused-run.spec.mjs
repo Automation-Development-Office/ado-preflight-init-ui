@@ -9,6 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'focused-run.json');
 const CANARIES = ['CANARY-fake-e2e-admin-password', 'CANARY-fake-e2e-vault-password', 'CANARY-fake-e2e-galaxy-token', 'CANARY-fake-e2e-ocp-token'];
@@ -31,14 +32,14 @@ async function importFixture(page, base = harness.url) {
 }
 
 /**
- * Configure AAP, Galaxy tab, Next: the Quick Action path to Step 5. Nothing is asked on the way:
- * the focused operation is the default scope.
+ * Configure AAP, Galaxy tab, Next: the Quick Action path to Step 5. When Step 4 has competing
+ * components, choose Configure AAP only.
  */
 async function quickActionOnlyToReview(page) {
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
 }
 
@@ -330,7 +331,16 @@ test('navigation: Step 5 to Step 6 and back keeps the review; Previous returns t
   await page.getByRole('button', { name: 'Previous', exact: true }).last().click();
   await expect(page.getByRole('tab', { name: /Galaxy/i })).toHaveAttribute('aria-selected', 'true');
 
-  // The wizard path: Step 5 Previous goes to Step 4.
+  // Visiting Step 4 during a Quick Action trip keeps Configure AAP as the current operation.
+  await page.getByRole('button', { name: /Step 4:/i }).click();
+  await page.getByRole('button', { name: /Step 5:/i }).click();
+  await expect(page.getByText(/Recap for Configure AAP/i)).toBeVisible({ timeout: 15_000 });
+  await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
+
+  // A fresh import has no Quick Action trip: Step 5 Previous goes to Step 4.
+  // Import keeps the current wizard step, so return to Step 1 before loading the file again.
+  await page.getByRole('button', { name: /Step 1:/i }).click();
+  await importFixture(page);
   await wizardToReview(page);
   await page.getByRole('button', { name: 'Previous', exact: true }).last().click();
   await expect(page.getByText('Components & Profiles', { exact: true }).first()).toBeVisible();

@@ -14,6 +14,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const BANNER = 'playbooks/openshift/ado-configure-console-banner-bootstrap.yml';
@@ -272,9 +273,16 @@ async function importAndStep6(page, { fixture = fixturePath, plan = threeStepPla
   if (await apply.isVisible().catch(() => false)) await apply.click();
   await page.waitForTimeout(600);
   await page.keyboard.press('Escape');
-  await page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).click();
-  await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 15_000 });
-  await page.getByRole('button', { name: 'Next', exact: true }).first().click();
+  if (fixture === rhbkFixturePath) {
+    // RHBK generation/playbooks are the saved component run, not Configure OpenShift only.
+    await page.getByText('Components & Profiles', { exact: true }).first().click();
+    await page.getByText('Review & Validate', { exact: true }).first().click();
+  } else {
+    await page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).click();
+    await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 15_000 });
+    await page.getByRole('button', { name: 'Next', exact: true }).first().click();
+    await answerScopeChoiceIfAsked(page, 'quick-only');
+  }
   const continueBtn = page.getByRole('button', { name: 'Continue to Bootstrap', exact: true });
   await expect(continueBtn).toBeEnabled({ timeout: 30_000 });
   await continueBtn.click();

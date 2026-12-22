@@ -338,6 +338,7 @@ import {
   resolvePreviewPlan,
   resolveScopeOnSave,
   resolverEntryFor,
+  runScopeChoiceNeeded,
   unrelatedSelectedComponents,
   STALE_SCOPE_MESSAGE
 } from './runScopeSession.mjs';
@@ -3056,6 +3057,9 @@ function App() {
   // Session-only run scope (Phase B2). Never in wizardData, never persisted, never exported,
   // never sent to the server. A refresh drops it. See src/runScopeSession.mjs.
   const [runScope, setRunScope] = useState(null);
+  // Unanswered "What should this run cover?" question. Session only. Keep editing clears it
+  // and leaves the Quick Action draft open and unsaved.
+  const [scopeChoice, setScopeChoice] = useState(null);
   // Where a Quick Action sent the user from (action + tab ids only). Session only.
   const [reviewOrigin, setReviewOrigin] = useState(null);
   // Unsaved Quick Action edits kept while the user navigates away. Memory only: may hold
@@ -5241,9 +5245,9 @@ function App() {
   const goInit = id => {
     setSupportWorkspace(null);
     if (id === 'configure' && !step4Accessible) return;
-    // Leaving the Review/Bootstrap pair for a wizard step ends the Quick Action trip: the next
-    // Step 5 visit starts from whatever path the user takes then. Nothing saved changes.
-    if (id !== 'review' && id !== 'execution') {
+    // Keep the current Quick Action trip while the user inspects Steps 1–4. Dropping the
+    // run scope here used to turn the next Step 5 visit into a full Bootstrap.
+    if (id !== 'review' && id !== 'execution' && !activeQuickOperation) {
       setReviewOrigin(null);
       setRunScope(null);
     }
@@ -5362,6 +5366,21 @@ function App() {
       activeQuickOperation
     });
   }, [initStep, visitedInit, wizardUnlocked, quickAction, activeQuickOperation]);
+
+  // A refresh restores the operation id but not the in-memory run scope. Re-apply the focused
+  // default only on Review / Bootstrap so the restored operation cannot silently become a full
+  // Bootstrap. Opening a Quick Action sets activeQuickOperation before save; inventing an
+  // answer there would skip "What should this run cover?" whenever the saved selection did
+  // not change in that visit.
+  useEffect(() => {
+    if (runScope) return;
+    if (quickAction) return;
+    if (initStep !== 'review' && initStep !== 'execution') return;
+    if (!SCOPE_CHOICE_ACTIONS.includes(activeQuickOperation) && !ALWAYS_FOCUSED_ACTIONS.includes(activeQuickOperation)) {
+      return;
+    }
+    setRunScope(createRunScope({ action: activeQuickOperation, mode: 'quick-only', data: wizardData }));
+  }, [runScope, activeQuickOperation, wizardData, quickAction, initStep]);
 
   // Re-attach Install AAP / Install OpenShift focus from payload when UI focus was lost
   // (refresh, sidebar hop) but pre_installs still declare the operation.
@@ -8698,6 +8717,7 @@ function App() {
     setDraftConflicts([]);
     setSelectionSyncNotice(null);
     setRunScope(null);
+    setScopeChoice(null);
     setReviewOrigin(null);
     beginNewWorkingConfiguration();
     // Git connection-test is independent of Git configuration completeness.
@@ -11369,6 +11389,7 @@ function App() {
     setDraftConflicts([]);
     setSelectionSyncNotice(null);
     setRunScope(null);
+    setScopeChoice(null);
     setReviewOrigin(null);
     quickActionRef.current = null;
     setQuickAction(null);
@@ -25092,6 +25113,7 @@ replace: console=tty0`}</pre>
     setImportOperationChoice(null);
     // The confirmation belongs to the save that produced it, not to the next editing session.
     setSelectionSyncNotice(null);
+    setScopeChoice(null);
     // Switching to another Quick Action: keep the edits of the one being left.
     stashOpenQuickDraft();
     setDraftConflicts([]);
@@ -25294,12 +25316,13 @@ replace: console=tty0`}</pre>
   };
 
   /**
-   * Save Install/Configure draft into wizard and open shared Step 5 (no modal, no nested install).
+   * Save Install/Configure draft into wizard and open shared Step 5 (no nested install).
    *
    * `options.runScopeMode` is the answer to the scope question ('quick-only',
    * 'quick-plus-selected', 'wizard'). The question is asked only when the Quick Action has
-   * selected components it does not own. Saving never changes the Step 4 selection beyond what
-   * `applyQuickOperationIntent` has always done (see docs/design/quick-actions-run-scope.md).
+   * selected components it does not own. Keep editing leaves the draft unsaved. Saving never
+   * changes the Step 4 selection beyond what `applyQuickOperationIntent` has always done
+   * (see docs/design/quick-actions-run-scope.md).
    */
   const saveQuickActionAndContinueToReview = (actionOverride = null, options = {}) => {
     const draft = quickDraft ? JSON.parse(JSON.stringify(quickDraft)) : null;
@@ -25331,13 +25354,22 @@ replace: console=tty0`}</pre>
       applyQuickDraft(wizardData, draft, { selection: selectionMode, base: quickBaseRef.current }),
       action
     );
-    // Scope: never a question. The focused operation is the default; Step 5 shows the choices.
+    // Ask before saving when Step 4 has components this operation does not own and the
+    // question is unanswered. Cancelling keeps the draft open and writes nothing.
+    if (!options.runScopeMode) {
+      const choice = runScopeChoiceNeeded({ data: nextWizard, action, runScope });
+      if (choice.needed) {
+        setScopeChoice({ action, unrelated: choice.unrelated });
+        return;
+      }
+    }
     const scopeForRun = resolveScopeOnSave({
       data: nextWizard,
       action,
       runScope,
       requestedMode: options.runScopeMode
     }).scope;
+    setScopeChoice(null);
     setSelectionSyncNotice(appliedSelection.length
       ? { changes: appliedSelection, message: selectionSyncMessage(appliedSelection), action }
       : null);
@@ -31121,10 +31153,13 @@ ${vaultYaml}
                     title={statusLabel}
                     onClick={() => {
                       closeQuickAction();
-                      // Keep Install AAP / Install OpenShift ownership when payload still
-                      // declares them. Only clear focus when no payload operation remains.
+                      // Keep Install/Configure ownership while visiting Steps 1–4. Configure
+                      // operations are not inferred from payload flags, so clearing them here
+                      // used to drop the current operation and review a full Bootstrap.
                       if (['setup', 'path', 'platforms', 'configure'].includes(step.id)) {
-                        const stillFocused = inferPreferredOperation(wizardData);
+                        const stillFocused = isInstallConfigureOperation(activeQuickOperation)
+                          ? activeQuickOperation
+                          : inferPreferredOperation(wizardData);
                         if (!isInstallConfigureOperation(stillFocused)) {
                           setActiveQuickOperation(null);
                         } else if (stillFocused !== activeQuickOperation) {
@@ -34104,7 +34139,8 @@ ${vaultYaml}
               else if (step === 'core' || step === 'setup') goInit('setup');
               else goInit('configure');
             };
-            // Footer Continue, Validation green text, and blocking panel share this gate.
+            // Footer Continue uses this form gate and, for focused runs, the server review gate.
+            // Validation ready requires both: a form-ready operation is not enough if the plan cannot run.
             const canContinue = focused
               ? operationReviewCanContinue(preferredOperation, data, {
                 installAapTarget,
@@ -34118,8 +34154,11 @@ ${vaultYaml}
             const blockingChecks = focused
               ? (operationRecap.checks || []).filter((check) => check.id !== 'git' && !check.ok)
               : [];
+            const planExecutable = !focused
+              || focusedKind === 'legacy'
+              || focusedGate.canRun;
             const validationLooksReady = focused
-              ? canContinue && blockingChecks.length === 0 && readinessIssues.length === 0
+              ? canContinue && blockingChecks.length === 0 && readinessIssues.length === 0 && planExecutable
               : readinessIssues.length === 0;
             return (
             <Card style={cardStyle}>
@@ -34349,9 +34388,9 @@ ${vaultYaml}
                 })()}
 
                 {!installOpenShiftOwned && reviewOrigin && SCOPE_CHOICE_ACTIONS.includes(preferredOperation) && (() => {
-                  // Scope is chosen here, next to the plan, never in a dialog. The focused
-                  // operation is the default; the others are explicit. Choosing only changes what
-                  // the server is asked to review (see RunScopeSelector).
+                  // After the save question, Step 5 still shows the same three choices next to
+                  // the plan so the user can change the reviewed scope. Choosing only changes
+                  // what the server is asked to review (see RunScopeSelector).
                   const unrelated = unrelatedSelectedComponents(data, preferredOperation);
                   if (!unrelated.length) return null;
                   const current = isRunScopeCurrent(runScope, { data, action: preferredOperation });
@@ -34573,6 +34612,11 @@ ${vaultYaml}
                       Use Edit {operationRecap.label} above to return to the form.
                     </p>
                   )}
+                  {focused && focusedKind !== 'legacy' && !focusedGate.canRun && (
+                    <p style={{ color: '#c9190b', fontSize: '13px', margin: '8px 0 0' }} data-testid="validation-plan-not-executable">
+                      {focusedGate.message || 'The server review says this plan cannot run yet.'}
+                    </p>
+                  )}
                 </div>
                 )}
 
@@ -34664,8 +34708,6 @@ ${vaultYaml}
                   }
                   const index = initOrder.indexOf(initStep);
                   if (index >= 0 && index < initOrder.length - 1) {
-                    setReviewOrigin(null);
-                    setRunScope(null);
                     goInit(initOrder[index + 1]);
                   }
                 }}
@@ -36491,6 +36533,57 @@ ${vaultYaml}
           <Button type="button" variant="primary" onClick={confirmResetWizardForm}>
             Reset Form
           </Button>
+        </ModalFooter>
+      </Modal>
+    )}
+    {scopeChoice && (
+      <Modal
+        variant={ModalVariant.small}
+        isOpen
+        onClose={() => setScopeChoice(null)}
+        aria-label="Choose what this run covers"
+        data-testid="run-scope-choice"
+      >
+        <ModalHeader title="What should this run cover?" />
+        <ModalBody>
+          <p style={{ marginTop: 0 }}>
+            You also selected these components in Step 4. Your selection is not changed by this choice.
+          </p>
+          <ul style={{ margin: '0 0 12px', paddingLeft: '18px', fontSize: '13px' }}>
+            {scopeChoice.unrelated.map(item => (
+              <li key={item.id}>{item.label}</li>
+            ))}
+          </ul>
+          <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
+            <Button
+              variant="secondary"
+              data-testid="run-scope-quick-only"
+              onClick={() => saveQuickActionAndContinueToReview(scopeChoice.action, { runScopeMode: 'quick-only' })}
+            >
+              {operationLabel(scopeChoice.action)} only
+            </Button>
+            <Button
+              variant="secondary"
+              data-testid="run-scope-quick-plus-selected"
+              onClick={() => saveQuickActionAndContinueToReview(scopeChoice.action, { runScopeMode: 'quick-plus-selected' })}
+            >
+              {operationLabel(scopeChoice.action)} plus the selected components
+            </Button>
+            <Button
+              variant="secondary"
+              data-testid="run-scope-wizard"
+              onClick={() => saveQuickActionAndContinueToReview(scopeChoice.action, { runScopeMode: 'wizard' })}
+            >
+              Run everything saved (current behavior)
+            </Button>
+          </div>
+          <p style={{ fontSize: '12px', color: mutedTextColor, marginBottom: 0 }}>
+            For the first two, Step 5 asks the server to review exactly what would run, and Bootstrap runs only
+            what the server reviewed. Anything you leave out stays saved for future runs.
+          </p>
+        </ModalBody>
+        <ModalFooter>
+          <Button variant="link" onClick={() => setScopeChoice(null)}>Keep editing</Button>
         </ModalFooter>
       </Modal>
     )}

@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES = path.join(ROOT, '..', '..', 'tests', 'fixtures', 'openshift-install');
@@ -76,7 +77,7 @@ test('side-by-side: shared Bootstrap Console chrome for Bootstrap vs Install Ope
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  // Scope modal appears when Step 4 also has competing components (e.g. openshift_virt).
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   const scopeOnly = page.getByRole('button', { name: 'Configure AAP only', exact: true });
   if (await scopeOnly.isVisible().catch(() => false)) await scopeOnly.click();
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 20_000 });

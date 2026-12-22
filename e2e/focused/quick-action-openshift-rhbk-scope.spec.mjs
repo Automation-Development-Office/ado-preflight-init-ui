@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SHOT_DIR = path.join(ROOT, 'test-results/focused');
@@ -118,7 +119,8 @@ async function openConfigureOpenShiftOauth(page) {
 
 async function continueToReview(page) {
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
+  await expect(page.getByTestId('run-scope-choice')).toBeVisible({ timeout: 10_000 });
+  await answerScopeChoiceIfAsked(page, 'quick-only');
 }
 
 for (const aapEnabled of [true, false]) {

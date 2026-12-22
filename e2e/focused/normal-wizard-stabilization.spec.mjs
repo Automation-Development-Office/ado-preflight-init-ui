@@ -13,6 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 
@@ -306,6 +307,7 @@ test('SCOPE: Configure AAP then normal wizard — admin-only does not leak into 
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 20_000 });
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });

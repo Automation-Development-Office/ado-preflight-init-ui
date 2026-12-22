@@ -11,6 +11,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const focusedFixture = path.join(ROOT, 'e2e', 'fixtures', 'focused-run.json');
@@ -104,7 +105,7 @@ async function configureAapToStep6(page, { tab } = {}) {
     if (await tabBtn.isVisible({ timeout: 5_000 }).catch(() => false)) await tabBtn.click();
   }
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 20_000 });
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });
@@ -131,6 +132,7 @@ test('empty Configure AAP (no Hub/Galaxy/license/auth) stays blocked on Run', as
   await importFile(page, writeForm('empty.json', {}));
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   // Empty plan should fail review or leave Continue disabled / Run blocked.
   const reviewed = await page.getByTestId('run-plan-review-status')
     .textContent({ timeout: 20_000 })
@@ -201,6 +203,7 @@ test('Galaxy only with inherited General OAuth: Run dispatches without Galaxy to
   if (await galaxyTab.isVisible({ timeout: 5_000 }).catch(() => false)) await galaxyTab.click();
   await expect(page.getByTestId('galaxy-token-inherited')).toBeVisible({ timeout: 10_000 });
   await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 20_000 });
   await expect(page.getByTestId('run-plan-review-status')).not.toContainText(/Galaxy API token/i);
   await continueButton(page).click();
@@ -333,6 +336,7 @@ test('Configure OpenShift: Run still dispatches after Hub empty-gate fix', async
   await page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).click();
   await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: 'Next', exact: true }).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(continueButton(page)).toBeEnabled({ timeout: 20_000 });
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });

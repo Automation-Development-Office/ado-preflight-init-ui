@@ -18,6 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const baseFixture = JSON.parse(fs.readFileSync(path.join(here, '..', 'fixtures', 'focused-run.json'), 'utf8'));
@@ -85,6 +86,7 @@ async function toStep6(page) {
   await configureOpenShift(page);
   await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 15_000 });
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(continueButton(page)).toBeVisible({ timeout: 15_000 });
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });
@@ -94,7 +96,7 @@ async function completeRun(page) {
   await runButton(page).click();
   await expect.poll(async () => (await harness.state()).accepted.length).toBeGreaterThan(0);
   await harness.control('outcome', { outcome: 'complete', exitCode: 0 });
-  await expect(summary(page)).toHaveAttribute('data-state', 'Complete', { timeout: 15_000 });
+  await expect(summary(page)).toHaveAttribute('data-state', /^(Complete|Succeeded)$/, { timeout: 15_000 });
 }
 async function openAssistant(page) {
   if (await strip(page).isVisible().catch(() => false)) return;
@@ -231,6 +233,7 @@ test('focused run: Step 5, Step 6 and the Assistant agree on the server-reviewed
   await configureOpenShift(page);
   await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 15_000 });
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });

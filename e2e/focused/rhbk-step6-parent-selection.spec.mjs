@@ -152,9 +152,10 @@ async function importAndReachStep6(page, formPath) {
   await page.waitForTimeout(600);
   await page.keyboard.press('Escape');
 
-  await page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).click();
-  await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 20_000 });
-  await page.getByRole('button', { name: 'Next', exact: true }).first().click();
+  // RHBK parent/child playbooks belong to the saved RHBK selection. The normal wizard
+  // Review path runs them. Configure OpenShift only would exclude RHBK and is the wrong trip.
+  await page.getByText('Components & Profiles', { exact: true }).first().click();
+  await page.getByText('Review & Validate', { exact: true }).first().click();
   const continueBtn = page.getByRole('button', { name: 'Continue to Bootstrap', exact: true });
   await expect(continueBtn).toBeEnabled({ timeout: 45_000 });
   await continueBtn.click();

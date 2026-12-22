@@ -3,11 +3,10 @@ import React from 'react';
 /**
  * Step 5: "What this run covers".
  *
- * Replaces the modal that used to open when a Quick Action was saved. It is plain content next to
- * the plan, so it never interrupts navigation and the choice can be changed while looking at the
- * server's review. The focused operation is the default. Choosing another option only asks the
- * server to review a different plan: nothing is saved, deselected or deleted by this control, and
- * the Step 4 selection is not changed.
+ * Shown next to the plan after the save question is answered. The same three choices remain
+ * available here so the user can change the reviewed scope while looking at the server's review.
+ * Choosing another option only asks the server to review a different plan: nothing is saved,
+ * deselected or deleted by this control, and the Step 4 selection is not changed.
  *
  * Text and ids only. No credential value.
  */

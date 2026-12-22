@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SHOT_DIR = path.join(ROOT, 'docs/design/p0-screenshots');
@@ -80,6 +81,7 @@ test.describe('NFS chart Step 5/6 gate', () => {
       timeout: 15_000
     });
     await page.getByRole('button', { name: 'Next', exact: true }).first().click();
+    await answerScopeChoiceIfAsked(page, 'quick-only');
     const continueBtn = page.getByRole('button', { name: 'Continue to Bootstrap', exact: true });
     await expect(continueBtn).toBeVisible({ timeout: 20_000 });
     await expect(continueBtn).toBeDisabled();
@@ -109,6 +111,7 @@ test.describe('NFS chart Step 5/6 gate', () => {
       fullPage: true
     });
     await page.getByRole('button', { name: 'Next', exact: true }).first().click();
+    await answerScopeChoiceIfAsked(page, 'quick-only');
     await expect(continueBtn).toBeEnabled({ timeout: 20_000 });
     await expect(page.getByText(/Required checks for this operation look ready/i)).toBeVisible();
     await expect(page.getByRole('alert').filter({ hasText: /Blocking errors/i })).toHaveCount(0);
@@ -132,6 +135,7 @@ test.describe('NFS chart Step 5/6 gate', () => {
     await importForm(page, form);
     await page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).click();
     await page.getByRole('button', { name: 'Next', exact: true }).first().click();
+    await answerScopeChoiceIfAsked(page, 'quick-only');
     const continueBtn = page.getByRole('button', { name: 'Continue to Bootstrap', exact: true });
     await expect(continueBtn).toBeEnabled({ timeout: 25_000 });
     await expect(page.getByText(/Required checks for this operation look ready/i)).toBeVisible();
@@ -180,6 +184,7 @@ test.describe('NFS chart Step 5/6 gate', () => {
     await importForm(page, withNfsChart('4.11.0'));
     await page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).click();
     await page.getByRole('button', { name: 'Next', exact: true }).first().click();
+    await answerScopeChoiceIfAsked(page, 'quick-only');
     const continueBtn = page.getByRole('button', { name: 'Continue to Bootstrap', exact: true });
     if (await continueBtn.isEnabled().catch(() => false)) {
       await continueBtn.click();

@@ -12,6 +12,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
 const SHOT_DIR = path.join(ROOT, 'docs/design/p0-screenshots');
@@ -182,6 +183,7 @@ async function toStep6ConfigureOpenShift(page) {
   await page.locator('.ado-tool-link', { hasText: 'Configure OpenShift' }).click();
   await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 15_000 });
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(continueButton(page)).toBeVisible({ timeout: 20_000 });
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });
@@ -191,6 +193,7 @@ async function toStep6ConfigureAap(page) {
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   const scopeOnly = page.getByRole('button', { name: 'Configure AAP only', exact: true });
   if (await scopeOnly.isVisible().catch(() => false)) await scopeOnly.click();
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, {

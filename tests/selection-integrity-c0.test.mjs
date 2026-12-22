@@ -517,10 +517,14 @@ test('every applyQuickDraft call goes through the selection guard', () => {
   });
   const save = body(app, 'const saveQuickActionAndContinueToReview = ', 'const confirmApplyQuickAction = ');
   assert.match(save, /selectionChanges\(wizardData, draft, \{ base: quickBaseRef\.current \}\)/);
-  // No question: the changes this save applies are announced (count + Undo) instead.
-  assert.equal(/setSelectionConfirm\(|setScopeChoice\(/.test(save), false);
+  // Step 4 selection is still applied without a confirm dialog. The run-scope question may
+  // pause the save; Keep editing writes nothing.
+  assert.equal(/setSelectionConfirm\(/.test(save), false);
+  assert.match(save, /runScopeChoiceNeeded\(/);
+  assert.match(save, /setScopeChoice\(/);
   assert.match(save, /setSelectionSyncNotice\(/);
   assert.ok(save.indexOf('selectionChanges(') < save.indexOf('resolveScopeOnSave('), 'selection computed before scope');
+  assert.ok(save.indexOf('runScopeChoiceNeeded(') < save.indexOf('setWizardData('), 'scope question happens before save');
 });
 
 test('form helpers do not select OpenShift from inside a Quick Action', () => {

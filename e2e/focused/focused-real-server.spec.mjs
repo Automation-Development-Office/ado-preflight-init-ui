@@ -10,6 +10,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const fixture = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'focused-run.json');
 
@@ -31,7 +32,7 @@ test('real server: Step 5 shows the real review, and a rejected prerequisite lea
   await page.locator('.ado-tool-link', { hasText: 'Configure AAP' }).click();
   await page.getByRole('tab', { name: /Galaxy/i }).click();
   await page.getByRole('button', { name: 'Next', exact: true }).click();
-  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
+  await answerScopeChoiceIfAsked(page, 'quick-only');
 
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
   await expect(page.getByTestId('run-plan-included')).toContainText(/Galaxy/i);

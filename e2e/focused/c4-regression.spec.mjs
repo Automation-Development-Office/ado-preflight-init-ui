@@ -18,6 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const baseFixture = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'fixtures', 'focused-run.json');
 const shots = (name) => ({ path: `test-results/focused/${name}.png`, fullPage: true });
@@ -72,11 +73,11 @@ async function toStep6(page) {
 }
 
 /**
- * The app never asks what the run covers: the focused operation is the default, and the server
- * reviews the plan. Step 5 only offers a selector when other components compete.
+ * When Step 4 has competing components, save asks what the run covers. Choose the focused
+ * operation, then wait for the server review. Step 5 still offers the same selector.
  */
 async function chooseQuickOnly(page) {
-  await expect(page.getByTestId('run-scope-choice')).toHaveCount(0);
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(reviewStatus(page)).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
 }
 

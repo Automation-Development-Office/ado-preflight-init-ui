@@ -113,12 +113,13 @@ export function runScopeChoiceNeeded({ data, action, runScope } = {}) {
 }
 
 /**
- * The scope a Quick Action save continues with. It never asks.
+ * The scope a Quick Action save continues with after the question is answered or not needed.
  *
- * Saving a Quick Action does not open a question. The Quick Action's own operation is the default:
- * when other components are selected in Step 4 and nothing was chosen for this exact selection,
- * the focused operation ('quick-only') is used, and Step 5 offers the other choices next to the
- * plan. A saved component is never removed, and the run never silently becomes a full Bootstrap.
+ * App.jsx asks "What should this run cover?" before saving when Step 4 has components this
+ * operation does not own and the question is unanswered. Keep editing leaves the draft open
+ * and saves nothing. When the question is not needed, the focused operation ('quick-only')
+ * is the default so the run never silently becomes a full Bootstrap. Step 5 still offers the
+ * other choices next to the plan. A saved component is never removed.
  *
  * Install AAP always returns focused quick-only (ALWAYS_FOCUSED_ACTIONS). There is no legacy
  * fallback and no scope-selection dialog — the install runs alone by definition.

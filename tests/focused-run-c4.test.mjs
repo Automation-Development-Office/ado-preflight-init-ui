@@ -266,6 +266,12 @@ test('serverRunScopeFor: quick scopes, wizard exclusions, legacy, and stale choi
   const everything = createRunScope({ action: 'configure-aap', mode: 'wizard', data });
   assert.equal(serverRunScopeFor(everything, { data, action: 'configure-aap' }).kind, 'legacy');
   assert.equal(serverRunScopeFor(null, { data }).kind, 'legacy');
+  assert.deepEqual(json(serverRunScopeFor(null, { data, action: 'configure-aap' })), {
+    kind: 'focused', scope: { mode: 'quick-only', entry: 'configure-aap' }
+  });
+  assert.deepEqual(json(serverRunScopeFor(null, { data, action: 'configure-openshift' })), {
+    kind: 'focused', scope: { mode: 'quick-only', entry: 'configure-openshift' }
+  });
 });
 
 test('serverRunScopeFor: Install AAP is always focused quick-only — never legacy', () => {
@@ -900,8 +906,8 @@ test('App.jsx: Step 5 uses the server review for focused scopes and keeps the cl
   assert.equal(/setReviewOrigin|setActiveAapConfigTab|setActiveOcpConfigureTab|setQuickDraft|setWizardData/.test(review), false);
 });
 
-test('App.jsx: leaving the review pair for a wizard step drops the scope and the review; Previous keeps working', () => {
-  assert.match(app, /if \(id !== 'review' && id !== 'execution'\) \{\s*setReviewOrigin\(null\);\s*setRunScope\(null\);/);
+test('App.jsx: leaving the review pair keeps the current Quick Action scope; a wizard visit with no operation still drops it', () => {
+  assert.match(app, /if \(id !== 'review' && id !== 'execution' && !activeQuickOperation\) \{\s*setReviewOrigin\(null\);\s*setRunScope\(null\);/);
   assert.match(app, /if \(focusedReviewRef\.current\.status !== REVIEW_STATUS\.idle\) setFocusedReview\(initialReview\(\)\)/);
   assert.match(app, /previousFromReview\(\{ reviewOrigin, initOrder, initStep \}\)/);
 });

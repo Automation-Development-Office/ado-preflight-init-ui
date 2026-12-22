@@ -18,6 +18,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 import { startFocusedHarness } from './focusedHarness.mjs';
+import { answerScopeChoiceIfAsked } from './answerScopeChoice.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const baseFixture = JSON.parse(fs.readFileSync(path.join(here, '..', 'fixtures', 'focused-run.json'), 'utf8'));
@@ -122,6 +123,7 @@ async function toStep6FromConfigureOpenShift(page) {
   await configureOpenShift(page);
   await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 15_000 });
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(continueButton(page)).toBeVisible({ timeout: 15_000 });
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });
@@ -287,6 +289,7 @@ test('a review token from before the import is never used or accepted for the im
   await configureOpenShift(page);
   await expect(page.getByRole('tab', { name: /Access/i })).toBeVisible({ timeout: 15_000 });
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
   const before = await harness.state();
   const oldToken = before.lastToken;
@@ -295,6 +298,7 @@ test('a review token from before the import is never used or accepted for the im
   await importFile(page, configB({ withVm: true }));
   await configureOpenShift(page);
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(page.getByTestId('run-plan-review-status')).toContainText(/Reviewed by the server/i, { timeout: 15_000 });
   const after = await harness.state();
   expect(after.previews).toBeGreaterThan(before.previews);
@@ -356,6 +360,7 @@ test('without an import: switching operations after a run also returns the conso
   await page.locator('#ocp-configure-update_default_ingress').check();
   await fillIngressPems(page);
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(continueButton(page)).toBeVisible({ timeout: 15_000 });
   await expect(page.locator('body')).not.toContainText(/Select at least one component or platform option/i);
   await expect(continueButton(page)).toBeEnabled({ timeout: 20_000 });
@@ -388,9 +393,11 @@ test('navigation after an import keeps the selected operation: Quick Actions, Ba
 
   // Next, Previous (Step 5 to Quick Action), Next, Continue, Previous, Continue.
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await expect(continueButton(page)).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: 'Previous', exact: true }).first().click();
   await nextButton(page).click();
+  await answerScopeChoiceIfAsked(page, 'quick-only');
   await continueButton(page).click();
   await expect(summary(page)).toBeVisible({ timeout: 15_000 });
   await page.getByRole('button', { name: 'Previous', exact: true }).first().click();
