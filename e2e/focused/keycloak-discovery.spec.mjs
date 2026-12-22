@@ -74,6 +74,41 @@ test.beforeAll(async () => {
       if (pathname === `/realms/${REALM}/protocol/openid-connect/certs`) {
         return send(200, { keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'k1', use: 'sig', alg: 'RS256' }] });
       }
+      if (pathname === '/realms/master/protocol/openid-connect/token') {
+        const form = new URLSearchParams(body);
+        if (form.get('password') === ADMIN_PASSWORD || form.get('password') === 'CANARY-e2e-rhbk-admin-password') {
+          return send(200, { access_token: 'e2e-signed-in-token', token_type: 'Bearer' });
+        }
+        return send(401, { error: 'invalid_grant' });
+      }
+      if (pathname.startsWith('/admin/') && req.headers.authorization !== 'Bearer e2e-signed-in-token') {
+        return send(401, {});
+      }
+      if (pathname === `/admin/realms/${REALM}/clients`) {
+        return send(200, [{
+          id: 'c0ffee00-aaaa-bbbb-cccc-111122223333',
+          clientId: 'aap-gateway',
+          enabled: true,
+          protocol: 'openid-connect',
+          publicClient: false,
+          standardFlowEnabled: true,
+          clientAuthenticatorType: 'client-secret',
+          redirectUris: ['https://127.0.0.1:9/*']
+        }]);
+      }
+      if (pathname === `/admin/realms/${REALM}/clients/c0ffee00-aaaa-bbbb-cccc-111122223333/client-secret`) {
+        if (req.method !== 'GET') return send(405, {});
+        return send(200, { type: 'secret', value: 'CANARY-e2e-client-secret' });
+      }
+      if (pathname === `/admin/realms/${REALM}/clients/c0ffee00-aaaa-bbbb-cccc-111122223333/protocol-mappers/models`) {
+        return send(200, [{ protocolMapper: 'oidc-group-membership-mapper', config: { 'claim.name': 'groups' } }]);
+      }
+      if (pathname === `/admin/realms/${REALM}/clients/c0ffee00-aaaa-bbbb-cccc-111122223333/default-client-scopes`) {
+        return send(200, []);
+      }
+      if (pathname === `/admin/realms/${REALM}/groups`) {
+        return send(200, [{ name: 'aap-admins', path: '/aap-admins', subGroupCount: 0 }]);
+      }
       return send(404, {});
     });
   });
@@ -158,6 +193,9 @@ test('discover with the Keycloak CA: review the table, choose, apply; the secret
   await expect(page.getByTestId('kc-row-authorization_url')).toHaveAttribute('data-state', 'discovered');
   await expect(page.getByTestId('kc-row-public_key')).toHaveAttribute('data-state', 'discovered');
   await expect(page.getByTestId('kc-row-secret')).toHaveAttribute('data-state', 'not_checked');
+  await expect(page.getByTestId('kc-row-secret')).toContainText(/Also read the client secret|enter the secret yourself/i);
+  await expect(page.getByTestId('kc-read-secret')).toHaveCount(0);
+  await expect(page.getByTestId('kc-read-secret-help')).toBeVisible();
   await expect(page.getByTestId('kc-row-key')).toHaveAttribute('data-state', 'not_checked');
   await expect(page.getByTestId('kc-summary')).toContainText(/Nothing|not changed|review/i);
   await page.screenshot(shots('keycloak-discovered'));
@@ -207,6 +245,8 @@ test('administrator fields are optional, masked with Show and Hide, and never le
   await openKeycloak(page);
   await expect(page.getByTestId('kc-admin-fields')).toHaveCount(0);
   await page.getByTestId('kc-use-admin').check();
+  await expect(page.getByTestId('kc-read-secret')).toBeVisible();
+  await expect(page.getByTestId('kc-read-secret')).not.toBeChecked();
   const password = page.getByTestId('kc-admin-password');
   await expect(password).toHaveAttribute('type', 'password');
   await password.fill(ADMIN_PASSWORD);
@@ -215,4 +255,122 @@ test('administrator fields are optional, masked with Show and Hide, and never le
   // The exported configuration holds the form's own fields, never the discovery credentials.
   const exported = await page.evaluate(() => JSON.stringify(Object.assign({}, window.localStorage)) + document.cookie);
   expect(exported).not.toContain(ADMIN_PASSWORD);
+});
+
+const RHBK_PASSWORD = 'CANARY-e2e-rhbk-admin-password';
+
+async function importRhbkFixture(page) {
+  const data = JSON.parse(fs.readFileSync(fixture, 'utf8'));
+  // Match a real Preflight export: RHBK is configured, so discovery can inherit it.
+  data.components = [...new Set([...(data.components || []), 'openshift'])];
+  data.component_apps = {
+    ...(data.component_apps || {}),
+    openshift: ['rhbk']
+  };
+  data.component_config = {
+    ...(data.component_config || {}),
+    rhbk: {
+      hostname: `127.0.0.1:${keycloakPort}`,
+      realm: REALM,
+      admin_user: 'admin',
+      admin_password: RHBK_PASSWORD
+    }
+  };
+  const file = path.join(certDir, 'rhbk-fixture.json');
+  fs.writeFileSync(file, JSON.stringify(data));
+  await page.goto(`${harness.url}/`);
+  await page.getByRole('button', { name: /^Import JSON$/i }).click();
+  await page.locator('input[type="file"][accept="application/json,.json"]').setInputFiles(file);
+  const apply = page.getByRole('button', { name: /^Apply to Wizard$/i });
+  if (await apply.isVisible().catch(() => false)) await apply.click();
+  await expect(page.locator('input[value="e2efocus"]')).toBeVisible({ timeout: 15_000 });
+  await page.keyboard.press('Escape');
+}
+
+test('matching RHBK credentials are inherited, shown, and not retyped', async ({ page }) => {
+  await importRhbkFixture(page);
+  await openKeycloak(page);
+  await fillTarget(page, 'ca');
+  await expect(page.getByTestId('kc-rhbk-inherit')).toHaveAttribute('data-hosts-match', 'true');
+  await expect(page.getByTestId('kc-rhbk-inherit')).toContainText(/Inherited from RHBK/);
+  await expect(page.getByTestId('kc-use-admin')).toHaveCount(0);
+  await expect(page.getByTestId('kc-read-secret')).toBeVisible();
+  await expect(page.getByTestId('kc-read-secret')).not.toBeChecked();
+  const discoverBodies = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/keycloak/discover') && req.method() === 'POST') {
+      discoverBodies.push(req.postDataJSON());
+    }
+  });
+  await page.getByTestId('kc-discover').click();
+  await expect(page.getByTestId('kc-review-table')).toBeVisible({ timeout: 15_000 });
+  expect(discoverBodies[0].extended.credential_source).toBe('rhbk');
+  expect(discoverBodies[0].extended.retrieve_secret).toBe(false);
+  expect(discoverBodies[0].extended.password).toBe(RHBK_PASSWORD);
+  await expect(page.getByTestId('kc-row-secret')).toHaveAttribute('data-state', 'not_checked');
+  expect(requests.some((r) => r.url.includes('client-secret'))).toBe(false);
+  await page.screenshot(shots('keycloak-inherited-rhbk'));
+});
+
+test('manual administrator credentials can override inherited RHBK values', async ({ page }) => {
+  await importRhbkFixture(page);
+  await openKeycloak(page);
+  await fillTarget(page, 'ca');
+  await page.getByTestId('kc-use-manual-admin').check();
+  await expect(page.getByTestId('kc-admin-fields')).toBeVisible();
+  await page.getByTestId('kc-admin-user').fill('admin');
+  await page.getByTestId('kc-admin-password').fill(ADMIN_PASSWORD);
+  const discoverBodies = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/keycloak/discover') && req.method() === 'POST') {
+      discoverBodies.push(req.postDataJSON());
+    }
+  });
+  await page.getByTestId('kc-discover').click();
+  await expect(page.getByTestId('kc-review-table')).toBeVisible({ timeout: 15_000 });
+  expect(discoverBodies[0].extended.credential_source).toBe('manual');
+  expect(discoverBodies[0].extended.password).toBe(ADMIN_PASSWORD);
+  expect(discoverBodies[0].extended.password).not.toBe(RHBK_PASSWORD);
+});
+
+test('a different Keycloak host never receives inherited RHBK credentials', async ({ page }) => {
+  await importRhbkFixture(page);
+  await openKeycloak(page);
+  await page.getByTestId('kc-url').fill('https://other-keycloak.example.test');
+  await page.getByTestId('kc-realm').fill(REALM);
+  await expect(page.getByTestId('kc-rhbk-inherit')).toHaveAttribute('data-hosts-match', 'false');
+  await expect(page.getByTestId('kc-rhbk-inherit')).toContainText(/will not be sent/);
+  const discoverBodies = [];
+  page.on('request', (req) => {
+    if (req.url().includes('/api/keycloak/discover') && req.method() === 'POST') {
+      discoverBodies.push(req.postDataJSON());
+    }
+  });
+  await page.getByTestId('kc-tls-mode').selectOption('skip');
+  await page.getByTestId('kc-discover').click();
+  await expect(page.getByTestId('kc-result')).toBeVisible({ timeout: 15_000 });
+  expect(discoverBodies[0].extended.enabled).toBe(false);
+  expect(JSON.stringify(discoverBodies[0])).not.toContain(RHBK_PASSWORD);
+});
+
+test('opt-in secret retrieval applies the secret to the AAP OIDC form and does not rotate it', async ({ page }) => {
+  await importRhbkFixture(page);
+  await openKeycloak(page);
+  await fillTarget(page, 'ca');
+  await page.getByTestId('kc-client-id').scrollIntoViewIfNeeded();
+  await page.getByTestId('kc-client-id').fill('aap-gateway');
+  await page.getByTestId('kc-read-secret').check();
+  await page.getByTestId('kc-discover').click();
+  await expect(page.getByTestId('kc-row-secret')).toHaveAttribute('data-state', 'discovered', { timeout: 15_000 });
+  await expect(page.getByTestId('kc-use-secret')).toBeEnabled();
+  await page.getByTestId('kc-use-secret').check();
+  await page.getByTestId('kc-apply-selected').click();
+  await expect(page.getByTestId('kc-applied')).toContainText(/secret/i);
+  await expect(page.getByTestId('kc-client-id')).toHaveValue('aap-gateway');
+  await expect(page.getByTestId('kc-oidc-secret')).toHaveAttribute('type', 'password');
+  await expect(page.getByTestId('kc-oidc-secret')).not.toHaveValue('');
+  const secretReads = requests.filter((r) => r.url.includes('client-secret'));
+  expect(secretReads.length).toBeGreaterThan(0);
+  expect(secretReads.every((r) => r.method === 'GET')).toBe(true);
+  await page.screenshot(shots('keycloak-secret-applied'));
 });

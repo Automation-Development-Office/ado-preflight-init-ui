@@ -54,6 +54,18 @@ test('No AAP after Bootstrap: Run Selected Playbooks, then Again', () => {
   assert.equal(again.label, 'Run Selected Playbooks Again');
 });
 
+test('changed configuration returns the primary button to generation', () => {
+  const stale = resolveStep6PrimaryAction({
+    bootstrapStatus: 'complete',
+    aapEnabled: false,
+    componentPlan: certPlan,
+    playbooksExecutedOnce: true,
+    configStale: true
+  });
+  assert.equal(stale.phase, STEP6_PRIMARY.run_bootstrap);
+  assert.notEqual(stale.label, 'Run Selected Playbooks Again');
+});
+
 test('Using AAP after Bootstrap: Run Bootstrap again — no Launch Workflow', () => {
   const a = resolveStep6PrimaryAction({
     bootstrapStatus: 'complete',

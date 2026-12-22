@@ -406,6 +406,20 @@ test('process restart recovers the historical result without treating it as a ne
     assert.equal(result.status, 200);
     assert.equal(result.body.runId, PREV_RUN);
     assert.equal(result.body.status, 'complete');
+    const plan = await jsonFetch(`http://127.0.0.1:${second.port}`, '/api/components/plan');
+    assert.equal(plan.status, 404, JSON.stringify(plan.body));
+    const run = await jsonFetch(`http://127.0.0.1:${second.port}`, '/api/components/run', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        planId: 'restored-plan',
+        steps: ['playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml'],
+        formFingerprintDigest: PREV_FP,
+        expectedFingerprintDigest: PREV_FP,
+        preflight: withoutAapPayload()
+      })
+    });
+    assert.ok([404, 409].includes(run.status), JSON.stringify(run.body));
   } finally {
     await second.stop();
     fs.rmSync(workRoot, { recursive: true, force: true });

@@ -34,7 +34,7 @@ const SAMPLE = {
   openshift: { token: 'sha256~ocp-secret' }
 };
 
-test('fingerprint digest is stable and excludes secret values', () => {
+test('public fingerprint digest does not change with secret values and does not echo them', () => {
   const a = configurationFingerprintDigest(SAMPLE);
   const b = configurationFingerprintDigest({
     ...SAMPLE,
@@ -42,7 +42,8 @@ test('fingerprint digest is stable and excludes secret values', () => {
     git: { ...SAMPLE.git, token: 'different-git' }
   });
   assert.equal(a, b);
-  assert.match(a, /^[a-f0-9]{16}$/);
+  assert.match(a, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(a, /vault-secret|oauth-secret|glpat-secret|ocp-secret/);
   const fp = nonSecretConfigurationFingerprint(SAMPLE);
   assert.equal(fp.vault_set, true);
   assert.equal(fp.oauth_set, true);

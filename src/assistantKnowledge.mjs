@@ -759,6 +759,10 @@ export function answerQuestion(question, documents, history, sessionContext = nu
     };
   }
 
+  if (/previously generated configuration|stale playbook retry|without aap retry|run selected playbooks again.{0,80}(previously generated|stale|changed)|tls checkbox changed after failed|openshift token replaced.{0,40}(retry|playbook)/.test(q)) {
+    const entry = entryById(docs, 'without-aap-stale-playbook-retry');
+    if (entry) return fromEntry(entry, 'full');
+  }
   if (/not using aap|without aap|no[- ]aap|without ansible automation|local playbooks|run playbooks in (the )?pod|walk me through.*(not using|without) aap|show me how to use without aap|show me how to use not using aap/.test(q)) {
     return {
       kind: 'guide',

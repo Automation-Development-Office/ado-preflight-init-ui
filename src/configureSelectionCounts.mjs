@@ -12,6 +12,10 @@ import {
 import { expandStoragePlannedItems } from './plannedAutomation.mjs';
 import { reconcileLiveComponentSelection } from './effectiveSelection.mjs';
 import { isStandaloneRun } from './standaloneRun.mjs';
+import {
+  isConfigureAapSelectedForExecution,
+  isConfigureOpenShiftSelectedForExecution
+} from './configureExecutionSelection.mjs';
 
 function list(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -102,10 +106,12 @@ export function listConfigureAapOperations(data = {}) {
 }
 
 export function configureOpenShiftSelectionCount(data = {}) {
+  if (!isConfigureOpenShiftSelectedForExecution(data)) return 0;
   return listConfigureOpenShiftOperations(data).length;
 }
 
 export function configureAapSelectionCount(data = {}) {
+  if (!isConfigureAapSelectedForExecution(data)) return 0;
   return listConfigureAapOperations(data).length;
 }
 

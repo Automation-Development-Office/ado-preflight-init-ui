@@ -89,6 +89,19 @@ test('secrets show as set / not set, never as values', () => {
   assert.ok(!JSON.stringify(changes).includes('supersecret'));
 });
 
+test('a replaced secret is reported without the secret value', () => {
+  const runForm = { ...submitted, git: { token: 'ghp_oldsecretvalue' } };
+  const changes = describeFingerprintChanges({
+    runFingerprint: bootstrapExecutionFingerprint(runForm),
+    formData: { ...submitted, git: { token: 'ghp_newsecretvalue' } },
+    runFingerprintDigest: configurationFingerprintDigest(runForm),
+    sessionPayload: runForm
+  });
+  assert.equal(changes.some((c) => c.key === 'execution_identity'), true);
+  assert.ok(!JSON.stringify(changes).includes('oldsecret'));
+  assert.ok(!JSON.stringify(changes).includes('newsecret'));
+});
+
 test('server fingerprints the submitted body and the banner lists what changed', () => {
   const server = fs.readFileSync(new URL('../server.js', import.meta.url), 'utf8');
   assert.match(server, /buildAcceptedRunSnapshot\(\{\s*data,\s*submittedData: body,/);

@@ -13,6 +13,10 @@ import {
   SIMULATION_SKIPPED_LABEL
 } from './controllerWorkflowCatalog.mjs';
 import {
+  buildFocusedWorkflowRows,
+  focusedAuthFacts
+} from './focusedWorkflowProgress.mjs';
+import {
   resolveWorkflowExecutionPhase,
   resolveWorkflowProgressBadge,
   resolveWorkflowTerminalBadgeLabel,
@@ -536,7 +540,18 @@ import {
   plannedItemExecutionPhase,
   expectedPlaybookForPlannedId
 } from './plannedAutomationPreview.mjs';
-import { configureSelectionCounts } from './configureSelectionCounts.mjs';
+import {
+  configureSelectionCounts,
+  listConfigureAapOperations,
+  listConfigureOpenShiftOperations
+} from './configureSelectionCounts.mjs';
+import {
+  hasSavedConfigureAap,
+  hasSavedConfigureOpenShift,
+  isConfigureAapSelectedForExecution,
+  isConfigureOpenShiftSelectedForExecution,
+  setConfigureExecutionSelected
+} from './configureExecutionSelection.mjs';
 import { virtStep4Mode } from './openshiftVirtStep4.mjs';
 import OpenshiftVirtDiscoverySection, { ProvenanceLabel } from './OpenshiftVirtDiscoverySection.jsx';
 import {
@@ -3541,6 +3556,8 @@ function App() {
   /** Run ID accepted by the server for the in-flight submit. Terminal polls must match this. */
   const acceptedRunIdRef = useRef(null);
   const acceptedFingerprintRef = useRef(null);
+  /** In-memory submitted payload for this session. Never persisted. */
+  const acceptedExecutionPayloadRef = useRef(null);
   const requestAcceptedRef = useRef(false);
   /** True after finishRun terminalizes the active submit generation (blocks late 202). */
   const runTerminalizedRef = useRef(false);
@@ -5536,14 +5553,15 @@ function App() {
           if (!body || typeof body !== 'object') return;
           let formPayload;
           try {
-            formPayload = buildPreflightPayload();
+            formPayload = preparePayloadForExecution(buildPreflightPayload());
           } catch {
             formPayload = data;
           }
           // Compare with the same digester the server stores on fingerprintDigest.
           const resultStale = isBootstrapRunStaleForForm({
             formData: formPayload,
-            runFingerprintDigest: body.fingerprintDigest || null
+            runFingerprintDigest: body.fingerprintDigest || null,
+            sessionPayload: acceptedExecutionPayloadRef.current
           });
           // A terminal result from a previous run must never finish the current execution.
           if (
@@ -6282,7 +6300,18 @@ function App() {
       usingAap: data.aap?.enabled !== false,
       simulation: simulationMode
     });
-    const rows = markWorkflowRows(
+    const focusedFreezeRows = ['complete', 'failed', 'interrupted', 'running'].includes(bootstrapStatus)
+      ? buildFocusedWorkflowRows({
+        kind: focusedKind,
+        preview: focusedReview.preview,
+        preferredOperation,
+        data,
+        logText,
+        status: bootstrapStatus,
+        exitCode: resolveBootstrapExitCode(lastBootstrapResult, logText)
+      })
+      : null;
+    const rows = focusedFreezeRows || markWorkflowRows(
       bootstrapWorkflowRows(data, {
         environment: data.environment || 'prod',
         usingAap: data.aap?.enabled !== false,
@@ -6342,9 +6371,11 @@ function App() {
     ) {
       setSessionGitOutcome(freezeGit);
     }
-    const rowsWithGit = applySessionGitOutcomeToRows(rows, freezeGit, {
-      executionPhase: freezePhase
-    });
+    const rowsWithGit = focusedFreezeRows
+      ? rows
+      : applySessionGitOutcomeToRows(rows, freezeGit, {
+        executionPhase: freezePhase
+      });
     if (!rowsWithGit.some((row) => row.state === 'done' || row.state === 'failed')) return undefined;
     const identity = workflowSnapshotIdentity({
       fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
@@ -8100,6 +8131,18 @@ function App() {
       allowedConfig.add('cert_manager');
     }
 
+    // Configured RHBK is supporting configuration for AAP Keycloak discovery,
+    // the same way OpenShift OAuth may consume saved RHBK settings. Keep the
+    // hostname, realm and administrator fields on the form. Do not add rhbk
+    // to the selected execution list. An empty default RHBK block is not kept.
+    const rhbkCfg = hydrated.component_config?.rhbk;
+    if (rhbkCfg && typeof rhbkCfg === 'object') {
+      const rhbkConfigured = String(rhbkCfg.hostname || '').trim()
+        || String(rhbkCfg.realm || '').trim()
+        || String(rhbkCfg.admin_password || '').trim();
+      if (rhbkConfigured) allowedConfig.add('rhbk');
+    }
+
     if (!hydrated.component_config) hydrated.component_config = {};
 
     [...allowedConfig].forEach(component => {
@@ -9736,7 +9779,7 @@ function App() {
 
     let formPayload;
     try {
-      formPayload = buildPreflightPayload();
+      formPayload = preparePayloadForExecution(buildPreflightPayload());
     } catch {
       formPayload = data;
     }
@@ -9745,7 +9788,9 @@ function App() {
       || null;
     const stale = isBootstrapRunStaleForForm({
       formData: formPayload,
-      runFingerprintDigest: runDigest
+      runFingerprintDigest: runDigest,
+      runFingerprint: bootstrapRunMeta?.fingerprint || lastBootstrapResult?.fingerprint || null,
+      sessionPayload: acceptedExecutionPayloadRef.current
     });
 
     setBootstrapConfigStale((prev) => (prev === stale ? prev : stale));
@@ -11672,10 +11717,17 @@ function App() {
     }
     const rawPlan = await response.json();
     // Gate cert-manager playbooks to Step 4 intent (ingress ≠ deploy).
-    const selectionData = buildPreflightPayload();
+    const selectionData = preparePayloadForExecution(buildPreflightPayload());
     const formDigest = configurationFingerprintDigest(selectionData);
     const planDigest = rawPlan?.fingerprintDigest || null;
-    if (planDigest && planDigest !== formDigest) {
+    if (
+      (planDigest && planDigest !== formDigest)
+      || isBootstrapRunStaleForForm({
+        formData: selectionData,
+        runFingerprintDigest: planDigest,
+        sessionPayload: acceptedExecutionPayloadRef.current
+      })
+    ) {
       setBootstrapConfigStale(true);
       setComponentPlan(null);
       setComponentSteps([]);
@@ -11819,9 +11871,11 @@ function App() {
       planSteps: (overrides.planSteps || componentPlan?.steps || []),
       selectedStepIds: Array.isArray(steps) ? steps : []
     });
+    let preflightPayload = data;
     let formFingerprintDigest = '';
     try {
-      formFingerprintDigest = configurationFingerprintDigest(buildPreflightPayload());
+      preflightPayload = preparePayloadForExecution(buildPreflightPayload());
+      formFingerprintDigest = configurationFingerprintDigest(preflightPayload);
     } catch {
       formFingerprintDigest = configurationFingerprintDigest(data);
     }
@@ -11841,7 +11895,10 @@ function App() {
       expectedRunId: bootstrapRunMeta?.runId
         || lastBootstrapResult?.runId
         || componentPlan?.runId
-        || null
+        || null,
+      // Server recomputes the identity from this payload. Secrets stay in the
+      // request body and are never written to logs or API responses.
+      preflight: preflightPayload
     };
   };
 
@@ -11928,13 +11985,20 @@ function App() {
 
     let plan = componentPlan;
     let steps = componentSteps;
-    const selectionData = buildPreflightPayload();
+    const selectionData = preparePayloadForExecution(buildPreflightPayload());
     const formDigest = configurationFingerprintDigest(selectionData);
     const planDigest = plan?.fingerprintDigest
       || bootstrapRunMeta?.fingerprintDigest
       || lastBootstrapResult?.fingerprintDigest
       || null;
-    if (planDigest && planDigest !== formDigest) {
+    if (
+      (planDigest && planDigest !== formDigest)
+      || isBootstrapRunStaleForForm({
+        formData: selectionData,
+        runFingerprintDigest: planDigest,
+        sessionPayload: acceptedExecutionPayloadRef.current
+      })
+    ) {
       // Block stale playbook execution only — never demote the submitted Bootstrap run.
       setBootstrapConfigStale(true);
       setComponentRunError(BOOTSTRAP_CONFIG_CHANGED_BODY);
@@ -12805,6 +12869,7 @@ function App() {
     runTerminalizedRef.current = false;
     acceptedRunIdRef.current = null;
     acceptedFingerprintRef.current = null;
+    acceptedExecutionPayloadRef.current = null;
     requestAcceptedRef.current = false;
     // Playbook-only dispatch is a new operation inside the same session: keep
     // generation bootstrapStatus (Complete) so Workflow Progress stays on the
@@ -12837,8 +12902,10 @@ function App() {
       );
       return;
     }
-    const clientFingerprint = configurationFingerprintDigest(startPayload);
+    const executionPayload = preparePayloadForExecution(startPayload);
+    const clientFingerprint = configurationFingerprintDigest(executionPayload);
     acceptedFingerprintRef.current = clientFingerprint;
+    acceptedExecutionPayloadRef.current = executionPayload;
     const runStartedAt = Date.now();
     const runMode = simulationMode ? 'simulation' : (generateOnly ? 'generate_only' : 'bootstrap');
     setBootstrapConfigStale(false);
@@ -12960,7 +13027,18 @@ function App() {
         usingAap: data.aap?.enabled !== false,
         simulation: simulationMode
       });
-      const snapRows = markWorkflowRows(
+      const focusedSnapRows = ['complete', 'failed', 'interrupted', 'running'].includes(status)
+        ? buildFocusedWorkflowRows({
+          kind: focusedKind,
+          preview: focusedReview.preview,
+          preferredOperation,
+          data,
+          logText: snapLog,
+          status,
+          exitCode: resolveBootstrapExitCode(lastBootstrapResult, snapLog)
+        })
+        : null;
+      const snapRows = focusedSnapRows || markWorkflowRows(
         bootstrapWorkflowRows(data, {
           environment: data.environment || 'prod',
           usingAap: data.aap?.enabled !== false,
@@ -13047,9 +13125,11 @@ function App() {
           apiHost: data.openshift?.api_host || data.openshift?.host || null,
           runId: snapGenerationRunId
         });
-        const rowsForFreeze = applySessionGitOutcomeToRows(snapRows, snapGit, {
-          executionPhase: snapPhase
-        });
+        const rowsForFreeze = focusedSnapRows
+          ? snapRows
+          : applySessionGitOutcomeToRows(snapRows, snapGit, {
+            executionPhase: snapPhase
+          });
         setWorkflowProgressSnapshot((prev) => {
           const merged = mergeGitIntoWorkflowSnapshot(prev, rowsForFreeze);
           const mergedRows = Array.isArray(merged) ? merged : (merged.rows || rowsForFreeze);
@@ -24199,7 +24279,6 @@ replace: console=tty0`}</pre>
 
   const renderOpenShiftOAuthRhbkConfig = () => {
     const oauth = data.openshift?.oauth_rhbk || {};
-    const rhbk = data.component_config?.rhbk || {};
     const settings = resolveOpenShiftOauthSettings(data, oidcSelection(data));
     const external = settings.mode === 'external';
     const oauthErrors = [
@@ -24231,42 +24310,48 @@ replace: console=tty0`}</pre>
       });
     };
 
+    const keycloakHelp = external
+      ? 'RHBK is not part of this run, so hostname, realm, OpenShift client ID, admin user and admin password are required. The job only reads the client secret with those admin credentials. It does not create or change the Keycloak client, which must already exist in the realm.'
+      : 'Hostname, realm and admin credentials come from the RHBK section. Edit the Keycloak connection on the RHBK tab. The client must exist in that realm; this job does not create it.';
+
     return (
       <>
-        <div
-          style={{
-            border: `1px solid ${borderColor}`,
-            borderRadius: '6px',
-            padding: '10px 12px',
-            marginBottom: '12px',
-            color: mutedTextColor,
-            fontSize: '13px'
-          }}
-        >
-          {external ? (
-            <>
-              <strong>Existing Keycloak.</strong> RHBK is not part of this run, so
-              everything below is required: hostname, realm, OpenShift client ID, admin
-              user and admin password. The job only <em>reads</em> the client secret with
-              those admin credentials. It does not create or change the Keycloak client,
-              which must already exist in the realm.
-            </>
-          ) : (
-            <>
-              <strong>Inherited from RHBK.</strong> Hostname, realm and admin
-              credentials come from the RHBK section
-              ({settings.inheritedHostname || 'hostname not set'}, realm{' '}
-              {rhbk.realm || 'not set'}). Edit the Keycloak connection on the RHBK tab.
-              Fill a field here only to point OpenShift at a different Keycloak or realm.
-              The client must exist in that realm; this job does not create it.
-            </>
-          )}
-          <div style={{ marginTop: '6px' }}>
-            Effective: {settings.hostname || '(no hostname)'} / realm {settings.realm || '(none)'} /
-            client {settings.clientId || '(none)'} / admin {settings.adminUser || '(none)'} (password
-            from {passwordSourceLabel}).
-          </div>
+        <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '10px' }}>
+          <div style={{ fontWeight: 700 }}>Keycloak Configuration</div>
+          <Popover
+            headerContent="Keycloak Configuration"
+            bodyContent={<div style={{ maxWidth: '340px' }}>{keycloakHelp}</div>}
+            triggerAction="click"
+            appendTo={() => document.body}
+          >
+            <button
+              type="button"
+              aria-label="Keycloak Configuration help"
+              data-testid="oauth-rhbk-help"
+              className="ado-field-help"
+              style={{
+                border: 'none',
+                background: 'transparent',
+                color: isDark ? '#73bcf7' : '#0066cc',
+                cursor: 'pointer',
+                fontWeight: 700,
+                padding: '0 2px',
+                lineHeight: 1
+              }}
+            >
+              ?
+            </button>
+          </Popover>
         </div>
+        {!external && (
+          <div
+            data-testid="oauth-rhbk-inherited"
+            style={{ color: mutedTextColor, fontSize: '13px', marginBottom: '10px' }}
+          >
+            Inherited from RHBK: {settings.hostname || '(no hostname)'} · realm {settings.realm || '(none)'} ·
+            admin {settings.adminUser || '(none)'} (password from {passwordSourceLabel}).
+          </div>
+        )}
         {oauthErrors.length > 0 && (
           <div
             role="alert"
@@ -27729,6 +27814,63 @@ replace: console=tty0`}</pre>
     );
   };
 
+  const renderConfigureExecutionSelection = (workspaces = ['configure-openshift', 'configure-aap']) => {
+    const rows = [];
+    if (workspaces.includes('configure-openshift') && hasSavedConfigureOpenShift(data)) {
+      rows.push({
+        id: 'configure-openshift',
+        label: 'Configure OpenShift',
+        selected: isConfigureOpenShiftSelectedForExecution(data),
+        savedCount: listConfigureOpenShiftOperations(data).length
+      });
+    }
+    if (workspaces.includes('configure-aap') && hasSavedConfigureAap(data)) {
+      rows.push({
+        id: 'configure-aap',
+        label: 'Configure AAP',
+        selected: isConfigureAapSelectedForExecution(data),
+        savedCount: listConfigureAapOperations(data).length
+      });
+    }
+    if (rows.length === 0) return null;
+    return (
+      <div
+        data-testid="configure-execution-selection"
+        style={{
+          border: `1px solid ${borderColor}`,
+          borderRadius: '6px',
+          padding: '10px 12px',
+          marginBottom: '12px'
+        }}
+      >
+        <div style={{ fontWeight: 700, marginBottom: '4px' }}>Configuration actions selected for execution</div>
+        <div style={{ color: mutedTextColor, fontSize: '13px', marginBottom: '8px' }}>
+          Unselecting an action keeps its saved configuration and leaves it out of later runs.
+          Opening or saving the workspace does not select it again.
+        </div>
+        {rows.map((row) => (
+          <div
+            key={row.id}
+            style={{ display: 'flex', alignItems: 'center', gap: '10px', marginBottom: '4px' }}
+          >
+            <Checkbox
+              id={`execution-select-${row.id}`}
+              data-testid={`execution-select-${row.id}`}
+              label={row.label}
+              isChecked={row.selected}
+              onChange={(_, checked) => {
+                setData((prev) => setConfigureExecutionSelected(prev, row.id, checked === true));
+              }}
+            />
+            <span style={{ color: mutedTextColor, fontSize: '13px' }}>
+              {row.selected ? 'Selected for execution' : 'Configuration saved'}
+            </span>
+          </div>
+        ))}
+      </div>
+    );
+  };
+
   const renderOpenShiftConfigureGuided = () => {
     const opts = data.component_options?.openshift || [];
     const optionOn = id => opts.includes(id);
@@ -27787,6 +27929,7 @@ replace: console=tty0`}</pre>
           Manage cluster configuration, security, networking, storage, and automation tools.
           Checking an option selects bootstrap automation — it does not change the cluster until you run bootstrap or Deploy.
         </p>
+        {renderConfigureExecutionSelection(['configure-openshift'])}
         <Tabs
           activeKey={tab}
           onSelect={(_, key) => setActiveOcpConfigureTab(key)}
@@ -30664,7 +30807,22 @@ ${vaultYaml}
     usingAap: data.aap?.enabled !== false,
     simulation: workflowSimulation
   });
-  const liveWorkflowRowsRaw = markWorkflowRows(
+  const focusedLiveRows = (consoleBootstrapStatus !== BOOTSTRAP_STATUS.idle
+    || presentedBootstrapStatus === 'complete'
+    || presentedBootstrapStatus === 'failed'
+    || presentedBootstrapStatus === 'interrupted'
+    || presentedBootstrapStatus === 'running')
+    ? buildFocusedWorkflowRows({
+      kind: focusedKind,
+      preview: focusedReview.preview,
+      preferredOperation,
+      data,
+      logText: consoleWorkflowLog,
+      status: consoleBootstrapStatus === BOOTSTRAP_STATUS.idle ? presentedBootstrapStatus : consoleBootstrapStatus,
+      exitCode: resolveBootstrapExitCode(lastBootstrapResult, consoleWorkflowLog)
+    })
+    : null;
+  const liveWorkflowRowsRaw = focusedLiveRows || markWorkflowRows(
     bootstrapWorkflowRows(data, {
       environment: data.environment || 'prod',
       usingAap: data.aap?.enabled !== false,
@@ -30700,11 +30858,13 @@ ${vaultYaml}
       || sessionGitOutcomeRef.current?.outcome === 'running'
       ? sessionGitOutcomeRef.current
       : sessionGitOutcome);
-  const liveWorkflowRows = applySessionGitOutcomeToRows(
-    liveWorkflowRowsRaw,
-    authoritativeSessionGit,
-    { executionPhase: workflowExecutionPhase }
-  );
+  const liveWorkflowRows = focusedLiveRows
+    ? liveWorkflowRowsRaw
+    : applySessionGitOutcomeToRows(
+      liveWorkflowRowsRaw,
+      authoritativeSessionGit,
+      { executionPhase: workflowExecutionPhase }
+    );
   const workflowSnapshotCurrentIdentity = workflowSnapshotIdentity({
     fingerprintDigest: bootstrapRunMeta?.fingerprintDigest
       || lastBootstrapResult?.fingerprintDigest
@@ -31561,6 +31721,19 @@ ${vaultYaml}
               const headingCount = quickAction === 'configure-openshift'
                 ? counts.openshift
                 : (quickAction === 'configure-aap' ? counts.aap : 0);
+              const headingSaved = quickAction === 'configure-openshift'
+                ? (!isConfigureOpenShiftSelectedForExecution(data) && listConfigureOpenShiftOperations(data).length > 0)
+                : (quickAction === 'configure-aap'
+                  && !isConfigureAapSelectedForExecution(data)
+                  && listConfigureAapOperations(data).length > 0);
+              if (headingSaved) {
+                return (
+                  <span className="ado-configure-count-heading">
+                    {titleNode}
+                    <span className="ado-configure-count-heading-meta">Configuration saved</span>
+                  </span>
+                );
+              }
               if (headingCount > 0) {
                 return (
                   <span className="ado-configure-count-heading">
@@ -32035,9 +32208,12 @@ ${vaultYaml}
                 </div>
                 )}
                 {quickAction === 'configure-aap' && (
-                  <p style={{ margin: '0 0 12px', color: mutedTextColor, fontSize: '13px' }}>
-                    Day-2 AAP Workflow: Step 1 — Configure License → Step 2 — Configure Hub (Collections & EEs) → Step 3 — Configure Galaxy → Step 4 — Optional: Configure Authentication (OIDC / SAML)
-                  </p>
+                  <>
+                    <p style={{ margin: '0 0 12px', color: mutedTextColor, fontSize: '13px' }}>
+                      Day-2 AAP Workflow: Step 1 — Configure License → Step 2 — Configure Hub (Collections & EEs) → Step 3 — Configure Galaxy → Step 4 — Optional: Configure Authentication (OIDC / SAML)
+                    </p>
+                    {renderConfigureExecutionSelection(['configure-aap'])}
+                  </>
                 )}
                 {initStep === 'platforms' && !quickAction && (
                   <p style={{ margin: '4px 0 12px', color: mutedTextColor }}>
@@ -33297,6 +33473,8 @@ ${vaultYaml}
                               <KeycloakDiscoveryPanel
                                 config={data.aap.auth.keycloak_oidc}
                                 aap={data.aap}
+                                rhbk={data.component_config?.rhbk}
+                                appsDomain={data.openshift?.apps_domain}
                                 onApply={applyKeycloakDiscoveryUpdates}
                                 renderSecretTextInput={renderSecretTextInput}
                                 mutedTextColor={mutedTextColor}
@@ -33323,8 +33501,10 @@ ${vaultYaml}
                             </FormGroup>
                           </GridItem>
                           <GridItem span={6}>
-                            <FormGroup label="Client ID (KEY)">
+                            <FormGroup label="Client ID (KEY)" fieldId="kc-client-id">
                               <TextInput
+                                id="kc-client-id"
+                                data-testid="kc-client-id"
                                 value={data.aap.auth.keycloak_oidc.key || ''}
                                 onChange={(_, v) => set('aap.auth.keycloak_oidc.key', v)}
                                 placeholder="aap-gateway"
@@ -33336,7 +33516,8 @@ ${vaultYaml}
                               {renderSecretTextInput(
                                 'aap.auth.keycloak_oidc.secret',
                                 data.aap.auth.keycloak_oidc.secret || '',
-                                (_, v) => set('aap.auth.keycloak_oidc.secret', v)
+                                (_, v) => set('aap.auth.keycloak_oidc.secret', v),
+                                { 'data-testid': 'kc-oidc-secret' }
                               )}
                             </FormGroup>
                           </GridItem>
@@ -34176,6 +34357,8 @@ ${vaultYaml}
                   </div>
                   <span className="ado-step-pill">Step 5 of 6</span>
                 </div>
+
+                {!installOpenShiftOwned && renderConfigureExecutionSelection()}
 
                 {focused && (
                   <div style={{
@@ -35340,13 +35523,16 @@ ${vaultYaml}
                       installAapMode,
                       installAapBootstrapDone: bootstrapConfigStale ? false : installAapBootstrapDone,
                       data,
-                      preferredOperation
+                      preferredOperation,
+                      configStale: bootstrapConfigStale
                     });
                     // Spent review: keep Run Bootstrap enabled; click starts a fresh review.
                     // Without AAP playbook primary must win — do not bury local execution under
                     // "review again" after a successful focused Bootstrap.
-                    const playbookPrimary = primary.phase === STEP6_PRIMARY.run_playbooks
-                      || primary.phase === STEP6_PRIMARY.run_playbooks_again;
+                    // Changed configuration must not keep the playbook retry button.
+                    const playbookPrimary = !bootstrapConfigStale
+                      && (primary.phase === STEP6_PRIMARY.run_playbooks
+                      || primary.phase === STEP6_PRIMARY.run_playbooks_again);
                     const runNeedsFreshReview = focusedKind !== 'legacy'
                       && !playbookPrimary
                       && focusedRunInitiatesFreshReview({ gate: focusedGate, phase: focusedPhase });
@@ -35711,6 +35897,24 @@ ${vaultYaml}
                   </button>
                   {workflowPanelOpen && (
                     <div className="ado-workflow-body">
+                      {focusedLiveRows && data.aap?.auth?.keycloak_oidc?.enabled === true && preferredOperation === 'configure-aap' ? (
+                        <div className="ado-workflow-summary-line" data-testid="focused-auth-scope" role="status">
+                          {(() => {
+                            const facts = focusedAuthFacts({ data, preferredOperation });
+                            return (
+                              <>
+                                Operation: {facts.operation}
+                                {' · '}Target AAP: {facts.targetAap}
+                                {' · '}Authenticator: {facts.authenticator}
+                                {' · '}Realm: {facts.realm}
+                                {' · '}Client ID: {facts.clientId}
+                                {' · '}TLS: {facts.tls}
+                                {bootstrapRuntime ? ` · ${bootstrapRuntime}` : ''}
+                              </>
+                            );
+                          })()}
+                        </div>
+                      ) : null}
                       <div className="ado-workflow-summary-line" role="status">
                         {(data.aap?.enabled === false) ? 'Local / No AAP' : 'Using AAP'}
                         {workflowBadge === 'running' ? ' · Executing automation' : null}
@@ -35761,7 +35965,7 @@ ${vaultYaml}
                             style={row.kind === 'playbook' ? { paddingLeft: 22 } : undefined}
                           >
                             <span className="ado-workflow-mark" aria-hidden="true">
-                              {row.state === 'done' ? '✓' : row.state === 'failed' ? '!' : row.state === 'skipped' ? '–' : row.state === 'running' ? '◌' : '○'}
+                              {row.state === 'done' ? '✓' : row.state === 'failed' ? '!' : row.state === 'skipped' || row.state === 'not-applicable' ? '–' : row.state === 'running' ? '◌' : row.state === 'not-verified' ? '?' : '○'}
                             </span>
                             <span className="ado-workflow-name">
                               {row.label}
@@ -35774,7 +35978,14 @@ ${vaultYaml}
                             <span className="ado-workflow-status-label">
                               {row.state === 'skipped'
                                 ? (row.statusLabel || SIMULATION_SKIPPED_LABEL)
-                                : (row.statusLabel || (row.state === 'done' ? 'Complete' : row.state === 'failed' ? 'Failed' : row.state === 'running' ? 'Running' : 'Pending'))}
+                                : (row.statusLabel || (
+                                  row.state === 'done' ? 'Complete'
+                                    : row.state === 'failed' ? 'Failed'
+                                      : row.state === 'running' ? 'Running'
+                                        : row.state === 'not-applicable' ? 'Not applicable'
+                                          : row.state === 'not-verified' ? 'Not verified'
+                                            : 'Pending'
+                                ))}
                             </span>
                           </li>
                           </React.Fragment>
@@ -36146,7 +36357,14 @@ ${vaultYaml}
                 });
                 let changes = [];
                 try {
-                  changes = readableChanges(describeFingerprintChanges({ runFingerprint, formData: formNow }));
+                  changes = readableChanges(describeFingerprintChanges({
+                    runFingerprint,
+                    formData: formNow,
+                    runFingerprintDigest: bootstrapRunMeta?.fingerprintDigest
+                      || lastBootstrapResult?.fingerprintDigest
+                      || null,
+                    sessionPayload: acceptedExecutionPayloadRef.current
+                  }));
                 } catch {
                   changes = [];
                 }

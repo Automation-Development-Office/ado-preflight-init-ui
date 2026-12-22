@@ -325,6 +325,8 @@ test('extended: signs in once, reads with GET and a bearer token, never reads a 
   assert.equal(field(json, 'key').value, 'aap');
   assert.equal(field(json, 'groups_claim').value, 'groups');
   assert.equal(field(json, 'secret').state, 'not_checked');
+  assert.match(field(json, 'secret').detail, /Also read the client secret/);
+  assert.match(field(json, 'secret').detail, /does not rotate/);
   assert.equal(json.groups[0].name, 'aap-admins');
 
   const posts = keycloak.requests.filter((r) => r.method === 'POST');
@@ -515,6 +517,45 @@ test('AAP check: secrets and masked settings are unverifiable, not matching', { 
 
   aap.current = () => ({ status: 200, body: '<html>login</html>' });
   assert.equal((await checkAap()).json.state, 'unreadable');
+});
+
+test('inherited RHBK credentials are refused when the discovery host does not match, and nothing is sent to Keycloak', { skip: !haveCert }, async () => {
+  reset();
+  const { status, json, text } = await discover({
+    extended: {
+      enabled: true,
+      username: 'discover',
+      password: ADMIN_PASSWORD,
+      client_id: 'aap',
+      credential_source: 'rhbk',
+      inherited_host: 'keycloak.other.example.test'
+    }
+  });
+  assert.equal(status, 400);
+  assert.match(json.error, /not sent to a different Keycloak host/);
+  assert.equal(keycloak.requests.length, 0);
+  noCanariesLeaked(text);
+  noCanariesLeaked(preflight.log());
+});
+
+test('inherited RHBK credentials are accepted on the matching host and still do not read a secret unless asked', { skip: !haveCert }, async () => {
+  reset();
+  const { status, json, text } = await discover({
+    extended: {
+      enabled: true,
+      username: 'discover',
+      password: ADMIN_PASSWORD,
+      client_id: 'aap',
+      retrieve_secret: false,
+      credential_source: 'rhbk',
+      inherited_host: `127.0.0.1:${keycloak.port}`
+    }
+  });
+  assert.equal(status, 200);
+  assert.equal(json.level, 'extended');
+  assert.equal(field(json, 'secret').state, 'not_checked');
+  assert.ok(!keycloak.requests.some((r) => r.url.includes('client-secret')));
+  noCanariesLeaked(text);
 });
 
 test('AAP check: basic credentials work, a bad slug and missing input are 400s, and no request is sent for them', { skip: !haveCert }, async () => {

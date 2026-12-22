@@ -15,6 +15,8 @@ Isolated draft with tabs: General, License, Hub, AAP tools, Galaxy, Authenticati
 ### What does it do?
 Edits existing `aap.*` / Hub / Galaxy / auth / credential fields with the same handlers as the wizard. Apply copies eligible fields; does not change `aap.enabled` or install flags.
 
+**Configuration actions selected for execution** is separate from those saved settings. Unselect **Configure AAP** to keep Galaxy, Hub, authentication, license, and onboard settings and leave those operations out of later runs. Opening or saving this workspace does not select it again. Unselected AAP work does not execute, including a focused **Configure AAP only** run, until you select it again. Step 5 **Review** shows the same checkbox.
+
 ### Install AAP vs Configure AAP
 Install creates a new platform. Configure assumes Controller/Hub already exist (or will after a separate install). See [Install AAP](install-aap.md).
 

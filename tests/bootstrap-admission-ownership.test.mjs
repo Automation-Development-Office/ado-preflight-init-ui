@@ -60,15 +60,31 @@ test('local dispatch rejects Using AAP, admission, and identity mismatch', () =>
     contextRunId: 'run-old'
   }).status, 409);
   assert.equal(localDispatchBlockedReason({
-    formFingerprint: 'aaa',
-    contextFingerprint: 'bbb'
+    formFingerprint: 'a'.repeat(64),
+    contextFingerprint: 'b'.repeat(64)
+  }).status, 409);
+  assert.equal(localDispatchBlockedReason({
+    authoritativeAapEnabled: false,
+    contextRunId: 'run-1',
+    expectedRunId: 'run-1',
+    requireGenerationIdentity: true
   }).status, 409);
   assert.equal(localDispatchBlockedReason({
     authoritativeAapEnabled: false,
     contextRunId: 'run-1',
     expectedRunId: 'run-1',
     formFingerprint: 'fp',
-    contextFingerprint: 'fp'
+    contextFingerprint: 'fp',
+    requireGenerationIdentity: true
+  }).status, 409);
+  const identity = 'c'.repeat(64);
+  assert.equal(localDispatchBlockedReason({
+    authoritativeAapEnabled: false,
+    contextRunId: 'run-1',
+    expectedRunId: 'run-1',
+    formFingerprint: identity,
+    contextFingerprint: identity,
+    requireGenerationIdentity: true
   }), null);
 });
 

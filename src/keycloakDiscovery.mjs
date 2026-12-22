@@ -607,7 +607,13 @@ async function discoverExtended({ target, transport, extended, aapHostname }) {
         }
       }
     } else {
-      fields.push({ id: 'secret', label: 'Client secret', state: FIELD_STATE.notChecked, value: '', detail: 'Not requested. Tick "Also read the client secret" to try, or enter the secret yourself.' });
+      fields.push({
+        id: 'secret',
+        label: 'Client secret',
+        state: FIELD_STATE.notChecked,
+        value: '',
+        detail: 'Not requested. Tick “Also read the client secret”, run Discover again, then apply the secret to the AAP OIDC form. Reading the secret does not rotate it. You can also enter the secret yourself.'
+      });
     }
 
     // mappers: the client's own plus its default client scopes
@@ -676,7 +682,9 @@ async function discoverExtended({ target, transport, extended, aapHostname }) {
       });
     }
   } else if (!fields.some((f) => f.id === 'secret')) {
-    const why = wanted ? 'The client was not found.' : 'Choose a client first, then discover again.';
+    const why = wanted
+      ? 'The client was not found.'
+      : 'Choose a client first, then tick “Also read the client secret” and discover again if you want the secret. Reading the secret does not rotate it.';
     fields.push({ id: 'secret', label: 'Client secret', state: FIELD_STATE.notChecked, value: '', detail: why });
     fields.push({ id: 'groups_claim', label: 'Groups claim', state: FIELD_STATE.notChecked, value: '', detail: why });
   }
@@ -762,7 +770,7 @@ export async function discoverKeycloak({ target, transport, extended = {}, aapHo
   } else {
     fields.push(
       { id: 'key', label: 'Client ID', state: FIELD_STATE.notChecked, value: '', detail: 'Keycloak does not publish client IDs. Enter it, or use extended discovery.' },
-      { id: 'secret', label: 'Client secret', state: FIELD_STATE.notChecked, value: '', detail: 'A client secret is never public. Enter it, or use extended discovery with an authorized account.' },
+      { id: 'secret', label: 'Client secret', state: FIELD_STATE.notChecked, value: '', detail: 'Not requested. Use inherited RHBK administrator credentials on the matching Keycloak host, or inspect with administrator access, then tick “Also read the client secret” and discover again. You can also enter the secret yourself. Reading the secret does not rotate it.' },
       { id: 'groups_claim', label: 'Groups claim', state: FIELD_STATE.notChecked, value: '', detail: 'Needs mapper inspection (extended discovery) or a token you inspect yourself.' }
     );
   }

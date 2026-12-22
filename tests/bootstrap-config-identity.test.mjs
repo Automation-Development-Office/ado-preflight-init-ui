@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   bootstrapExecutionFingerprintDigest,
+  canonicalExecutionPayload,
   isBootstrapRunStaleForForm,
   authorizeGeneratedPlaybookRequest,
   BOOTSTRAP_CONFIG_CHANGED_BODY,
@@ -9,6 +10,27 @@ import {
   resolveSubmittedExecutionConsoleView
 } from '../src/bootstrapConfigIdentity.mjs';
 import { configurationFingerprintDigest } from '../src/bootstrapRunState.mjs';
+import { createExecutionIdentityService } from '../src/executionIdentity.mjs';
+import { sha256Hex } from '../src/runPlan.mjs';
+
+const identity = createExecutionIdentityService({ key: Buffer.alloc(32, 9) });
+
+function authorize(opts) {
+  return authorizeGeneratedPlaybookRequest({
+    identityFor: identity.identityFor,
+    identitiesMatch: identity.identitiesMatch,
+    ...opts
+  });
+}
+
+function generationContext(form, extra = {}) {
+  return {
+    id: extra.id || 'plan-1',
+    generationIdentity: identity.identityFor(form),
+    runId: extra.runId || 'run-1',
+    fingerprintDigest: extra.fingerprintDigest
+  };
+}
 
 function baseForm(overrides = {}) {
   return {
@@ -57,16 +79,69 @@ function baseForm(overrides = {}) {
   };
 }
 
-test('digest is stable across secret value changes', () => {
-  const a = bootstrapExecutionFingerprintDigest(baseForm());
-  const b = bootstrapExecutionFingerprintDigest(baseForm({
+test('public digest ignores secret values and never echoes those secrets', () => {
+  const original = baseForm();
+  const changed = baseForm({
     aap: { ...baseForm().aap, vault_password: 'other-vault' },
     git: { ...baseForm().git, token: 'other-token' },
     openshift: { ...baseForm().openshift, token: 'other-ocp' }
-  }));
+  });
+  const a = bootstrapExecutionFingerprintDigest(original);
+  const b = bootstrapExecutionFingerprintDigest(changed);
   assert.equal(a, b);
-  assert.equal(a, configurationFingerprintDigest(baseForm()));
-  assert.doesNotMatch(JSON.stringify(baseForm()), /never/); // sanity
+  assert.equal(a, configurationFingerprintDigest(original));
+  assert.match(a, /^[a-f0-9]{64}$/);
+  assert.doesNotMatch(a, /vault-secret|glpat-secret|sha256~secret/);
+  assert.notEqual(a, sha256Hex(canonicalExecutionPayload(original)));
+  assert.notEqual(identity.identityFor(original), identity.identityFor(changed));
+  assert.equal(
+    isBootstrapRunStaleForForm({
+      formData: baseForm({ openshift: { ...baseForm().openshift, token: 'other-ocp' } }),
+      runFingerprintDigest: a
+    }),
+    false
+  );
+  assert.equal(
+    isBootstrapRunStaleForForm({
+      formData: baseForm({ openshift: { ...baseForm().openshift, token: 'other-ocp' } }),
+      runFingerprintDigest: a,
+      sessionPayload: original
+    }),
+    true
+  );
+});
+
+test('TLS checkbox and OAuth realm changes invalidate the prior run', () => {
+  const digest = bootstrapExecutionFingerprintDigest(rhbkOidcForm({
+    openshift: {
+      ...baseForm().openshift,
+      oauth_rhbk: { realm: 'rhdev', verify_ssl: true }
+    }
+  }));
+  assert.equal(
+    isBootstrapRunStaleForForm({
+      formData: rhbkOidcForm({
+        openshift: {
+          ...baseForm().openshift,
+          oauth_rhbk: { realm: 'rhdev', verify_ssl: false }
+        }
+      }),
+      runFingerprintDigest: digest
+    }),
+    true
+  );
+  assert.equal(
+    isBootstrapRunStaleForForm({
+      formData: rhbkOidcForm({
+        openshift: {
+          ...baseForm().openshift,
+          oauth_rhbk: { realm: 'other', verify_ssl: true }
+        }
+      }),
+      runFingerprintDigest: digest
+    }),
+    true
+  );
 });
 
 test('HTPasswd → Storage Class changes fingerprint (stale)', () => {
@@ -156,16 +231,22 @@ test('Hub publication settings change the Using AAP fingerprint', () => {
   );
 });
 
-test('Without AAP fingerprint ignores leftover EE fields', () => {
+test('Without AAP leftover EE fields still participate in the execution payload', () => {
   const a = baseForm({
     aap: { ...baseForm().aap, enabled: false, execution_environment: 'ado-ee' }
   });
   const b = baseForm({
     aap: { ...baseForm().aap, enabled: false, execution_environment: 'ee-supported-rhel9' }
   });
+  // Public structural digest may hide unused AAP fields. Server HMAC still requires the same payload.
+  assert.notEqual(identity.identityFor(a), identity.identityFor(b));
   assert.equal(
-    bootstrapExecutionFingerprintDigest(a),
-    bootstrapExecutionFingerprintDigest(b)
+    isBootstrapRunStaleForForm({
+      formData: b,
+      runFingerprintDigest: bootstrapExecutionFingerprintDigest(a),
+      sessionPayload: a
+    }),
+    true
   );
 });
 
@@ -207,20 +288,18 @@ test('storage settings change invalidates prior run', () => {
 });
 
 test('authorize rejects fingerprint mismatch (stale HTPasswd under Storage Class)', () => {
-  const storageDigest = bootstrapExecutionFingerprintDigest(baseForm({
+  const htpasswdForm = baseForm();
+  const storageForm = baseForm({
     component_options: { ...baseForm().component_options, openshift: ['storage_class'] }
-  }));
-  const auth = authorizeGeneratedPlaybookRequest({
+  });
+  const auth = authorize({
     body: {
       planId: 'plan-htpasswd',
       steps: ['playbooks/openshift/admin-htpasswd.yml'],
-      formFingerprintDigest: storageDigest
+      formFingerprintDigest: bootstrapExecutionFingerprintDigest(storageForm),
+      preflight: storageForm
     },
-    localContext: {
-      id: 'plan-htpasswd',
-      fingerprintDigest: 'deadbeefdeadbeef',
-      runId: 'run-old'
-    },
+    localContext: generationContext(htpasswdForm, { id: 'plan-htpasswd', runId: 'run-old' }),
     plan: {
       steps: [
         { id: 'playbooks/openshift/admin-htpasswd.yml', playbook: 'playbooks/openshift/admin-htpasswd.yml' }
@@ -286,14 +365,15 @@ test('matching draft keeps live bootstrapStatus', () => {
 });
 
 test('authorize rejects unknown playbook path for the run plan', () => {
-  const digest = bootstrapExecutionFingerprintDigest(baseForm());
-  const auth = authorizeGeneratedPlaybookRequest({
+  const form = baseForm();
+  const auth = authorize({
     body: {
       planId: 'plan-1',
       steps: ['playbooks/openshift/admin-htpasswd.yml'],
-      formFingerprintDigest: digest
+      formFingerprintDigest: bootstrapExecutionFingerprintDigest(form),
+      preflight: form
     },
-    localContext: { id: 'plan-1', fingerprintDigest: digest, runId: 'run-1' },
+    localContext: generationContext(form),
     plan: {
       steps: [
         { id: 'playbooks/storage/nfs-csi.yml', playbook: 'playbooks/storage/nfs-csi.yml' }
@@ -306,15 +386,16 @@ test('authorize rejects unknown playbook path for the run plan', () => {
 });
 
 test('authorize accepts matching plan, fingerprint, and step', () => {
-  const digest = bootstrapExecutionFingerprintDigest(baseForm());
-  const auth = authorizeGeneratedPlaybookRequest({
+  const form = baseForm();
+  const auth = authorize({
     body: {
       planId: 'plan-1',
       steps: ['playbooks/openshift/admin-htpasswd.yml'],
-      formFingerprintDigest: digest,
-      expectedRunId: 'run-1'
+      formFingerprintDigest: bootstrapExecutionFingerprintDigest(form),
+      expectedRunId: 'run-1',
+      preflight: form
     },
-    localContext: { id: 'plan-1', fingerprintDigest: digest, runId: 'run-1' },
+    localContext: generationContext(form),
     plan: {
       steps: [
         { id: 'playbooks/openshift/admin-htpasswd.yml', playbook: 'playbooks/openshift/admin-htpasswd.yml' }
@@ -325,15 +406,16 @@ test('authorize accepts matching plan, fingerprint, and step', () => {
 });
 
 test('authorize rejects mismatched run ID', () => {
-  const digest = bootstrapExecutionFingerprintDigest(baseForm());
-  const auth = authorizeGeneratedPlaybookRequest({
+  const form = baseForm();
+  const auth = authorize({
     body: {
       planId: 'plan-1',
       steps: ['playbooks/openshift/admin-htpasswd.yml'],
-      formFingerprintDigest: digest,
-      expectedRunId: 'run-old'
+      formFingerprintDigest: bootstrapExecutionFingerprintDigest(form),
+      expectedRunId: 'run-old',
+      preflight: form
     },
-    localContext: { id: 'plan-1', fingerprintDigest: digest, runId: 'run-new' },
+    localContext: generationContext(form, { runId: 'run-new' }),
     plan: {
       steps: [
         { id: 'playbooks/openshift/admin-htpasswd.yml', playbook: 'playbooks/openshift/admin-htpasswd.yml' }
@@ -446,7 +528,22 @@ test('genuine RHBK option or OpenShift OAuth change still invalidates', () => {
   assert.notEqual(bootstrapExecutionFingerprintDigest(dropOauth), baseDigest);
 });
 
-test('page navigation / harmless field churn does not invalidate fingerprint', () => {
+test('UI-only field churn does not invalidate fingerprint', () => {
+  const a = rhbkOidcForm();
+  const digest = bootstrapExecutionFingerprintDigest(a);
+  const b = rhbkOidcForm({
+    _ui: { step: 6, tab: 'logs' },
+    run_scope: { includeActions: ['bootstrap'] },
+    review_token: 'not-configuration'
+  });
+  assert.equal(bootstrapExecutionFingerprintDigest(b), digest);
+  assert.equal(
+    isBootstrapRunStaleForForm({ formData: b, runFingerprintDigest: digest }),
+    false
+  );
+});
+
+test('component configuration changes invalidate the prior run', () => {
   const a = rhbkOidcForm();
   const digest = bootstrapExecutionFingerprintDigest(a);
   const b = rhbkOidcForm({
@@ -457,13 +554,151 @@ test('page navigation / harmless field churn does not invalidate fingerprint', (
         ],
         clients_dismissed: ['bookstack']
       }
-    },
-    // UI-only / non-execution noise
-    _ui: { step: 6, tab: 'logs' }
+    }
   });
-  assert.equal(bootstrapExecutionFingerprintDigest(b), digest);
+  assert.notEqual(identity.identityFor(b), identity.identityFor(a));
   assert.equal(
-    isBootstrapRunStaleForForm({ formData: b, runFingerprintDigest: digest }),
-    false
+    isBootstrapRunStaleForForm({
+      formData: b,
+      runFingerprintDigest: digest,
+      sessionPayload: a
+    }),
+    true
   );
+});
+
+test('authorize rejects a stored generation identity when current preflight is omitted', () => {
+  const form = baseForm();
+  const auth = authorize({
+    body: {
+      planId: 'plan-1',
+      steps: ['playbooks/openshift/admin-htpasswd.yml'],
+      formFingerprintDigest: bootstrapExecutionFingerprintDigest(form)
+    },
+    localContext: generationContext(form),
+    plan: {
+      steps: [
+        { id: 'playbooks/openshift/admin-htpasswd.yml', playbook: 'playbooks/openshift/admin-htpasswd.yml' }
+      ]
+    }
+  });
+  assert.equal(auth.ok, false);
+  assert.equal(auth.status, 409);
+  assert.match(auth.error, /missing the current configuration/i);
+});
+
+test('authorize recomputes identity from preflight and rejects a stale client digest', () => {
+  const generated = baseForm();
+  const changed = baseForm({
+    openshift: { ...baseForm().openshift, token: 'sha256~rotated' }
+  });
+  const auth = authorize({
+    body: {
+      planId: 'plan-1',
+      steps: ['playbooks/openshift/admin-htpasswd.yml'],
+      formFingerprintDigest: bootstrapExecutionFingerprintDigest(generated),
+      expectedFingerprintDigest: bootstrapExecutionFingerprintDigest(generated),
+      preflight: changed
+    },
+    localContext: generationContext(generated),
+    plan: {
+      steps: [
+        { id: 'playbooks/openshift/admin-htpasswd.yml', playbook: 'playbooks/openshift/admin-htpasswd.yml' }
+      ]
+    }
+  });
+  assert.equal(auth.ok, false);
+  assert.equal(auth.status, 409);
+  assert.match(auth.error, /Configuration has changed/i);
+});
+
+test('missing, empty, invalid, and legacy generation identity cannot authorize execution', () => {
+  const form = baseForm();
+  const body = {
+    planId: 'plan-1',
+    steps: ['playbooks/openshift/admin-htpasswd.yml'],
+    formFingerprintDigest: bootstrapExecutionFingerprintDigest(form),
+    expectedFingerprintDigest: bootstrapExecutionFingerprintDigest(form),
+    preflight: form
+  };
+  const plan = {
+    steps: [
+      { id: 'playbooks/openshift/admin-htpasswd.yml', playbook: 'playbooks/openshift/admin-htpasswd.yml' }
+    ]
+  };
+  for (const localContext of [
+    { id: 'plan-1', runId: 'run-1' },
+    { id: 'plan-1', generationIdentity: '', runId: 'run-1' },
+    { id: 'plan-1', generationIdentity: 'deadbeefdeadbeef', runId: 'run-1' },
+    { id: 'plan-1', fingerprintDigest: bootstrapExecutionFingerprintDigest(form), runId: 'run-1' },
+    { id: 'plan-1', fingerprintDigest: sha256Hex(canonicalExecutionPayload(form)), runId: 'run-1' }
+  ]) {
+    const auth = authorize({ body, localContext, plan });
+    assert.equal(auth.ok, false);
+    assert.equal(auth.status, 409);
+    assert.match(auth.error, /generation identity/i);
+  }
+});
+
+test('TLS, realm, password, token, and CA changes invalidate generation identity', () => {
+  const generated = rhbkOidcForm({
+    openshift: {
+      ...baseForm().openshift,
+      token: 'sha256~secret',
+      oauth_rhbk: {
+        realm: 'rhdev',
+        verify_ssl: true,
+        ca_pem: '-----BEGIN CERTIFICATE-----\nMIIB\n-----END CERTIFICATE-----'
+      }
+    }
+  });
+  const plan = {
+    steps: [
+      { id: 'playbooks/openshift/admin-htpasswd.yml', playbook: 'playbooks/openshift/admin-htpasswd.yml' }
+    ]
+  };
+  const cases = [
+    rhbkOidcForm({
+      openshift: { ...generated.openshift, oauth_rhbk: { ...generated.openshift.oauth_rhbk, verify_ssl: false } }
+    }),
+    rhbkOidcForm({
+      openshift: { ...generated.openshift, oauth_rhbk: { ...generated.openshift.oauth_rhbk, realm: 'other' } }
+    }),
+    rhbkOidcForm({
+      ...generated,
+      aap: { ...generated.aap, vault_password: 'rotated-vault' }
+    }),
+    rhbkOidcForm({
+      openshift: { ...generated.openshift, token: 'sha256~rotated' }
+    }),
+    rhbkOidcForm({
+      openshift: {
+        ...generated.openshift,
+        oauth_rhbk: { ...generated.openshift.oauth_rhbk, ca_pem: '-----BEGIN CERTIFICATE-----\nOTHER\n-----END CERTIFICATE-----' }
+      }
+    })
+  ];
+  for (const changed of cases) {
+    const auth = authorize({
+      body: {
+        planId: 'plan-1',
+        steps: ['playbooks/openshift/admin-htpasswd.yml'],
+        preflight: changed
+      },
+      localContext: generationContext(generated),
+      plan
+    });
+    assert.equal(auth.ok, false, JSON.stringify(changed.openshift?.oauth_rhbk || changed.aap));
+    assert.equal(auth.status, 409);
+  }
+  const same = authorize({
+    body: {
+      planId: 'plan-1',
+      steps: ['playbooks/openshift/admin-htpasswd.yml'],
+      preflight: generated
+    },
+    localContext: generationContext(generated),
+    plan
+  });
+  assert.equal(same.ok, true);
 });

@@ -67,6 +67,7 @@ import {
   registryCredentialAdmissionGap
 } from './aapSharedToken.mjs';
 import { OCP_ADO_OPERATOR_APPS } from './openshiftConfigureFlow.mjs';
+import { applyConfigureExecutionSelection } from './configureExecutionSelection.mjs';
 import {
   resolveOpenShiftOauthSettings,
   resolveOpenShiftOidcClientId
@@ -1092,12 +1093,29 @@ export function resolveRunPlan({ data, scope, selection = 'live', registryAck = 
   const quick = requested.mode !== 'wizard' && Boolean(entryDef);
   const entryGroups = new Set(entryDef?.groups || []);
 
+  // Capture OpenShift options before unselected work is parked, so cluster-change
+  // operations can still be listed as left out of this run.
+  const savedOpenshiftOptionsBeforePark = list(live.component_options?.openshift);
+
+  // Unselected Configure OpenShift / Configure AAP stay saved and leave this run.
+  // A focused run of that same Quick Action does not execute them until selected.
+  const executionUnselected = applyConfigureExecutionSelection(live, {
+    entry: requested.entry,
+    mode: requested.mode
+  });
+  const executionUnselectedIds = new Set(executionUnselected.map((op) => op.id));
+
   // Strict selection: groups that Step 4 did not select. Their saved apps and options are
   // parked (kept in the saved configuration, left out of the effective copy). A Quick Action
   // entry group is the one exception: the Quick Action is the explicit request to run it.
   const parkedOps = [];
   const quickGroupsAdded = [];
-  const savedOpenshiftOptions = list(live.component_options?.openshift);
+  const savedOpenshiftOptions = [
+    ...new Set([
+      ...savedOpenshiftOptionsBeforePark,
+      ...list(live.component_options?.openshift)
+    ])
+  ];
   if (strict && !list(live.components).includes('all')) {
     PLATFORM_GROUPS.forEach((group) => {
       if (list(live.components).includes(group)) return;
@@ -1196,6 +1214,21 @@ export function resolveRunPlan({ data, scope, selection = 'live', registryAck = 
       code: 'step4-not-selected',
       enforcedBy: 'effective-config',
       reason: `Saved under ${op.group}, which is not selected in Step 4. It does not run. The saved setting is kept.`
+    });
+  });
+
+  executionUnselected.forEach((op) => {
+    const def = DEF_BY_ID.get(op.id);
+    exclude(op.id, {
+      kind: op.kind,
+      label: def?.label || op.label,
+      group: op.group,
+      app: op.app,
+      option: op.option,
+      tab: def?.tab,
+      code: 'execution-unselected',
+      enforcedBy: 'effective-config',
+      reason: 'Unselected for execution. The saved configuration is kept.'
     });
   });
 
@@ -1490,6 +1523,8 @@ export function resolveRunPlan({ data, scope, selection = 'live', registryAck = 
         ? { code: 'engine-mode', text: 'Install AAP does not run OpenShift cluster preparation. The saved option and flag are kept for a later OpenShift run. No supported scope combines the two yet.' }
         : optionExcluded?.code === 'step4-not-selected'
         ? { code: 'step4-not-selected', text: 'The option is saved under openshift, which is not selected in Step 4. No cluster change runs. The saved setting is kept.' }
+        : (optionExcluded?.code === 'execution-unselected' || executionUnselectedIds.has(optionId))
+          ? { code: 'execution-unselected', text: 'Unselected for execution. The saved configuration is kept.' }
         : optionExcluded?.code === 'quick-action-scope'
           ? { code: 'quick-action-scope', text: `Not part of "${entryDef?.label || 'this Quick Action'}" for this run. The saved setting is unchanged.` }
           : { code: 'engine-mode', text: `This run executes as "${engine}", which does not carry component options. The cluster flag is turned off in the run copy only.` };

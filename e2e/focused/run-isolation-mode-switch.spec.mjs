@@ -238,6 +238,7 @@ async function staleLocalDispatch(fingerprintDigest) {
       planId: 'stale',
       steps: ['playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml'],
       formFingerprintDigest: fingerprintDigest,
+      preflight: { environment: 'stale-direct-request' },
       aap: { enabled: false }
     })
   });

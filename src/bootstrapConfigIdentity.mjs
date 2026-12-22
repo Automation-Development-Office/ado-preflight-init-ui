@@ -1,9 +1,16 @@
 /**
- * Bootstrap configuration identity — non-secret fingerprint of execution-relevant
- * form state. Used to detect when Step 6 still shows a prior Bootstrap run after
- * the operator changed platforms, components, cluster, Git, or storage settings.
+ * Bootstrap configuration identity — execution fingerprint of form state.
  *
- * Never includes credential values — only presence flags and public structure.
+ * Two views of the same configuration:
+ * - bootstrapExecutionFingerprint: non-secret structure and secret *presence*
+ *   flags, for human-readable "what changed" lists and browser stale detection.
+ * - bootstrapExecutionFingerprintDigest: SHA-256 of that non-secret fingerprint.
+ *   Safe to store, log, and return. It is not a secret-derived verifier.
+ *
+ * Secret values, CA material, and other execution payload fields are compared
+ * by the server-held HMAC in executionIdentity.mjs. The browser may also compare
+ * the in-memory submitted payload for the current session. A prior run's
+ * artifacts may be reused only when the server HMAC still matches.
  */
 
 import {
@@ -11,6 +18,7 @@ import {
   fingerprintComponentOptions
 } from './wizardArchitecture.mjs';
 import { isStandaloneRun } from './standaloneRun.mjs';
+import { sha256Hex } from './runPlan.mjs';
 
 function list(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -21,9 +29,45 @@ function bool(value) {
 }
 
 /**
+ * Keys that are not saved configuration. They must not make an otherwise
+ * unchanged form look stale, and they must not be persisted with the payload.
+ */
+const EXECUTION_IDENTITY_OMIT_KEYS = new Set([
+  'run_scope',
+  'review_token',
+  'selected_component_apps',
+  'simulation',
+  'generate_only',
+  '_ui',
+  '_scrubbed',
+  '_scrubbed_note'
+]);
+
+function canonicalExecutionValue(value) {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalExecutionValue).join(',')}]`;
+  }
+  if (value && typeof value === 'object') {
+    const keys = Object.keys(value).filter((key) => !EXECUTION_IDENTITY_OMIT_KEYS.has(key)).sort();
+    return `{${keys.map((key) => `${JSON.stringify(key)}:${canonicalExecutionValue(value[key])}`).join(',')}}`;
+  }
+  return JSON.stringify(value === undefined ? null : value);
+}
+
+/**
+ * Canonical text of the execution-relevant payload. Includes secret values so a
+ * replaced token is a different identity. The server HMACs this text. Callers
+ * must never log it or send it back to the browser.
+ */
+export function canonicalExecutionPayload(data = {}) {
+  const source = data && typeof data === 'object' && !Array.isArray(data) ? data : {};
+  return canonicalExecutionValue(source);
+}
+
+/**
  * Expand the shared domain fingerprint with Bootstrap execution-relevant fields.
- * Secrets stay out; changing HTPasswd ↔ Storage Class, Git branch, cluster API,
- * or AAP mode must change the digest.
+ * Secrets stay out of this object; changing HTPasswd ↔ Storage Class, Git branch,
+ * cluster API, or AAP mode must change the structural view.
  *
  * Uses the same component_options canonicalization as configurationFingerprint
  * (platform + selected-app options). Never correlates on selected_component_apps.
@@ -70,25 +114,66 @@ export function bootstrapExecutionFingerprint(data = {}) {
     nfs_server: String(ocp.nfs_server || '').trim(),
     nfs_share: String(ocp.nfs_share || '').trim(),
     nfs_storage_class: String(ocp.nfs_storage_class || ocp.storage_class_name || '').trim(),
-    ansible_state: String(data?.ansible?.state || 'present').trim() || 'present'
+    ansible_state: String(data?.ansible?.state || 'present').trim() || 'present',
+    oauth_realm: String(
+      ocp.oauth_rhbk?.realm
+      || data?.component_config?.rhbk?.realm
+      || ''
+    ).trim(),
+    oauth_verify_ssl: ocp.oauth_rhbk?.verify_ssl !== false,
+    oauth_ca_set: Boolean(String(
+      ocp.oauth_rhbk?.ca_pem
+      || ocp.oauth_rhbk?.ca_cert
+      || data?.aap?.auth?.keycloak_oidc?.ca_pem
+      || ''
+    ).trim()),
+    oauth_client_secret_set: Boolean(String(ocp.oauth_rhbk?.client_secret || '').trim()
+      && ocp.oauth_rhbk?.client_secret !== '[redacted]'),
+    configure_openshift_selected: data?.execution_selection?.configure_openshift !== false,
+    configure_aap_selected: data?.execution_selection?.configure_aap !== false
   };
 }
 
-/** Sync correlation hash (browser + Node; no node:crypto). */
-function correlationDigest(canonical) {
-  let h1 = 0x811c9dc5;
-  let h2 = 0x811c9dc5 ^ 0x9e3779b9;
-  const text = String(canonical || '');
-  for (let i = 0; i < text.length; i += 1) {
-    const c = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ c, 0x01000193) >>> 0;
-    h2 = Math.imul(h2 ^ (c + ((i % 7) + 1)), 0x01000193) >>> 0;
-  }
-  return h1.toString(16).padStart(8, '0') + h2.toString(16).padStart(8, '0');
+/**
+ * Browser- and API-visible configuration identity. SHA-256 of the non-secret
+ * structural fingerprint. Credentials are presence flags only.
+ */
+export function bootstrapExecutionFingerprintDigest(data = {}) {
+  return sha256Hex(canonicalExecutionValue(bootstrapExecutionFingerprint(data || {})));
 }
 
-export function bootstrapExecutionFingerprintDigest(data = {}) {
-  return correlationDigest(JSON.stringify(bootstrapExecutionFingerprint(data)));
+/**
+ * Digest of an already-built structural fingerprint object.
+ */
+export function structuralDigestFromFingerprintObject(fingerprint) {
+  if (!fingerprint || typeof fingerprint !== 'object' || Array.isArray(fingerprint)) return '';
+  return sha256Hex(canonicalExecutionValue(fingerprint));
+}
+
+/**
+ * Public fingerprint for API and history. A 64-hex stored digest that is not
+ * backed by a structural fingerprint is omitted so a legacy secret-derived
+ * SHA-256 is not echoed as an offline verifier.
+ */
+export function publicFingerprintDigestFromRecord(record = {}) {
+  if (record?.fingerprint && typeof record.fingerprint === 'object' && !Array.isArray(record.fingerprint)) {
+    return structuralDigestFromFingerprintObject(record.fingerprint) || null;
+  }
+  const stored = String(record?.fingerprintDigest || '').trim();
+  if (record?.fingerprintKind === 'structural-v1' && stored) return stored;
+  if (/^[a-f0-9]{64}$/.test(stored)) return null;
+  return stored || null;
+}
+
+/**
+ * Structural digest of the current configuration on a playbook preview/run
+ * request. Authorization uses the server HMAC, not this digest.
+ */
+export function formFingerprintFromPlaybookBody(body = {}) {
+  if (body?.preflight && typeof body.preflight === 'object' && !Array.isArray(body.preflight)) {
+    return bootstrapExecutionFingerprintDigest(body.preflight);
+  }
+  return String(body?.formFingerprintDigest || '').trim();
 }
 
 const FINGERPRINT_LABELS = Object.freeze({
@@ -128,7 +213,14 @@ const FINGERPRINT_LABELS = Object.freeze({
   nfs_server: 'NFS server',
   nfs_share: 'NFS share',
   nfs_storage_class: 'NFS storage class name',
-  ansible_state: 'Ansible state'
+  ansible_state: 'Ansible state',
+  oauth_realm: 'OAuth realm',
+  oauth_verify_ssl: 'OAuth TLS verification',
+  oauth_ca_set: 'OAuth CA certificate',
+  configure_openshift_selected: 'Configure OpenShift selected for execution',
+  configure_aap_selected: 'Configure AAP selected for execution',
+  oauth_client_secret_set: 'OAuth client secret',
+  execution_identity: 'Credentials or other execution settings'
 });
 
 function describeFingerprintValue(key, value) {
@@ -142,10 +234,17 @@ function describeFingerprintValue(key, value) {
 /**
  * Which fingerprint fields differ between a run and the current form.
  * Non-secret values only (the fingerprint holds presence flags for secrets).
+ * When only a secret or another hashed field changed, reports that execution
+ * settings changed without printing the secret.
  *
  * @returns {Array<{ key: string, label: string, was: string, now: string }>}
  */
-export function describeFingerprintChanges({ runFingerprint, formData } = {}) {
+export function describeFingerprintChanges({
+  runFingerprint,
+  formData,
+  runFingerprintDigest,
+  sessionPayload = null
+} = {}) {
   if (!runFingerprint || typeof runFingerprint !== 'object') return [];
   const current = bootstrapExecutionFingerprint(formData || {});
   const keys = new Set([...Object.keys(runFingerprint), ...Object.keys(current)]);
@@ -164,18 +263,57 @@ export function describeFingerprintChanges({ runFingerprint, formData } = {}) {
       nowValue: now
     });
   });
+  if (
+    isBootstrapRunStaleForForm({
+      formData,
+      runFingerprintDigest,
+      runFingerprint,
+      sessionPayload
+    })
+    && changes.length === 0
+  ) {
+    changes.push({
+      key: 'execution_identity',
+      label: FINGERPRINT_LABELS.execution_identity,
+      was: 'previous run',
+      now: 'changed',
+      wasValue: null,
+      nowValue: null
+    });
+  }
   return changes;
 }
 
 /**
  * True when a prior Bootstrap run's fingerprint does not match the current form.
  * Missing run fingerprint ⇒ not "stale results" (nothing to isolate); treat as no current run.
+ *
+ * Browser comparison uses the non-secret structural identity. When the current
+ * session still holds the submitted payload, secret and CA changes are detected
+ * locally. The server HMAC remains authoritative for execution.
  */
-export function isBootstrapRunStaleForForm({ formData, runFingerprintDigest } = {}) {
-  const runDigest = String(runFingerprintDigest || '').trim();
-  if (!runDigest) return false;
-  const formDigest = bootstrapExecutionFingerprintDigest(formData || {});
-  return formDigest !== runDigest;
+export function isBootstrapRunStaleForForm({
+  formData,
+  runFingerprintDigest,
+  runFingerprint = null,
+  sessionPayload = null
+} = {}) {
+  if (runFingerprint && typeof runFingerprint === 'object' && !Array.isArray(runFingerprint)) {
+    if (JSON.stringify(bootstrapExecutionFingerprint(formData || {}))
+      !== JSON.stringify(runFingerprint)) {
+      return true;
+    }
+  } else {
+    const runDigest = String(runFingerprintDigest || '').trim();
+    if (runDigest) {
+      const formDigest = bootstrapExecutionFingerprintDigest(formData || {});
+      if (formDigest !== runDigest) return true;
+    }
+  }
+  if (sessionPayload && typeof sessionPayload === 'object' && !Array.isArray(sessionPayload)) {
+    return canonicalExecutionPayload(formData || {}) !== canonicalExecutionPayload(sessionPayload);
+  }
+  return false;
 }
 
 export const BOOTSTRAP_CONFIG_CHANGED_TITLE = 'Configuration changed since this run started';
@@ -235,9 +373,22 @@ export function resolveSubmittedExecutionConsoleView({
       || (bootstrapStatus === 'idle' && submittedStatus === 'running')
   };
 }
+
+const GENERATION_IDENTITY_MISSING_ERROR = 'Generated artifacts cannot be authorized because this run has no valid generation identity. '
+  + 'Run Bootstrap again before previewing or executing generated playbooks.';
+
+function isHexGenerationIdentity(value) {
+  return /^[a-f0-9]{64}$/.test(String(value || '').trim());
+}
+
 /**
  * Authorize a generated-playbook preview/run against the last successful local Bootstrap.
- * Rejects stale plan IDs, fingerprint mismatches, and unknown playbook steps.
+ * Rejects stale plan IDs, missing or legacy generation identity, HMAC mismatches,
+ * and unknown playbook steps.
+ *
+ * Execution requires a server-held generation identity associated with this
+ * operation. Historical fingerprintDigest values, client-supplied digests, and
+ * expectedFingerprintDigest never authorize execution.
  *
  * @returns {{ ok: true } | { ok: false, status: number, error: string }}
  */
@@ -245,7 +396,8 @@ export function authorizeGeneratedPlaybookRequest({
   body = {},
   localContext = null,
   plan = null,
-  formFingerprintDigest = ''
+  identityFor = null,
+  identitiesMatch = null
 } = {}) {
   if (!localContext || !localContext.id) {
     return {
@@ -265,28 +417,32 @@ export function authorizeGeneratedPlaybookRequest({
     };
   }
 
-  const contextFp = String(
-    localContext.fingerprintDigest
-    || body.expectedFingerprintDigest
-    || ''
-  ).trim();
-  const formFp = String(
-    formFingerprintDigest
-    || body.formFingerprintDigest
-    || body.expectedFingerprintDigest
-    || ''
-  ).trim();
-
-  if (contextFp && !formFp) {
+  const storedIdentity = String(localContext.generationIdentity || '').trim();
+  if (!isHexGenerationIdentity(storedIdentity) || typeof identityFor !== 'function') {
     return {
       ok: false,
       status: 409,
-      error: 'Playbook request is missing the configuration fingerprint for this Bootstrap run. '
+      error: GENERATION_IDENTITY_MISSING_ERROR
+    };
+  }
+
+  const hasPreflight = Boolean(
+    body?.preflight && typeof body.preflight === 'object' && !Array.isArray(body.preflight)
+  );
+  if (!hasPreflight) {
+    return {
+      ok: false,
+      status: 409,
+      error: 'Playbook request is missing the current configuration. '
         + 'Run Bootstrap again before previewing or executing generated playbooks.'
     };
   }
 
-  if (formFp && contextFp && formFp !== contextFp) {
+  const currentIdentity = String(identityFor(body.preflight) || '').trim();
+  const matched = typeof identitiesMatch === 'function'
+    ? identitiesMatch(storedIdentity, currentIdentity)
+    : (isHexGenerationIdentity(currentIdentity) && storedIdentity === currentIdentity);
+  if (!matched) {
     return {
       ok: false,
       status: 409,

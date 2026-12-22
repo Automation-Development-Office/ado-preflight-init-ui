@@ -49,6 +49,8 @@ This is separate from **NFS version** (protocol v3 / v4) on the same panel.
 
 ### Saving, Step 4 and the run scope
 
+**Configuration actions selected for execution** is a separate checkbox from the saved options. Unselect **Configure OpenShift** to keep every saved OpenShift option and setting, including OAuth/RHBK, and leave those operations out of later runs. Opening or saving this workspace does not select it again. Unselected OpenShift work does not execute, including a focused **Configure OpenShift only** run, until you select it again. Saved RHBK and OAuth settings stay available for later use and inheritance. Step 5 **Review** shows the same checkbox.
+
 **Save** keeps the draft separate from the wizard while you edit. When you deliberately save, the options you switched on or off in this session are copied to Step 4, and nothing else in Step 4 changes. A line such as "Configuration saved · 2 component selections updated." appears with **Undo**, which puts back only those selections. Opening the Quick Action, switching tabs, and options you did not touch never change Step 4. Leaving without saving changes nothing.
 
 When saved components outside this operation exist (for example a saved OpenShift Virt VM or RHBK), **Save** asks **What should this run cover?** The choices are **Configure OpenShift only**, **Configure OpenShift plus the selected components**, **Run everything saved (current behavior)**, and **Keep editing**. Keep editing leaves the draft open and saves nothing. The same choices stay on Step 5 **Review** so the scope can be changed while looking at the server plan. Nothing is unselected, and the reviewed plan on Step 5 and Step 6 lists what is included and what is left out.

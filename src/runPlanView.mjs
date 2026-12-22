@@ -37,6 +37,7 @@ const EXCLUDE_REASON = Object.freeze({
   'engine-mode': 'This kind of run does not execute it.',
   'legacy-standalone': 'The saved "Run AAP tabs only" setting drops it.',
   'step4-not-selected': 'Saved under a group that is not selected in Step 4. It does not run. The saved setting is kept.',
+  'execution-unselected': 'Unselected for execution. The saved configuration is kept.',
   'aap-disabled': 'AAP is turned off in the saved configuration.'
 });
 

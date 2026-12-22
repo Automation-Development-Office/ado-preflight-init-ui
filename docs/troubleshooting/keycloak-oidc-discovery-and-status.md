@@ -2,7 +2,7 @@
 id: keycloak-oidc-discovery-and-status
 component: Keycloak OIDC discovery
 status: source-fixed
-keywords: Keycloak OIDC, Discover configuration, discovery, well-known, openid-configuration, JWKS, realm public key, PUBLIC_KEY, client secret, groups claim, Configured locally, Ready to apply, Applied, Needs attention, Check in AAP, certificate, self signed, CA certificate, skip TLS verify, VERIFY_SSL, ambiguous key, key rotation, access denied, manage-clients, not an allowed discovery destination
+keywords: Keycloak OIDC, Discover configuration, discovery, well-known, openid-configuration, JWKS, realm public key, PUBLIC_KEY, client secret, groups claim, Configured locally, Ready to apply, Applied, Needs attention, Check in AAP, certificate, self signed, CA certificate, skip TLS verify, VERIFY_SSL, ambiguous key, key rotation, access denied, manage-clients, not an allowed discovery destination, inherited from RHBK, Also read the client secret, Configure AAP Authentication, Workflow Progress
 ---
 
 # Keycloak OIDC: discovery results and status in Configure AAP
@@ -64,7 +64,7 @@ Fixed in `ado-preflight-redesign` (source): `src/keycloakDiscovery.mjs`, `src/ke
 
 - Certificate: choose **Verify with the Keycloak CA certificate below** and paste the CA (public PEM). Use **Skip verification** only on a lab you control.
 - Several keys: choose one in the row, or discover again after the realm page names the active key.
-- Groups claim, client list: tick **Also inspect clients, groups and mappers** and use a least-privilege account (`view-clients`, `query-groups`). Add `manage-clients` and tick **Also read the client secret** only if you want the secret.
+- Groups claim, client list: when the discovery URL matches the configured RHBK host, Preflight reuses the RHBK administrator credentials and shows that source. For a different Keycloak host, inherited credentials are not sent; enter credentials for that instance. Tick **Also read the client secret** only if you want the secret (`manage-clients`). Reading does not rotate it. If the secret was not requested, the Client secret row says how to request it.
 - Gateway certificate: follow "Moving Keycloak TLS to verification" in the Configure AAP guide (trust the Keycloak ingress CA in the AAP platform first, then clear **Skip TLS verification for AAP Gateway → Keycloak**, then test a sign-in; ticking the box again is the rollback).
 - Applied status unknown: fix the named cause (credentials, an account that may read authenticators, the AAP address and certificate), then **Check in AAP** again.
 - Applied: use **Review and apply with Configure AAP**, then **Check in AAP**.

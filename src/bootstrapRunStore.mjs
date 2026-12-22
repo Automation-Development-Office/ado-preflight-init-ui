@@ -76,6 +76,7 @@ export function persistRunStart(workRoot, snapshot = {}) {
     mode: snapshot.mode || 'bootstrap',
     startedAt: snapshot.startedAt || Date.now(),
     fingerprintDigest: snapshot.fingerprintDigest || null,
+    fingerprintKind: snapshot.fingerprintKind || null,
     fingerprint: snapshot.fingerprint || null,
     selectedComponents: snapshot.selectedComponents || [],
     selectedComponentApps: snapshot.selectedComponentApps || [],
@@ -112,6 +113,7 @@ export function persistRunResult(workRoot, runId, result = {}) {
   delete safe.gitToken;
   delete safe.vault_password;
   delete safe.oauth_token;
+  delete safe.generationIdentity;
   writeJson(path.join(dir, 'result.json'), safe);
   const meta = readJson(path.join(dir, 'meta.json'), { runId });
   meta.status = safe.status || meta.status || 'complete';

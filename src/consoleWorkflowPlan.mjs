@@ -69,7 +69,7 @@ export function summarizeApplicableStageProgress(rows = []) {
   // Per-playbook children (kind=playbook) are nested under Executing selected playbooks
   // and must not inflate the overall stage bar.
   const list = (Array.isArray(rows) ? rows : []).filter(
-    (row) => row && row.state !== 'skipped' && row.kind !== 'playbook'
+    (row) => row && row.state !== 'skipped' && row.state !== 'not-applicable' && row.kind !== 'playbook'
   );
   const total = list.length;
   const completed = list.filter((row) => row.state === 'done').length;
@@ -92,7 +92,7 @@ export function resolveWorkflowProgressBadge({
   const presented = String(presentedBootstrapStatus || bootstrapStatus || 'idle');
   const pb = String(playbookExecutionStatus || 'idle');
   const list = (Array.isArray(rows) ? rows : []).filter(
-    (row) => row && row.state !== 'skipped' && row.kind !== 'playbook'
+    (row) => row && row.state !== 'skipped' && row.state !== 'not-applicable' && row.kind !== 'playbook'
   );
 
   if (presented === 'interrupted') return 'interrupted';
@@ -106,9 +106,12 @@ export function resolveWorkflowProgressBadge({
   // Terminal playbook/bootstrap success: Pending Git without session evidence must
   // not block the badge when every other applicable stage is done (session Git is
   // restored separately). Explicit Failed Git still fails the badge above.
+  // Authenticator readback stays Not verified until Check in AAP; that does not
+  // turn a successful focused run into a failure.
   if (pb === 'complete' || presented === 'complete') {
     const blocking = list.filter((row) => {
       if (row.state === 'done' || row.state === 'skipped') return false;
+      if (row.state === 'not-verified') return false;
       // Unconfirmed Git (Pending) is not a hard failure of the overall session.
       if (row.id === 'bs-git' && row.state === 'pending') return false;
       return true;

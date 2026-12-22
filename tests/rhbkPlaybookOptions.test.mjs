@@ -38,6 +38,10 @@ test('RHBK tab gates install, connection, and OAuth inherit by selection', () =>
   assert.match(appJsx, /rhbkShowsExistingConnection\(selected\)/);
   assert.match(appJsx, /Inherited from RHBK/);
   assert.match(appJsx, /Edit the Keycloak connection on the RHBK tab/);
+  assert.match(appJsx, /Keycloak Configuration/);
+  assert.match(appJsx, /data-testid="oauth-rhbk-help"/);
+  assert.match(appJsx, /data-testid="oauth-rhbk-inherited"/);
+  assert.doesNotMatch(appJsx, /<strong>Existing Keycloak\.<\/strong>/);
   assert.doesNotMatch(appJsx, /Keycloak hostname \(optional override\)/);
   assert.doesNotMatch(appJsx, /showOpenshiftInstall = !showStandalone/);
 });

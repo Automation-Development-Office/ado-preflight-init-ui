@@ -218,6 +218,7 @@ const {
   buildHubDiscovery
 } = require('./src/hubDiscovery.mjs');
 const { normalizeKeycloakTarget, discoverKeycloak, withholdCredentials } = require('./src/keycloakDiscovery.mjs');
+const { assertInheritedCredentialIsolation } = require('./src/keycloakDiscoveryCredentials.mjs');
 const { createKeycloakTransport, destinationPolicyFromEnv } = require('./src/keycloakTransport.mjs');
 const { discoverLdapGroups } = require('./src/ldapGroupDiscovery.mjs');
 const { runLdapConnectionTest } = require('./src/ldapConnectionTest.mjs');
@@ -245,6 +246,13 @@ const FOCUSED_EXECUTION_ENABLED = true;
  */
 const FOCUSED_EXECUTION_ENDPOINTS = ['bootstrap'];
 const { createReviewTokenService } = require('./src/reviewToken.mjs');
+const { createExecutionIdentityService, isValidGenerationIdentity } = require('./src/executionIdentity.mjs');
+const {
+  publicFingerprintDigestFromRecord
+} = require('./src/bootstrapConfigIdentity.mjs');
+// Generation identity for Without AAP playbook artifacts. The HMAC key is random
+// per process and lives only in memory. A restart cannot re-authorize execution.
+const executionIdentity = createExecutionIdentityService();
 const {
   deriveTargetApi,
   enrollmentProbePaths,
@@ -1051,7 +1059,8 @@ let latestDebug = {
   selectedComponents: '',
   selectedComponentApps: [],
   result: null,
-  runSnapshot: null
+  runSnapshot: null,
+  generationIdentity: null
 };
 
 function capText(value, maxLength) {
@@ -1064,12 +1073,24 @@ function capText(value, maxLength) {
 /** Attach non-secret run correlation fields to a Bootstrap result object. */
 function withRunCorrelation(result) {
   const snap = latestDebug.runSnapshot || {};
+  const fingerprint = result.fingerprint || snap.fingerprint || null;
   return {
     ...result,
     runId: result.runId || snap.runId || null,
-    fingerprintDigest: result.fingerprintDigest || snap.fingerprintDigest || null,
-    fingerprint: result.fingerprint || snap.fingerprint || null
+    fingerprintDigest: publicFingerprintDigestFromRecord({
+      fingerprint,
+      fingerprintDigest: result.fingerprintDigest || snap.fingerprintDigest || null
+    }),
+    fingerprint
   };
+}
+
+function sanitizePublicRunRecord(record) {
+  if (!record || typeof record !== 'object') return record;
+  const next = { ...record };
+  delete next.generationIdentity;
+  next.fingerprintDigest = publicFingerprintDigestFromRecord(next);
+  return next;
 }
 
 let historyRoot = null;
@@ -2954,6 +2975,21 @@ function stripInactiveAapSections(data) {
 
 function normalizePreflightPayload(input) {
   const data = JSON.parse(JSON.stringify(input || {}));
+  // Saved Configure OpenShift / Configure AAP settings stay independent of
+  // whether those workspaces are selected for the next execution.
+  if (data.execution_selection !== undefined) {
+    if (!data.execution_selection || typeof data.execution_selection !== 'object' || Array.isArray(data.execution_selection)) {
+      delete data.execution_selection;
+    } else {
+      const next = {};
+      if (data.execution_selection.configure_openshift === false) next.configure_openshift = false;
+      else if (data.execution_selection.configure_openshift === true) next.configure_openshift = true;
+      if (data.execution_selection.configure_aap === false) next.configure_aap = false;
+      else if (data.execution_selection.configure_aap === true) next.configure_aap = true;
+      if (Object.keys(next).length === 0) delete data.execution_selection;
+      else data.execution_selection = next;
+    }
+  }
 
   if (!data.aap) data.aap = {};
   // Sync top-level hub → aap early so Hub-only / publish flags are consistent.
@@ -6438,6 +6474,12 @@ function loadLocalComponentPlan() {
   }
 }
 
+function currentPlaybookGenerationIdentity(body) {
+  const preflight = body?.preflight;
+  if (!preflight || typeof preflight !== 'object' || Array.isArray(preflight)) return '';
+  return executionIdentity.identityFor(preflight);
+}
+
 function assertGeneratedPlaybookAuthorized(body) {
   const { authorizeGeneratedPlaybookRequest } = require('./src/bootstrapConfigIdentity.mjs');
   const plan = loadLocalComponentPlan();
@@ -6446,10 +6488,7 @@ function assertGeneratedPlaybookAuthorized(body) {
     localContext: localComponentContext
       ? {
         id: localComponentContext.id,
-        fingerprintDigest: localComponentContext.fingerprintDigest
-          || latestDebug.runSnapshot?.fingerprintDigest
-          || latestDebug.result?.fingerprintDigest
-          || null,
+        generationIdentity: localComponentContext.generationIdentity || null,
         runId: localComponentContext.runId
           || latestDebug.runSnapshot?.runId
           || latestDebug.result?.runId
@@ -6459,7 +6498,8 @@ function assertGeneratedPlaybookAuthorized(body) {
     plan: plan
       ? { ...plan, planId: localComponentContext?.id, steps: plan.steps || [] }
       : null,
-    formFingerprintDigest: body?.formFingerprintDigest || body?.expectedFingerprintDigest || ''
+    identityFor: (data) => executionIdentity.identityFor(data),
+    identitiesMatch: (left, right) => executionIdentity.identitiesMatch(left, right)
   });
   if (!auth.ok) {
     const err = new Error(auth.error || 'Playbook request rejected.');
@@ -6513,19 +6553,29 @@ function previewComponentCommands(file) {
 
 app.get('/api/components/plan', (req, res) => {
   if (!localComponentContext) return res.status(404).json({ error: 'No successful local bootstrap is available.' });
+  if (!isValidGenerationIdentity(localComponentContext.generationIdentity)) {
+    return res.status(409).json({
+      error: 'Generated artifacts cannot be authorized because this run has no valid generation identity. Run Bootstrap again before previewing or executing generated playbooks.'
+    });
+  }
   try {
     const plan = JSON.parse(fs.readFileSync(path.join(localComponentContext.repoDir, 'component-run-plan.json'), 'utf8'));
+    const safePlan = { ...plan };
+    delete safePlan.generationIdentity;
     res.json({
-      ...plan,
+      ...safePlan,
       planId: localComponentContext.id,
       runId: localComponentContext.runId
         || latestDebug.runSnapshot?.runId
         || latestDebug.result?.runId
         || null,
-      fingerprintDigest: localComponentContext.fingerprintDigest
-        || latestDebug.runSnapshot?.fingerprintDigest
-        || latestDebug.result?.fingerprintDigest
-        || null
+      fingerprintDigest: publicFingerprintDigestFromRecord({
+        fingerprint: latestDebug.runSnapshot?.fingerprint || latestDebug.result?.fingerprint || null,
+        fingerprintDigest: localComponentContext.fingerprintDigest
+          || latestDebug.runSnapshot?.fingerprintDigest
+          || latestDebug.result?.fingerprintDigest
+          || null
+      })
     });
   } catch (err) { res.status(409).json({ error: 'Regenerate bootstrap to create the component execution plan.' }); }
 });
@@ -6696,7 +6746,9 @@ app.post('/api/components/preview', (req, res) => {
 app.get('/api/execution-mode', (req, res) => {
   return res.json({
     aapEnabled: authoritativeAapEnabled,
-    localDispatchAuthorized: Boolean(localComponentContext) && authoritativeAapEnabled === false
+    localDispatchAuthorized: Boolean(localComponentContext)
+      && authoritativeAapEnabled === false
+      && isValidGenerationIdentity(localComponentContext.generationIdentity)
   });
 });
 
@@ -6719,7 +6771,9 @@ app.post('/api/execution-mode', (req, res) => {
       ignored: true,
       seq: executionModeNotifySeq,
       aapEnabled: authoritativeAapEnabled,
-      localDispatchAuthorized: Boolean(localComponentContext) && authoritativeAapEnabled === false
+      localDispatchAuthorized: Boolean(localComponentContext)
+      && authoritativeAapEnabled === false
+      && isValidGenerationIdentity(localComponentContext.generationIdentity)
     });
   }
   if (Number.isFinite(seq) && seq > 0) executionModeNotifySeq = seq;
@@ -6732,7 +6786,9 @@ app.post('/api/execution-mode', (req, res) => {
     ok: true,
     seq: executionModeNotifySeq,
     aapEnabled: authoritativeAapEnabled,
-    localDispatchAuthorized: Boolean(localComponentContext) && authoritativeAapEnabled === false
+    localDispatchAuthorized: Boolean(localComponentContext)
+      && authoritativeAapEnabled === false
+      && isValidGenerationIdentity(localComponentContext.generationIdentity)
   });
 });
 
@@ -6748,8 +6804,9 @@ app.post('/api/components/run', async (req, res) => {
     contextAapEnabled: localComponentContext?.aapEnabled === true,
     contextRunId: localComponentContext?.runId || null,
     expectedRunId: req.body?.expectedRunId || req.body?.runId || null,
-    contextFingerprint: localComponentContext?.fingerprintDigest || null,
-    formFingerprint: req.body?.formFingerprintDigest || req.body?.expectedFingerprintDigest || null
+    contextFingerprint: localComponentContext?.generationIdentity || null,
+    formFingerprint: currentPlaybookGenerationIdentity(req.body) || null,
+    requireGenerationIdentity: Boolean(localComponentContext)
   });
   if (dispatchBlock) {
     return res.status(dispatchBlock.status).json({ error: dispatchBlock.error });
@@ -6931,7 +6988,7 @@ app.get('/api/bootstrap/result', (req, res) => {
   }
   if (latestDebug.result) {
     return res.json({
-      ...latestDebug.result,
+      ...sanitizePublicRunRecord(latestDebug.result),
       aapInstallVerify: aapInstallVerify.result
         || latestDebug.result.aapInstallVerify
         || null
@@ -6952,19 +7009,21 @@ app.get('/api/bootstrap/result', (req, res) => {
   return getRunStore().then((m) => {
     const loaded = m.loadPersistedRun(workRoot, { markOrphanInterrupted: false });
     if (loaded?.result) {
-      latestDebug.result = loaded.result;
+      latestDebug.result = sanitizePublicRunRecord(loaded.result);
       latestDebug.runSnapshot = loaded.meta;
       if (!latestLog && loaded.logs) latestLog = loaded.logs;
       if (!latestEvents && loaded.events) latestEvents = loaded.events;
-      return res.json(loaded.result);
+      return res.json(latestDebug.result);
     }
     if (loaded?.meta?.status === 'interrupted' || loaded?.orphaned) {
-      const result = loaded.result || {
+      const result = sanitizePublicRunRecord(loaded.result || {
         status: 'interrupted',
         runId: loaded.runId,
         fingerprintDigest: loaded.meta?.fingerprintDigest || null,
+        fingerprintKind: loaded.meta?.fingerprintKind || null,
+        fingerprint: loaded.meta?.fingerprint || null,
         error: 'Interrupted — restored from disk after Preflight restart.'
-      };
+      });
       latestDebug.result = result;
       return res.json(result);
     }
@@ -6972,15 +7031,19 @@ app.get('/api/bootstrap/result', (req, res) => {
       status: 'idle',
       message: 'Bootstrap not started',
       runId: latestDebug.runSnapshot?.runId || loaded?.runId || null,
-      fingerprintDigest: latestDebug.runSnapshot?.fingerprintDigest
-        || loaded?.meta?.fingerprintDigest
-        || null
+      fingerprintDigest: publicFingerprintDigestFromRecord({
+        fingerprint: latestDebug.runSnapshot?.fingerprint || loaded?.meta?.fingerprint || null,
+        fingerprintKind: latestDebug.runSnapshot?.fingerprintKind || loaded?.meta?.fingerprintKind || null,
+        fingerprintDigest: latestDebug.runSnapshot?.fingerprintDigest
+          || loaded?.meta?.fingerprintDigest
+          || null
+      })
     });
   }).catch(() => res.status(404).json({
     status: 'idle',
     message: 'Bootstrap not started',
     runId: latestDebug.runSnapshot?.runId || null,
-    fingerprintDigest: latestDebug.runSnapshot?.fingerprintDigest || null
+    fingerprintDigest: publicFingerprintDigestFromRecord(latestDebug.runSnapshot || {})
   }));
 });
 
@@ -7045,12 +7108,12 @@ app.get('/api/history/runs/:runId', async (req, res) => {
     const detail = h.getHistoryRun(root, req.params.runId);
     if (!detail) return res.status(404).json({ error: 'Run not found in history.' });
     res.json({
-      metadata: {
+      metadata: sanitizePublicRunRecord({
         ...detail.metadata,
         duration: h.formatDurationMs(detail.metadata.durationMs),
         jobLabel: detail.metadata.jobNumber != null ? `#${detail.metadata.jobNumber}` : null
-      },
-      result: detail.result,
+      }),
+      result: detail.result ? sanitizePublicRunRecord(detail.result) : detail.result,
       config: detail.config,
       generatedPlaybooks: detail.generatedPlaybooks,
       logBytes: (detail.logs || '').length,
@@ -11210,6 +11273,14 @@ app.post('/api/keycloak/discover', async (req, res) => {
     client_id: String(asked.client_id || '').trim().slice(0, 256),
     retrieve_secret: asked.retrieve_secret === true
   };
+  const inherited = assertInheritedCredentialIsolation({
+    credentialSource: String(asked.credential_source || '').trim(),
+    discoveryHost: target.host,
+    inheritedHost: String(asked.inherited_host || '').trim()
+  });
+  if (!inherited.ok) {
+    return res.status(400).json({ error: inherited.error });
+  }
   if (extended.enabled) {
     if (!/^[A-Za-z0-9._-]{1,128}$/.test(extended.admin_realm)) {
       return res.status(400).json({ error: 'The administrator realm may contain letters, digits, dot, dash and underscore.' });
@@ -14719,6 +14790,7 @@ async function runScaffoldingRequest(req, res, options = {}) {
       mode: modeLabel,
       startedAt: Date.now()
     });
+    latestDebug.generationIdentity = executionIdentity.identityFor(body);
     persistRunStartToDisk(latestDebug.runSnapshot);
     event(
       `Run accepted runId=${latestDebug.runSnapshot.runId} `
@@ -15619,6 +15691,7 @@ ansible-playbook \\
       fingerprintDigest: latestDebug.runSnapshot?.fingerprintDigest
         || latestDebug.result?.fingerprintDigest
         || null,
+      generationIdentity: latestDebug.generationIdentity || null,
       aapEnabled: false,
       env: {
         ...bootstrapEnv,

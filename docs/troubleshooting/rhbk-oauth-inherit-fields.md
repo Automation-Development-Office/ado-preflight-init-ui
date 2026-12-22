@@ -33,9 +33,9 @@ On Preflight → RHBK (Keycloak) Options, check only the operations you want. Ea
 
 Client-only still needs an **Existing Keycloak connection** (hostname, existing realm name, admin credentials). That is not Realm creation and not an install.
 
-When RHBK is selected, OpenShift OAuth inherits that connection. Edit hostname, realm, and admin credentials on the RHBK tab. The OAuth tab keeps IdP name, OpenShift OIDC client ID, mapping method, scopes, TLS verification, and client-secret retrieval.
+When RHBK is selected, OpenShift OAuth inherits that connection. Edit hostname, realm, and admin credentials on the RHBK tab. The OAuth tab keeps IdP name, OpenShift OIDC client ID, mapping method, scopes, TLS verification, and client-secret retrieval. A compact **Inherited from RHBK** line shows the hostname, realm, and admin user because those fields are not repeated on this tab. The longer explanation is on the **Keycloak Configuration** help icon.
 
-When RHBK is not selected, the OAuth tab shows its own Keycloak hostname, realm, and admin fields.
+When RHBK is not selected, the OAuth tab shows its own Keycloak hostname, realm, and admin fields. Those visible fields replace the inherited summary.
 
 The OpenShift OIDC client ID must be an existing confidential client in that realm. It is not auto-picked from an unrelated client.
 
@@ -58,7 +58,7 @@ Check only the RHBK boxes you need. OAuth uses the same Keycloak as the RHBK tab
 
 ## Verification
 
-With only Client checked, Preflight shows Existing Keycloak connection and Client settings. Install storage, replicas, TLS, metrics, exporter, and Realm creation are hidden. The OAuth tab shows Inherited from RHBK using the RHBK hostname and realm. Generated `rhbk_hostname` / `rhbk_realm` match `openshift_oidc_auth.issuer`.
+With only Client checked, Preflight shows Existing Keycloak connection and Client settings. Install storage, replicas, TLS, metrics, exporter, and Realm creation are hidden. The OAuth tab shows a compact Inherited from RHBK line with the RHBK hostname and realm. Generated `rhbk_hostname` / `rhbk_realm` match `openshift_oidc_auth.issuer`.
 
 ## Sources
 

@@ -39,7 +39,8 @@ export function resolveStep6PrimaryAction({
   installAapMode = false,
   installAapBootstrapDone = false,
   data = null,
-  preferredOperation = null
+  preferredOperation = null,
+  configStale = false
 } = {}) {
   const opLabels = resolveBootstrapOperationLabels({
     data: data || {},
@@ -70,7 +71,9 @@ export function resolveStep6PrimaryAction({
   }
 
   const noAap = aapEnabled === false;
-  const offerPlaybooks = shouldOfferPlaybookRunner({
+  // Changed configuration cannot reuse previously generated playbooks.
+  // The same primary button returns to review and generation.
+  const offerPlaybooks = configStale !== true && shouldOfferPlaybookRunner({
     aapEnabled: false,
     simulationMode: false,
     generateOnlyResult,
@@ -105,7 +108,7 @@ export function resolveStep6PrimaryAction({
   }
 
   // Install AAP: after first Bootstrap, prefer playbooks when a plan exists.
-  if (installAapMode && installAapBootstrapDone && noAap) {
+  if (installAapMode && installAapBootstrapDone && noAap && configStale !== true) {
     return {
       phase: STEP6_PRIMARY.run_playbooks,
       label: 'Run Selected Playbooks',

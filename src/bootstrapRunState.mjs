@@ -1,9 +1,12 @@
 /**
  * Bootstrap run-state helpers for Preflight Init Step 6.
- * Non-secret fingerprinting, empty-payload rejection, UI status reconcile,
+ * Configuration identity, empty-payload rejection, UI status reconcile,
  * and debug Preflight JSON viewer messaging.
  *
- * Never include credential values in fingerprints, logs, or status messages.
+ * The structural fingerprint never includes credential values. The public
+ * digest hashes that non-secret fingerprint. Server-side generation identity
+ * is a keyed HMAC held only in memory.
+ * Never write credential values to logs or status messages.
  */
 
 import {
@@ -34,8 +37,9 @@ export function nonSecretConfigurationFingerprint(data = {}) {
 }
 
 /**
- * Short hex digest of the non-secret fingerprint for Step 5 / Step 6 / backend correlation.
- * Never hashes secret values — only presence flags and public structure.
+ * Public configuration digest for Step 5 / Step 6 / backend correlation.
+ * Hashes the non-secret structural fingerprint. Secret changes are enforced
+ * by the server HMAC, not by this digest.
  */
 export function configurationFingerprintDigest(data = {}) {
   return bootstrapExecutionFingerprintDigest(data || {});
@@ -134,6 +138,7 @@ export function buildAcceptedRunSnapshot({
     mode,
     startedAt,
     fingerprintDigest: configurationFingerprintDigest(fingerprintSource),
+    fingerprintKind: 'structural-v1',
     fingerprint,
     selectedComponents: Array.isArray(data?.components) ? [...data.components] : [],
     selectedComponentApps: Array.isArray(data?.selected_component_apps)

@@ -8,6 +8,11 @@ import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 // server.js requires its ./src modules relative to itself; resolve them the same way here.
 const require = createRequire(path.resolve('server.js'));
+const { createExecutionIdentityService, isValidGenerationIdentity } = require('./src/executionIdentity.mjs');
+const { publicFingerprintDigestFromRecord } = require('./src/bootstrapConfigIdentity.mjs');
+const executionIdentity = createExecutionIdentityService({ key: Buffer.alloc(32, 3) });
+const runnerPreflight = { environment: 'example', aap: { enabled: false, vault_password: 'fixture-vault' } };
+const runnerIdentity = executionIdentity.identityFor(runnerPreflight);
 
 test('component API requires successful generation, validates preview, and runs asynchronously', async () => {
   const repo = fs.mkdtempSync(path.join(os.tmpdir(), 'ado-runner-api-'));
@@ -23,6 +28,7 @@ test('component API requires successful generation, validates preview, and runs 
       localComponentContext: null, bootstrapRunning: false, bootstrapStartedAt: null,
       bootstrapAdmissionHeld: false, authoritativeAapEnabled: false,
       localDispatchBlockedReason: require('./src/bootstrapAdmissionOwnership.mjs').localDispatchBlockedReason,
+      executionIdentity, isValidGenerationIdentity, publicFingerprintDigestFromRecord,
       latestLog: '', latestEvents: '', latestDebug: {}, event: () => {}, append: () => {},
       formatBootstrapRuntime: String, withRunCorrelation: result => result,
       loadVaultRuntime: () => import('../src/vaultRuntime.mjs'),
@@ -46,8 +52,8 @@ test('component API requires successful generation, validates preview, and runs 
     // No local Bootstrap context → authorizeGeneratedPlaybookRequest refuses (404).
     assert.equal(res.code, 404);
     assert.equal(executions.length, 0);
-    context.localComponentContext = { id: 'generated-plan', repoDir: repo, env: {} };
-    const body = { planId: 'generated-plan', steps: ['install'], values: { install: { password: 'fixture-secret' } }, extra_args: '--check' };
+    context.localComponentContext = { id: 'generated-plan', repoDir: repo, env: {}, generationIdentity: runnerIdentity };
+    const body = { planId: 'generated-plan', steps: ['install'], values: { install: { password: 'fixture-secret' } }, extra_args: '--check', preflight: runnerPreflight };
     res = response();
     routes.get('POST /api/components/preview')({ body }, res);
     assert.equal(res.code, 200, JSON.stringify(res.body));
@@ -93,9 +99,10 @@ test('Run Selected Playbooks gets a temporary Vault password file and removes it
     const source = fs.readFileSync('server.js', 'utf8');
     const context = vm.createContext({ require, fs, path, execFileSync, JSON, Date,
       app: { get: (p, h) => routes.set(`GET ${p}`, h), post: (p, h) => routes.set(`POST ${p}`, h) },
-      localComponentContext: { id: 'plan', repoDir: repo, env: { KEEP: 'yes' } }, bootstrapRunning: false, bootstrapStartedAt: null,
+      localComponentContext: { id: 'plan', repoDir: repo, env: { KEEP: 'yes' }, generationIdentity: runnerIdentity }, bootstrapRunning: false, bootstrapStartedAt: null,
       bootstrapAdmissionHeld: false, authoritativeAapEnabled: false,
       localDispatchBlockedReason: require('./src/bootstrapAdmissionOwnership.mjs').localDispatchBlockedReason,
+      executionIdentity, isValidGenerationIdentity, publicFingerprintDigestFromRecord,
       latestLog: '', latestEvents: '', latestDebug: {}, event: m => logged.push(m), append: m => logged.push(m),
       formatBootstrapRuntime: String, withRunCorrelation: result => result,
       loadVaultRuntime: () => import('../src/vaultRuntime.mjs'),
@@ -123,14 +130,14 @@ test('Run Selected Playbooks gets a temporary Vault password file and removes it
 
     // The repo holds Vault ciphertext: no password, no run.
     let res = response();
-    await run({ body: { planId: 'plan', steps: ['install'] } }, res);
+    await run({ body: { planId: 'plan', steps: ['install'], preflight: runnerPreflight } }, res);
     assert.equal(res.code, 400);
     assert.match(res.body.error, /Vault password is required/);
     assert.equal(seen.length, 0);
     assert.equal(context.bootstrapRunning, false);
 
     res = response();
-    await run({ body: { planId: 'plan', steps: ['install'], vault_password: PASSWORD } }, res);
+    await run({ body: { planId: 'plan', steps: ['install'], vault_password: PASSWORD, preflight: runnerPreflight } }, res);
     assert.equal(res.code, 202);
     assert.equal(seen.length, 2, 'collection refresh and the selected playbooks');
     const runner = seen.find(call => call.cmd === 'python3');
@@ -152,7 +159,7 @@ test('Run Selected Playbooks gets a temporary Vault password file and removes it
     seen.length = 0;
     context.runStream = async (_cmd, _args, _cwd, _label, env) => { seen.push(env?.ANSIBLE_VAULT_PASSWORD_FILE); throw new Error('boom'); };
     res = response();
-    await run({ body: { planId: 'plan', steps: ['install'], vault_password: PASSWORD } }, res);
+    await run({ body: { planId: 'plan', steps: ['install'], vault_password: PASSWORD, preflight: runnerPreflight } }, res);
     assert.equal(res.code, 202);
     assert.equal(context.latestDebug.result.status, 'failed');
     assert.ok(seen[0] && !fs.existsSync(seen[0]));

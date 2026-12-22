@@ -15,6 +15,11 @@ import {
 } from '@patternfly/react-core';
 import { FIELD_STATE, keycloakTargetFromOidcUrl } from './keycloakShared.mjs';
 import {
+  discoveryHostsMatch,
+  resolveDiscoveryCredentials,
+  rhbkDiscoveryProfile
+} from './keycloakDiscoveryCredentials.mjs';
+import {
   buildReviewRows,
   defaultSelection,
   groupSuggestions,
@@ -162,6 +167,8 @@ export function KeycloakAuthStatus({ config, aap, onReviewAndApply, mutedTextCol
 export function KeycloakDiscoveryPanel({
   config,
   aap,
+  rhbk,
+  appsDomain,
   onApply,
   renderSecretTextInput,
   mutedTextColor,
@@ -171,11 +178,16 @@ export function KeycloakDiscoveryPanel({
     () => keycloakTargetFromOidcUrl(config.authorization_url || config.access_token_url),
     [config.authorization_url, config.access_token_url]
   );
-  const [url, setUrl] = useState(seeded.url);
-  const [realm, setRealm] = useState(seeded.realm);
+  const rhbkProfile = useMemo(
+    () => rhbkDiscoveryProfile(rhbk, appsDomain),
+    [rhbk, appsDomain]
+  );
+  const [url, setUrl] = useState(seeded.url || (rhbkProfile.hostname ? `https://${rhbkProfile.hostname}` : ''));
+  const [realm, setRealm] = useState(seeded.realm || rhbkProfile.realm);
   const [tlsMode, setTlsMode] = useState('verify');
   const [caPem, setCaPem] = useState('');
   const [useAdmin, setUseAdmin] = useState(false);
+  const [useManualAdmin, setUseManualAdmin] = useState(false);
   const [adminUser, setAdminUser] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [adminToken, setAdminToken] = useState('');
@@ -191,8 +203,26 @@ export function KeycloakDiscoveryPanel({
 
   useEffect(() => {
     if (!url && seeded.url) setUrl(seeded.url);
+    if (!url && !seeded.url && rhbkProfile.hostname) setUrl(`https://${rhbkProfile.hostname}`);
     if (!realm && seeded.realm) setRealm(seeded.realm);
-  }, [seeded.url, seeded.realm]);
+    if (!realm && !seeded.realm && rhbkProfile.realm) setRealm(rhbkProfile.realm);
+  }, [seeded.url, seeded.realm, rhbkProfile.hostname, rhbkProfile.realm]);
+
+  const hostsMatch = rhbkProfile.configured && discoveryHostsMatch(url, rhbkProfile.hostname);
+  const credentials = resolveDiscoveryCredentials({
+    discoveryUrl: url,
+    rhbk,
+    appsDomain,
+    useManual: useManualAdmin,
+    inspect: useAdmin && (!hostsMatch || useManualAdmin || !rhbkProfile.hasPassword),
+    manualUser: adminUser,
+    manualPassword: adminPassword,
+    manualToken: adminToken,
+    readSecret
+  });
+  const inheritReady = credentials.source === 'rhbk';
+  const extendedReady = inheritReady || (useAdmin && (adminToken.trim() || (adminUser.trim() && adminPassword)));
+  const secretCheckboxVisible = inheritReady || useAdmin || useManualAdmin;
 
   const rows = useMemo(
     () => (result ? buildReviewRows({ discovery: result, current: config, choices }) : []),
@@ -204,25 +234,43 @@ export function KeycloakDiscoveryPanel({
     setBusy(true);
     setProblem('');
     setApplied(null);
+    const resolved = resolveDiscoveryCredentials({
+      discoveryUrl: url,
+      rhbk,
+      appsDomain,
+      useManual: useManualAdmin,
+      inspect: useAdmin && (!hostsMatch || useManualAdmin || !rhbkProfile.hasPassword),
+      manualUser: adminUser,
+      manualPassword: adminPassword,
+      manualToken: adminToken,
+      readSecret
+    });
+    if (resolved.sendInherited && !discoveryHostsMatch(url, resolved.inheritedHost)) {
+      setBusy(false);
+      setProblem('Inherited RHBK administrator credentials are not sent to a different Keycloak host.');
+      return;
+    }
     const body = {
       url,
       realm,
       tls: { mode: tlsMode, ca_pem: tlsMode === 'ca' ? caPem : '' },
       aap_hostname: aap?.hostname || '',
-      extended: useAdmin
+      extended: resolved.enabled
         ? {
           enabled: true,
-          username: adminUser,
-          password: adminPassword,
-          token: adminToken,
+          username: resolved.username,
+          password: resolved.password,
+          token: resolved.token,
           admin_realm: adminRealm,
           client_id: config.key || '',
-          retrieve_secret: readSecret
+          retrieve_secret: readSecret === true,
+          credential_source: resolved.source,
+          inherited_host: resolved.source === 'rhbk' ? resolved.inheritedHost : ''
         }
         : { enabled: false }
     };
     const answer = await postJson('/api/keycloak/discover', body);
-    // Credentials were for that one request.
+    // Manual credentials were for that one request. Inherited RHBK values stay in the form.
     setAdminPassword('');
     setAdminToken('');
     setBusy(false);
@@ -344,14 +392,54 @@ export function KeycloakDiscoveryPanel({
             </GridItem>
           )}
           <GridItem span={12}>
-            <Checkbox
-              id="kc-discovery-admin"
-              data-testid="kc-use-admin"
-              label="Also inspect clients, groups and mappers with administrator access (optional)"
-              isChecked={useAdmin}
-              onChange={(_, v) => setUseAdmin(v === true)}
-            />
-            {useAdmin && (
+            {rhbkProfile.configured ? (
+              <div
+                data-testid="kc-rhbk-inherit"
+                data-hosts-match={hostsMatch ? 'true' : 'false'}
+                data-credential-source={credentials.source}
+                style={{
+                  border: '1px solid #d2d2d2',
+                  borderRadius: '6px',
+                  padding: '10px 12px',
+                  marginBottom: '10px',
+                  fontSize: '13px'
+                }}
+              >
+                {hostsMatch ? (
+                  <>
+                    <strong>Inherited from RHBK.</strong> Discovery target matches the configured RHBK instance
+                    ({rhbkProfile.hostname}, realm {rhbkProfile.realm || 'not set'}).
+                    Administrator user {rhbkProfile.adminUser || 'not set'}; password from the RHBK section
+                    {rhbkProfile.hasPassword ? '' : ' (not set)'}.
+                    Inherited credentials are used only for this matching host.
+                  </>
+                ) : (
+                  <>
+                    <strong>Different Keycloak host.</strong> The discovery URL does not match the configured RHBK
+                    hostname ({rhbkProfile.hostname}). Administrator credentials from the RHBK section will not be sent.
+                    Enter credentials for this Keycloak instance if you want to inspect clients.
+                  </>
+                )}
+              </div>
+            ) : null}
+            {hostsMatch && rhbkProfile.hasPassword ? (
+              <Checkbox
+                id="kc-discovery-manual-admin"
+                data-testid="kc-use-manual-admin"
+                label="Use different administrator credentials for this discovery"
+                isChecked={useManualAdmin}
+                onChange={(_, v) => setUseManualAdmin(v === true)}
+              />
+            ) : (
+              <Checkbox
+                id="kc-discovery-admin"
+                data-testid="kc-use-admin"
+                label="Also inspect clients, groups and mappers with administrator access (optional)"
+                isChecked={useAdmin}
+                onChange={(_, v) => setUseAdmin(v === true)}
+              />
+            )}
+            {(useAdmin || useManualAdmin) && (
               <div style={{ marginTop: '8px' }} data-testid="kc-admin-fields">
                 <div style={{ ...preBox, marginBottom: '8px' }}>
                   Use a least-privilege account (view-clients, query-groups, and manage-clients only if you want the secret read) or a short-lived token.
@@ -388,19 +476,28 @@ export function KeycloakDiscoveryPanel({
                       )}
                     </FormGroup>
                   </GridItem>
-                  <GridItem span={12}>
-                    <Checkbox
-                      id="kc-read-secret"
-                      data-testid="kc-read-secret"
-                      label="Also read the client secret (needs manage-clients; reading does not rotate it)"
-                      isChecked={readSecret}
-                      onChange={(_, v) => setReadSecret(v === true)}
-                    />
-                    <div style={preBox}>
-                      The client is the one named in Client ID (KEY) below. Leave it empty to list the clients and choose one.
-                    </div>
-                  </GridItem>
                 </Grid>
+              </div>
+            )}
+            {secretCheckboxVisible ? (
+              <div style={{ marginTop: '8px' }} data-testid="kc-read-secret-wrap">
+                <Checkbox
+                  id="kc-read-secret"
+                  data-testid="kc-read-secret"
+                  label="Also read the client secret (needs manage-clients; reading does not rotate it)"
+                  isChecked={readSecret}
+                  isDisabled={!extendedReady}
+                  onChange={(_, v) => setReadSecret(v === true)}
+                />
+                <div style={preBox}>
+                  Secret retrieval is optional. Leave it unchecked to keep the Client secret row as Not checked.
+                  The client is the one named in Client ID (KEY) below. Leave Client ID empty to list the clients and choose one.
+                </div>
+              </div>
+            ) : (
+              <div style={{ ...preBox, marginTop: '8px' }} data-testid="kc-read-secret-help">
+                To read the client secret, use inherited RHBK administrator credentials on the matching Keycloak host,
+                or tick administrator inspection and enter credentials for this instance. Secret retrieval stays optional.
               </div>
             )}
           </GridItem>

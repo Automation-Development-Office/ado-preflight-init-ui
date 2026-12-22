@@ -70,7 +70,8 @@ export function localDispatchBlockedReason({
   contextRunId = null,
   expectedRunId = null,
   contextFingerprint = null,
-  formFingerprint = null
+  formFingerprint = null,
+  requireGenerationIdentity = false
 } = {}) {
   if (admissionHeld === true) {
     return {
@@ -100,7 +101,21 @@ export function localDispatchBlockedReason({
   }
   const formFp = String(formFingerprint || '').trim();
   const contextFp = String(contextFingerprint || '').trim();
-  if (formFp && contextFp && formFp !== contextFp) {
+  const validIdentity = /^[a-f0-9]{64}$/;
+  if (requireGenerationIdentity === true) {
+    if (!validIdentity.test(contextFp)) {
+      return {
+        status: 409,
+        error: 'Generated artifacts cannot be authorized because this run has no valid generation identity. Run Bootstrap again before previewing or executing generated playbooks.'
+      };
+    }
+    if (!validIdentity.test(formFp) || formFp !== contextFp) {
+      return {
+        status: 409,
+        error: 'Configuration has changed since this Bootstrap run. Run Bootstrap again before previewing or executing generated playbooks.'
+      };
+    }
+  } else if (formFp && contextFp && formFp !== contextFp) {
     return {
       status: 409,
       error: 'Configuration has changed since this Bootstrap run. Run Bootstrap again before previewing or executing generated playbooks.'

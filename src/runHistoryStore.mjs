@@ -467,6 +467,8 @@ export function historyStartRun(historyRoot, snapshot = {}) {
     startedAt,
     updatedAt: Date.now(),
     fingerprintDigest: snapshot.fingerprintDigest || null,
+    fingerprintKind: snapshot.fingerprintKind || null,
+    fingerprint: snapshot.fingerprint || null,
     selectedComponents: snapshot.selectedComponents || [],
     selectedComponentApps: snapshot.selectedComponentApps || [],
     parentRunId: snapshot.parentRunId || null,
