@@ -88,6 +88,10 @@ const {
 } = require('./src/aapSharedToken.mjs');
 const { ACTION_IDS, resolveRunPlan } = require('./src/runPlan.mjs');
 const {
+  grafanaOidcNeedsSupportingRhbk,
+  grafanaOidcRequested
+} = require('./src/grafanaOidc.mjs');
+const {
   shouldRefreshControllerDependencies,
   refreshDecisionReason,
   stampRequirementsYaml,
@@ -2775,11 +2779,13 @@ function certManagerSelectedForExecution(data) {
  * defaults and do not add the apps to the selected execution list.
  */
 function keepOauthRhbkSupportingConfiguration(data, allowedConfig) {
-  if (!openshiftOauthRhbkRequested(data)) return;
+  const oauth = openshiftOauthRhbkRequested(data);
+  const grafanaOidc = grafanaOidcRequested(data) && grafanaOidcNeedsSupportingRhbk(data);
+  if (!oauth && !grafanaOidc) return;
   if (data.component_config?.rhbk && typeof data.component_config.rhbk === 'object') {
     allowedConfig.add('rhbk');
   }
-  if (data.component_config?.cert_manager && typeof data.component_config.cert_manager === 'object') {
+  if (oauth && data.component_config?.cert_manager && typeof data.component_config.cert_manager === 'object') {
     allowedConfig.add('cert_manager');
   }
 }

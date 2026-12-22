@@ -475,7 +475,7 @@ test('Grafana OIDC with RHBK and a blank realm fails and does not invent myrealm
   assert.equal(buildRhbkIssuerUrl(state), '');
   const errors = validateGrafanaOidcSettings(state, GRAFANA_WITH_RHBK);
   assert.equal(kinds(errors).join(','), 'missing-realm');
-  assert.match(errors[0].message, /Set the RHBK realm/);
+  assert.match(errors[0].message, /Set the saved RHBK realm/);
   assert.equal(errors[0].message.includes('myrealm'), false);
   assert.equal(errors[0].message.includes('Dev'), false);
 });
@@ -489,7 +489,9 @@ test('Grafana OIDC without RHBK does not require the RHBK connection', () => {
       grafana: {
         oidc: {
           enabled: true,
+          keycloak_mode: 'manual',
           client_id: 'grafana-client',
+          client_secret: 'grafana-secret',
           issuer: 'https://sso.corp.example.test/realms/corp'
         }
       }

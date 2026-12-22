@@ -74,7 +74,8 @@ before rebuilding the knowledge bundle when the sibling `ado` collection changes
 | `gitlab-unused-keycloak-client.md` | source-fixed | Unused GitLab Keycloak client |
 | `grafana-postgres.md` | source-fixed | SQLite default, PostgreSQL, and data reset |
 | `grafana-absent-namespace-stuck.md` | source-fixed | Grafana absent Terminating namespace |
-| `grafana-oidc-inherit-fields.md` | source-fixed | Grafana OIDC leftover issuer |
+| `grafana-oidc-inherit-fields.md` | source-fixed | Grafana OIDC leftover issuer and saved Keycloak reuse |
+| `grafana-vars-plaintext-secrets.md` | source-fixed | Grafana generate credential gate on vars_grafana.yml |
 | `bookstack-oidc-empty-secret.md` | source-fixed | BookStack OIDC empty secret |
 | `devspaces-samples-dashboard.md` | source-fixed | Dashboard samples and GitOps export limits |
 

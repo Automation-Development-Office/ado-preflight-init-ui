@@ -779,6 +779,12 @@ import DocumentationWorkspace from './DocumentationWorkspace.jsx';
 import RunHistoryWorkspace from './RunHistoryWorkspace.jsx';
 import VaultJsonPasswordDialog from './VaultJsonPasswordDialog.jsx';
 import { KeycloakAuthStatus, KeycloakDiscoveryPanel } from './KeycloakDiscoveryPanel.jsx';
+import { GrafanaOidcPanel } from './GrafanaOidcPanel.jsx';
+import {
+  grafanaOidcMode,
+  resolveGrafanaOidcSettings,
+  savedRhbkKeycloakConfigured
+} from './grafanaOidc.mjs';
 import { normalizePublicKey } from './keycloakShared.mjs';
 import { isAnsibleVaultCiphertext } from './preflightVaultJsonShared.mjs';
 import {
@@ -1294,17 +1300,31 @@ const GRAFANA_BUILTIN_DASHBOARDS = [
   { id: 'openshift-projects', folder: 'Infrastucture', title: 'openshift-projects' }
 ];
 
-/** When RHBK + Grafana are selected, fill OIDC client/issuer from RHBK; secret fetched at deploy. */
+/**
+ * Fill Grafana OIDC client/issuer from saved RHBK / Keycloak configuration.
+ * RHBK does not need to be selected for execution. Selecting Grafana OIDC
+ * never adds RHBK to the run. Manual issuer and secret overrides are kept.
+ */
 function syncGrafanaOidcFromRhbk(source, { force = false } = {}) {
   const copy = source;
-  if (!isRhbkSelected(copy) || !isGrafanaSelected(copy)) return copy;
+  if (!isGrafanaSelected(copy)) return copy;
   const grafanaOpts = copy?.component_options?.grafana || [];
   if (grafanaOpts.includes('standalone')) return copy;
 
+  const mode = grafanaOidcMode(copy);
+  const saved = savedRhbkKeycloakConfigured(copy) || isRhbkSelected(copy);
+  if (mode === 'manual') return copy;
+  if (mode === 'configured' && !saved) return copy;
+  if (mode === 'external') return copy;
+
   if (!copy.component_options) copy.component_options = {};
   if (!copy.component_options.grafana) copy.component_options.grafana = [];
-  if (!copy.component_options.grafana.includes('oidc')) {
+  // Keep existing auto-enable only when RHBK is actually selected for this run.
+  if (isRhbkSelected(copy) && !copy.component_options.grafana.includes('oidc')) {
     copy.component_options.grafana.push('oidc');
+  }
+  if (!copy.component_options.grafana.includes('oidc') && copy.component_config?.grafana?.oidc?.enabled !== true) {
+    return copy;
   }
 
   if (!copy.component_config) copy.component_config = {};
@@ -1312,7 +1332,9 @@ function syncGrafanaOidcFromRhbk(source, { force = false } = {}) {
   if (!copy.component_config.grafana.oidc) copy.component_config.grafana.oidc = {};
 
   const oidc = copy.component_config.grafana.oidc;
-  const issuer = buildRhbkIssuerUrl(copy);
+  if (!oidc.keycloak_mode && saved) oidc.keycloak_mode = 'configured';
+  const settings = resolveGrafanaOidcSettings(copy);
+  const issuer = settings.derivedIssuer;
   const clientId = resolveGrafanaRhbkClientId(copy);
 
   oidc.enabled = oidc.enabled !== false;
@@ -1327,8 +1349,7 @@ function syncGrafanaOidcFromRhbk(source, { force = false } = {}) {
     }
     oidc.issuer_derived = issuer;
   }
-  if (!oidc.client_secret_manual) {
-    oidc.client_secret = '';
+  if (!oidc.client_secret_manual && !String(oidc.client_secret || '').trim()) {
     oidc.fetch_secret_from_rhbk = true;
   }
   if (!Array.isArray(oidc.scopes) || oidc.scopes.length === 0) {
@@ -2238,6 +2259,7 @@ const defaults = {
         client_secret: '',
         issuer: '',
         fetch_secret_from_rhbk: true,
+        retrieve_client_secret: false,
         client_secret_manual: false
       },
       alerts_enabled: false,
@@ -6644,7 +6666,7 @@ function App() {
   }, [data.component_config?.grafana?.folders]);
 
   useEffect(() => {
-    if (!isRhbkSelected(data) || !isGrafanaSelected(data)) return;
+    if (!isGrafanaSelected(data)) return;
     setData(prev => {
       const next = JSON.parse(JSON.stringify(prev));
       const before = JSON.stringify(next.component_config?.grafana?.oidc || {});
@@ -6660,6 +6682,8 @@ function App() {
     data.component_config?.rhbk?.hostname,
     data.component_config?.rhbk?.realm,
     data.component_config?.rhbk?.clients,
+    data.component_config?.grafana?.oidc?.keycloak_mode,
+    data.component_config?.grafana?.oidc?.enabled,
     data.openshift?.apps_domain,
     data.environment
   ]);
@@ -8167,7 +8191,7 @@ function App() {
 
     syncCertManagerIssuerState(hydrated);
 
-    if (selectedApps.includes('grafana') && selectedApps.includes('rhbk')) {
+    if (selectedApps.includes('grafana')) {
       syncGrafanaOidcFromRhbk(hydrated, { force: false });
     }
 
@@ -9076,6 +9100,17 @@ function App() {
       allowedConfig.add('cert_manager');
     }
 
+    // Saved RHBK hostname/realm/admin is supporting configuration for Grafana
+    // OIDC, OpenShift OAuth and AAP Keycloak discovery. Keep the connection
+    // fields. Do not add RHBK to the selected execution list.
+    const rhbkCfgForPayload = payload.component_config?.rhbk;
+    if (rhbkCfgForPayload && typeof rhbkCfgForPayload === 'object') {
+      const rhbkConfigured = String(rhbkCfgForPayload.hostname || '').trim()
+        || String(rhbkCfgForPayload.realm || '').trim()
+        || String(rhbkCfgForPayload.admin_password || '').trim();
+      if (rhbkConfigured) allowedConfig.add('rhbk');
+    }
+
     syncRhbkTlsDefaultFromCertManager(payload);
     syncCertManagerIssuerState(payload);
     syncMinioOidcDiscovery(payload, {
@@ -9138,6 +9173,11 @@ function App() {
     payload.components = Array.isArray(payload.components) ? payload.components : [];
     payload.component_config = selectedConfig;
     payload.component_options = selectedOptions;
+    const rhbkRunning = (payload.component_apps?.openshift || []).includes('rhbk')
+      || (payload.components || []).includes('rhbk');
+    if (!rhbkRunning && payload.component_options) {
+      delete payload.component_options.rhbk;
+    }
     // OpenShift Virt VM: when the shared OpenShift connection is active, send no
     // VM-local api_host / api_token / skip_tls_verify. The collection then falls
     // back to the shared OpenShift settings, same as the form and launch preview.
@@ -15972,89 +16012,12 @@ replace: console=tty0`}</pre>
           );
         case 'oidc':
           return (
-            <Grid hasGutter>
-              <GridItem span={12}>
-                <p style={{ color: mutedTextColor, fontSize: '13px' }}>
-                  If Keycloak is not selected, or its hostname and realm are empty, this only
-                  configures OIDC on the Grafana side. When Keycloak is selected and those
-                  fields are filled in, the OIDC issuer URL is set to
-                  https://&lt;keycloak host&gt;/realms/&lt;realm&gt;.
-                </p>
-              </GridItem>
-              <GridItem span={12}>
-                <Checkbox id="grafana-oidc-enabled" label="Enable Grafana OIDC" isChecked={!!oidc.enabled} onChange={(_, v) => set('component_config.grafana.oidc.enabled', v)} />
-              </GridItem>
-              {oidc.enabled && isRhbkSelected(data) && !hasStandalone && (
-                <GridItem span={12}>
-                  <p style={{ color: mutedTextColor, margin: '0 0 8px 0', fontSize: '13px' }}>
-                    Client ID and issuer are filled from your RHBK settings. The client secret is
-                    not stored here — the Grafana OIDC job fetches it from Keycloak at deploy time
-                    (same pattern as OpenShift OAuth).
-                  </p>
-                </GridItem>
-              )}
-              {oidc.enabled && (
-                <>
-                  {renderTextField(
-                    'OIDC Client ID',
-                    'component_config.grafana.oidc.client_id',
-                    'text',
-                    isRhbkSelected(data) ? 'From RHBK client list (grafana*) or default grafana-client.' : undefined
-                  )}
-                  {(!isRhbkSelected(data) || oidc.client_secret_manual) && (
-                    renderTextField(
-                      'OIDC Client Secret',
-                      'component_config.grafana.oidc.client_secret',
-                      'password',
-                      isRhbkSelected(data) ? 'Optional override — leave empty to fetch from Keycloak at deploy.' : undefined
-                    )
-                  )}
-                  {isRhbkSelected(data) && !hasStandalone && (
-                    <GridItem span={12}>
-                      <Checkbox
-                        id="grafana-oidc-secret-manual"
-                        label="Enter client secret manually (optional override)"
-                        isChecked={!!oidc.client_secret_manual}
-                        onChange={(_, v) => {
-                          setData(prev => {
-                            const copy = JSON.parse(JSON.stringify(prev));
-                            if (!copy.component_config?.grafana?.oidc) return copy;
-                            copy.component_config.grafana.oidc.client_secret_manual = v;
-                            if (!v) {
-                              copy.component_config.grafana.oidc.client_secret = '';
-                              copy.component_config.grafana.oidc.fetch_secret_from_rhbk = true;
-                            }
-                            return copy;
-                          });
-                        }}
-                      />
-                    </GridItem>
-                  )}
-                  <GridItem span={6}>
-                    <FormGroup label={labelWithHelp(
-                      'OIDC Issuer URL',
-                      isRhbkSelected(data) ? 'Filled from the Keycloak hostname and realm. Edit it to keep your own URL.' : 'Grafana OIDC issuer. Filled from Keycloak when Keycloak is selected and populated.'
-                    )}>
-                      <TextInput
-                        id="component_config.grafana.oidc.issuer"
-                        value={oidc.issuer || ''}
-                        onChange={(_, v) => setData(prev => {
-                          const copy = JSON.parse(JSON.stringify(prev));
-                          if (!copy.component_config.grafana.oidc) copy.component_config.grafana.oidc = {};
-                          const derived = buildRhbkIssuerUrl(copy);
-                          copy.component_config.grafana.oidc.issuer = v;
-                          copy.component_config.grafana.oidc.issuer_manual = String(v || '').trim() !== String(derived || '').trim();
-                          if (!copy.component_config.grafana.oidc.issuer_manual) {
-                            copy.component_config.grafana.oidc.issuer_derived = derived;
-                          }
-                          return copy;
-                        })}
-                      />
-                    </FormGroup>
-                  </GridItem>
-                </>
-              )}
-            </Grid>
+            <GrafanaOidcPanel
+              data={data}
+              setData={setData}
+              renderSecretTextInput={renderSecretTextInput}
+              mutedTextColor={mutedTextColor}
+            />
           );
         case 'alternate_route':
           return (

@@ -147,6 +147,7 @@ Run from Step 6 (**Run Bootstrap**). Bootstrap writes `group_vars`, playbook see
 - Step 4 badge shows **Attention Needed**: open the missing field from the badge list.
 - Bootstrap failed: see [Bootstrap execution](../preflight-user-guide/bootstrap-execution.md) and [Troubleshooting](../preflight-user-guide/troubleshooting.md), or ask the Assistant with the error line.
 - Deploy ACS fails with `Failed to find exact match for platform.stackrox.io/v1alpha1.Central`: the Central CRD was not ready. See [ACS Central CRD not ready](../troubleshooting/acs-central-crd-not-ready.md). After the collection fix, retry Deploy ACS and keep the existing operator, PVCs, and namespace. Leave `acs_reinstall` disabled.
+- Deploy ACS creates Central, then fails because Central is `Tainted` with reason `UnsafeRBAC`: RHACS 5.0.2 refused to reconcile because default `edit` or `admin` can create centrals. See [ACS Central unsafe RBAC](../troubleshooting/acs-central-unsafe-rbac.md). ADO does not change cluster RBAC.
 
 <!-- generated:begin status -->
 ## Implementation status

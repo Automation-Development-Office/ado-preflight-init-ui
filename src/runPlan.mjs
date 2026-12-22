@@ -67,6 +67,12 @@ import {
   registryCredentialAdmissionGap
 } from './aapSharedToken.mjs';
 import { OCP_ADO_OPERATOR_APPS } from './openshiftConfigureFlow.mjs';
+import {
+  grafanaOidcMode,
+  grafanaOidcRequested,
+  resolveGrafanaOidcSettings,
+  savedRhbkKeycloakConfigured
+} from './grafanaOidc.mjs';
 import { applyConfigureExecutionSelection } from './configureExecutionSelection.mjs';
 import {
   resolveOpenShiftOauthSettings,
@@ -636,6 +642,52 @@ function materializeOpenShiftOauthFromSavedRhbk(copy, saved) {
   if (savedPassword) oauth.admin_password = savedPassword;
   const clientId = resolveOpenShiftOidcClientId(saved) || settings.clientId;
   if (clientId && !String(oauth.client_id || '').trim()) oauth.client_id = clientId;
+}
+
+/**
+ * Grafana OIDC may consume saved RHBK connection settings without selecting
+ * RHBK for execution. Restore that supporting configuration in the run copy
+ * only. Do not add rhbk to component_apps or component_options.
+ */
+function keepGrafanaOidcSupportingRhbk(copy, saved) {
+  if (!grafanaOidcRequested(copy) && !grafanaOidcRequested(saved)) return;
+  const mode = grafanaOidcMode(saved) === 'configured' || grafanaOidcMode(copy) === 'configured'
+    ? 'configured'
+    : grafanaOidcMode(copy);
+  if (mode !== 'configured') return;
+  const savedRhbk = saved?.component_config?.rhbk;
+  if (!savedRhbk || typeof savedRhbk !== 'object') return;
+  if (!isPlainObject(copy.component_config)) copy.component_config = {};
+  if (!isPlainObject(copy.component_config.rhbk)) {
+    copy.component_config.rhbk = clone(savedRhbk);
+  }
+  const rhbkRunning = list(copy.component_apps?.openshift).includes('rhbk')
+    || list(copy.components).includes('rhbk');
+  if (!rhbkRunning && isPlainObject(copy.component_options)) {
+    delete copy.component_options.rhbk;
+  }
+  const settings = resolveGrafanaOidcSettings({
+    ...saved,
+    ...copy,
+    component_config: {
+      ...(saved.component_config || {}),
+      ...(copy.component_config || {}),
+      rhbk: copy.component_config.rhbk || savedRhbk,
+      grafana: copy.component_config.grafana || saved.component_config?.grafana
+    }
+  });
+  if (!isPlainObject(copy.component_config.grafana)) copy.component_config.grafana = {};
+  if (!isPlainObject(copy.component_config.grafana.oidc)) copy.component_config.grafana.oidc = {};
+  const oidc = copy.component_config.grafana.oidc;
+  if (!oidc.keycloak_mode && savedRhbkKeycloakConfigured(saved)) oidc.keycloak_mode = 'configured';
+  if (settings.derivedIssuer && oidc.issuer_manual !== true) {
+    oidc.issuer = settings.derivedIssuer;
+    oidc.issuer_derived = settings.derivedIssuer;
+  }
+  if (settings.hostname) oidc.keycloak_hostname = settings.hostname;
+  if (settings.realm) oidc.realm = settings.realm;
+  oidc.verify_ssl = settings.verifySsl;
+  oidc.skip_tls_verify = settings.skipTls;
 }
 
 /**
@@ -1625,6 +1677,7 @@ export function resolveRunPlan({ data, scope, selection = 'live', registryAck = 
       materializeOpenShiftOauthFromSavedRhbk(effective, data);
     }
   }
+  keepGrafanaOidcSupportingRhbk(effective, data);
   // Server normalization turns component_config.cert_manager.update_default_ingress into the
   // openshift option and then into a selected group. With OpenShift not selected, that would
   // reselect it from saved configuration. Off in the run copy only; the saved value stays.

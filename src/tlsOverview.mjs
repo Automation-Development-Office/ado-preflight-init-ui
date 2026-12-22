@@ -12,6 +12,7 @@ import {
   keycloakSkipTls,
   ldapFederationSkipTls
 } from './platformSkipTls.mjs';
+import { grafanaOidcRequested, grafanaOidcSkipTls } from './grafanaOidc.mjs';
 
 export function buildTlsOverview(source = {}) {
   const gitSkip = source?.git?.skip_tls_verify === true
@@ -59,6 +60,14 @@ export function buildTlsOverview(source = {}) {
       path: 'component_config.idm.skip_tls_verify',
       skipVerify: idmSkipTls(source),
       editableIn: 'IdM platform configuration'
+    },
+    {
+      id: 'grafana_oidc',
+      label: 'Grafana OIDC → Keycloak',
+      path: 'component_config.grafana.oidc.skip_tls_verify',
+      skipVerify: grafanaOidcSkipTls(source),
+      editableIn: 'Grafana → OIDC Auth',
+      applicable: grafanaOidcRequested(source)
     },
     {
       id: 'keycloak_gateway',
@@ -112,6 +121,12 @@ export function applyGlobalSkipTls(source = {}, skip = false) {
   if (!next.component_config.idm || typeof next.component_config.idm !== 'object') {
     next.component_config.idm = {};
   }
+  if (!next.component_config.grafana || typeof next.component_config.grafana !== 'object') {
+    next.component_config.grafana = {};
+  }
+  if (!next.component_config.grafana.oidc || typeof next.component_config.grafana.oidc !== 'object') {
+    next.component_config.grafana.oidc = {};
+  }
   next.aap.skip_tls_verify = flag;
   next.openshift.skip_tls_verify = flag;
   next.git.skip_tls_verify = flag;
@@ -119,6 +134,8 @@ export function applyGlobalSkipTls(source = {}, skip = false) {
   next.component_config.rhbk.skip_tls_verify = flag;
   next.component_config.rhbk.federation_skip_tls_verify = flag;
   next.component_config.idm.skip_tls_verify = flag;
+  next.component_config.grafana.oidc.skip_tls_verify = flag;
+  next.component_config.grafana.oidc.verify_ssl = !flag;
   const keycloak = next.aap.auth?.keycloak_oidc;
   if (keycloak && keycloak.enabled === true) keycloak.verify_ssl = !flag;
   return next;

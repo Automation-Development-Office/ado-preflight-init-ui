@@ -1,6 +1,7 @@
 // Pure Keycloak (RHBK) client list transitions used by App.jsx.
 // Extracted from App.jsx unchanged so the remove / auto-add behavior can be tested.
 import { OIDC_DEFAULT_CLIENT_IDS } from './oidcClientDefaults.generated.mjs';
+import { validateGrafanaOidcConnection } from './grafanaOidc.mjs';
 
 const CREATE_CLIENT_FALSE = new Set(['0', 'false', 'no', 'n', 'off']);
 
@@ -591,24 +592,7 @@ export function buildRhbkIssuerUrl(state) {
 
 export function validateGrafanaOidcSettings(state, { isSelected }) {
   if (!grafanaOidcRequested(state, { isSelected })) return [];
-  if (!isSelected('rhbk')) return [];
-  const rhbk = cfgOf(state, 'rhbk');
-  const appsDomain = text(state?.openshift?.apps_domain);
-  const host = normalizeKeycloakHost(
-    text(rhbk.hostname) || text(rhbk.rhbk_hostname) || (appsDomain ? `keycloak.${appsDomain}` : '')
-  );
-  const realm = text(rhbk.realm) || text(rhbk.rhbk_realm);
-  const errors = [];
-  const add = (kind, message) => errors.push({
-    component: 'grafana', label: 'Grafana', clientId: '', kind, message
-  });
-  if (!host) {
-    add('missing-hostname', 'Grafana OIDC: no Keycloak hostname. Set the RHBK hostname.');
-  }
-  if (!realm) {
-    add('missing-realm', 'Grafana OIDC: no Keycloak realm. Set the RHBK realm.');
-  }
-  return errors;
+  return validateGrafanaOidcConnection(state, { isSelected });
 }
 
 export function rewriteOpenShiftOauthRedirectUris(uris, appsDomain, idpName) {
@@ -667,7 +651,8 @@ const OIDC_CONSUMERS = [
     clientId: s => cfgOf(s, 'grafana').oidc?.client_id,
     enabled: s => cfgOf(s, 'grafana').oidc?.enabled,
     skip: s => optionsOf(s, 'grafana').includes('standalone'),
-    independent: s => cfgOf(s, 'grafana').oidc?.client_secret_manual === true,
+    independent: s => cfgOf(s, 'grafana').oidc?.client_secret_manual === true
+      || ['external', 'manual'].includes(String(cfgOf(s, 'grafana').oidc?.keycloak_mode || '').toLowerCase()),
     fix: 'Grafana > OIDC client ID'
   },
   {

@@ -243,6 +243,24 @@ test('bundled Ask finds Grafana absent Terminating namespace', () => {
   assert.match(follow.answer, /Remove Grafana instance/);
 });
 
+test('bundled Ask finds Grafana generate credential gate on vars_grafana.yml', () => {
+  const result = answerQuestion(
+    'Grafana generate credential gate vars_grafana.yml jwt bearer_token',
+    documents,
+    []
+  );
+  assert.equal(result.topic, 'grafana-vars-plaintext-secrets');
+  const follow = answerQuestion('How do I verify it?', documents, [
+    {
+      question: 'Grafana generate credential gate vars_grafana.yml jwt bearer_token',
+      topic: result.topic,
+      answer: result.answer
+    }
+  ]);
+  assert.equal(follow.topic, 'grafana-vars-plaintext-secrets');
+  assert.match(follow.answer, /credential gate accepts|vault references only/i);
+});
+
 test('bundled Ask finds Grafana OIDC leftover issuer inherit', () => {
   const result = answerQuestion('leftover grafana issuer from another keycloak', documents, []);
   assert.equal(result.topic, 'grafana-oidc-inherit-fields');
@@ -250,7 +268,7 @@ test('bundled Ask finds Grafana OIDC leftover issuer inherit', () => {
     { question: 'leftover grafana issuer from another keycloak', topic: result.topic, answer: result.answer }
   ]);
   assert.equal(follow.topic, 'grafana-oidc-inherit-fields');
-  assert.match(follow.answer, /oidc.issuer|Inherited from RHBK/i);
+  assert.match(follow.answer, /oidc.issuer|Inherited from (saved )?RHBK/i);
 });
 
 test('Grafana leftover issuer and different-Keycloak questions hit grafana inherit', () => {
@@ -271,7 +289,7 @@ test('Grafana leftover issuer and different-Keycloak questions hit grafana inher
   const docs = [entry, other];
   const result = answerQuestion('leftover grafana issuer from another keycloak', docs, []);
   assert.equal(result.topic, 'grafana-oidc-inherit-fields');
-  assert.match(result.answer, /Inherited from RHBK/);
+  assert.match(result.answer, /Inherited from (saved )?RHBK/);
   const follow = answerQuestion('How do I verify it?', docs, [
     { question: 'leftover grafana issuer from another keycloak', topic: result.topic, answer: result.answer }
   ]);

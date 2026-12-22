@@ -14,6 +14,7 @@ import {
 } from './aapInstallComponents.mjs';
 import { nfsChartReadinessMissing } from './nfsCsiChartAvailability.mjs';
 import { missingRhbkSelectedOperations } from './rhbkConfigHierarchy.mjs';
+import { grafanaOidcMode, resolveGrafanaOidcSettings } from './grafanaOidc.mjs';
 
 const trim = v => String(v ?? '').trim();
 /** Non-empty and not a scrubbed export placeholder. */
@@ -102,8 +103,17 @@ function missingGrafana(data) {
   }
   const oidc = g.oidc || {};
   if (oidc.enabled) {
-    const manual = oidc.client_secret_manual || oidc.fetch_secret_from_rhbk === false;
-    if (manual) pushMissing(missing, 'OIDC client secret', filled(oidc.client_secret));
+    const settings = resolveGrafanaOidcSettings(data);
+    const mode = grafanaOidcMode(data);
+    if (mode === 'manual' || settings.secretManual) {
+      pushMissing(missing, 'OIDC client secret', filled(oidc.client_secret));
+    }
+    if (mode !== 'manual') {
+      pushMissing(missing, 'Keycloak hostname (Grafana OIDC)', filled(settings.hostname));
+      pushMissing(missing, 'Keycloak realm (Grafana OIDC)', filled(settings.realm));
+    } else {
+      pushMissing(missing, 'OIDC issuer URL', filled(settings.issuer));
+    }
   }
   return missing;
 }

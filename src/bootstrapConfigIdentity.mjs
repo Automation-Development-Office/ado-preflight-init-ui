@@ -19,6 +19,7 @@ import {
 } from './wizardArchitecture.mjs';
 import { isStandaloneRun } from './standaloneRun.mjs';
 import { sha256Hex } from './runPlan.mjs';
+import { grafanaOidcIdentityFields } from './grafanaOidc.mjs';
 
 function list(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -130,7 +131,8 @@ export function bootstrapExecutionFingerprint(data = {}) {
     oauth_client_secret_set: Boolean(String(ocp.oauth_rhbk?.client_secret || '').trim()
       && ocp.oauth_rhbk?.client_secret !== '[redacted]'),
     configure_openshift_selected: data?.execution_selection?.configure_openshift !== false,
-    configure_aap_selected: data?.execution_selection?.configure_aap !== false
+    configure_aap_selected: data?.execution_selection?.configure_aap !== false,
+    ...grafanaOidcIdentityFields(data)
   };
 }
 
@@ -220,6 +222,17 @@ const FINGERPRINT_LABELS = Object.freeze({
   configure_openshift_selected: 'Configure OpenShift selected for execution',
   configure_aap_selected: 'Configure AAP selected for execution',
   oauth_client_secret_set: 'OAuth client secret',
+  grafana_oidc_enabled: 'Grafana OIDC',
+  grafana_oidc_mode: 'Grafana OIDC Keycloak mode',
+  grafana_oidc_hostname: 'Grafana OIDC Keycloak hostname',
+  grafana_oidc_realm: 'Grafana OIDC realm',
+  grafana_oidc_client_id: 'Grafana OIDC client ID',
+  grafana_oidc_issuer: 'Grafana OIDC issuer',
+  grafana_oidc_skip_tls: 'Grafana OIDC Skip TLS',
+  grafana_oidc_ca_set: 'Grafana OIDC CA certificate',
+  grafana_oidc_client_secret_set: 'Grafana OIDC client secret',
+  grafana_oidc_admin_password_set: 'Grafana OIDC Keycloak admin password',
+  grafana_oidc_retrieve_secret: 'Grafana OIDC secret retrieval',
   execution_identity: 'Credentials or other execution settings'
 });
 
