@@ -267,7 +267,7 @@ test('Grafana and OpenShift keep their own clients', () => {
   const state = rhbkRun();
   state.component_apps.openshift = ['rhbk', 'grafana'];
   state.component_options.grafana = ['oidc'];
-  state.component_config.grafana = { oidc: { enabled: true, client_id: 'grafana-client' } };
+  state.component_config.grafana = { oidc: { enabled: true, client_id: 'grafana-client', client_secret: 'grafana-secret' } };
   const isSelected = selected('openshift', 'rhbk', 'grafana');
   assert.equal(resolveOpenShiftOauthSettings(state, { isSelected }).clientId, 'OpenshiftDev');
   assert.deepEqual(validateOidcInputs(state, { isSelected }), []);
@@ -446,6 +446,7 @@ test('Grafana OIDC inherits issuer from RHBK and does not invent a realm', () =>
         oidc: {
           enabled: true,
           client_id: 'grafana-client',
+          client_secret: 'grafana-secret',
           issuer: 'https://kc2.example.test/realms/other'
         }
       }
@@ -469,13 +470,13 @@ test('Grafana OIDC with RHBK and a blank realm fails and does not invent myrealm
         admin_password: 'rhbk-pass',
         clients: [clone(GRAFANA_ROW), clone(OPENSHIFT_ROW)]
       },
-      grafana: { oidc: { enabled: true, client_id: 'grafana-client' } }
+      grafana: { oidc: { enabled: true, client_id: 'grafana-client', client_secret: 'grafana-secret' } }
     }
   });
   assert.equal(buildRhbkIssuerUrl(state), '');
   const errors = validateGrafanaOidcSettings(state, GRAFANA_WITH_RHBK);
-  assert.equal(kinds(errors).join(','), 'missing-realm');
-  assert.match(errors[0].message, /Set the saved RHBK realm/);
+  assert.equal(kinds(errors).includes('missing-realm'), true);
+  assert.match(errors.find((row) => row.kind === 'missing-realm').message, /enter the Keycloak realm/i);
   assert.equal(errors[0].message.includes('myrealm'), false);
   assert.equal(errors[0].message.includes('Dev'), false);
 });

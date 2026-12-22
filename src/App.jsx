@@ -781,9 +781,7 @@ import VaultJsonPasswordDialog from './VaultJsonPasswordDialog.jsx';
 import { KeycloakAuthStatus, KeycloakDiscoveryPanel } from './KeycloakDiscoveryPanel.jsx';
 import { GrafanaOidcPanel } from './GrafanaOidcPanel.jsx';
 import {
-  grafanaOidcMode,
-  resolveGrafanaOidcSettings,
-  savedRhbkKeycloakConfigured
+  resolveGrafanaOidcSettings
 } from './grafanaOidc.mjs';
 import { normalizePublicKey } from './keycloakShared.mjs';
 import { isAnsibleVaultCiphertext } from './preflightVaultJsonShared.mjs';
@@ -1311,12 +1309,6 @@ function syncGrafanaOidcFromRhbk(source, { force = false } = {}) {
   const grafanaOpts = copy?.component_options?.grafana || [];
   if (grafanaOpts.includes('standalone')) return copy;
 
-  const mode = grafanaOidcMode(copy);
-  const saved = savedRhbkKeycloakConfigured(copy) || isRhbkSelected(copy);
-  if (mode === 'manual') return copy;
-  if (mode === 'configured' && !saved) return copy;
-  if (mode === 'external') return copy;
-
   if (!copy.component_options) copy.component_options = {};
   if (!copy.component_options.grafana) copy.component_options.grafana = [];
   // Keep existing auto-enable only when RHBK is actually selected for this run.
@@ -1332,20 +1324,31 @@ function syncGrafanaOidcFromRhbk(source, { force = false } = {}) {
   if (!copy.component_config.grafana.oidc) copy.component_config.grafana.oidc = {};
 
   const oidc = copy.component_config.grafana.oidc;
-  if (!oidc.keycloak_mode && saved) oidc.keycloak_mode = 'configured';
   const settings = resolveGrafanaOidcSettings(copy);
   const issuer = settings.derivedIssuer;
   const clientId = resolveGrafanaRhbkClientId(copy);
+  const incompleteIssuer = String(oidc.issuer || '').trim() && !/\/realms\/[^/?#]+/i.test(String(oidc.issuer || ''));
 
   oidc.enabled = oidc.enabled !== false;
+  if (!String(oidc.keycloak_url || oidc.keycloak_hostname || '').trim() && settings.hostname) {
+    oidc.keycloak_url = settings.keycloakUrl;
+    oidc.keycloak_hostname = settings.hostname;
+  }
+  if (!String(oidc.realm || '').trim() && settings.realm) {
+    oidc.realm = settings.realm;
+  }
+  if (!String(oidc.admin_user || '').trim() && settings.adminUser) {
+    oidc.admin_user = settings.adminUser;
+  }
   if (force || !String(oidc.client_id || '').trim()) {
     oidc.client_id = clientId;
   }
-  if (!oidc.issuer_manual && issuer) {
+  if (issuer && (!oidc.issuer_manual || incompleteIssuer)) {
     const currentIssuer = String(oidc.issuer || '').trim();
     const previousDerived = String(oidc.issuer_derived || '').trim();
-    if (force || !currentIssuer || currentIssuer === previousDerived) {
+    if (force || !currentIssuer || currentIssuer === previousDerived || incompleteIssuer) {
       oidc.issuer = issuer;
+      oidc.issuer_manual = false;
     }
     oidc.issuer_derived = issuer;
   }
@@ -2259,7 +2262,6 @@ const defaults = {
         client_secret: '',
         issuer: '',
         fetch_secret_from_rhbk: true,
-        retrieve_client_secret: false,
         client_secret_manual: false
       },
       alerts_enabled: false,
@@ -6680,10 +6682,15 @@ function App() {
     data.component_apps?.rhel,
     data.component_options?.grafana,
     data.component_config?.rhbk?.hostname,
+    data.component_config?.rhbk?.rhbk_hostname,
+    data.component_config?.rhbk?.ocp_rhbk_hostname,
     data.component_config?.rhbk?.realm,
+    data.component_config?.rhbk?.rhbk_realm,
+    data.component_config?.rhbk?.ocp_rhbk_realm,
     data.component_config?.rhbk?.clients,
-    data.component_config?.grafana?.oidc?.keycloak_mode,
     data.component_config?.grafana?.oidc?.enabled,
+    data.component_config?.grafana?.oidc?.keycloak_url,
+    data.component_config?.grafana?.oidc?.realm,
     data.openshift?.apps_domain,
     data.environment
   ]);
@@ -8161,9 +8168,9 @@ function App() {
     // to the selected execution list. An empty default RHBK block is not kept.
     const rhbkCfg = hydrated.component_config?.rhbk;
     if (rhbkCfg && typeof rhbkCfg === 'object') {
-      const rhbkConfigured = String(rhbkCfg.hostname || '').trim()
-        || String(rhbkCfg.realm || '').trim()
-        || String(rhbkCfg.admin_password || '').trim();
+      const rhbkConfigured = String(rhbkCfg.hostname || rhbkCfg.rhbk_hostname || rhbkCfg.ocp_rhbk_hostname || '').trim()
+        || String(rhbkCfg.realm || rhbkCfg.rhbk_realm || rhbkCfg.ocp_rhbk_realm || '').trim()
+        || String(rhbkCfg.admin_password || rhbkCfg.rhbk_admin_password || '').trim();
       if (rhbkConfigured) allowedConfig.add('rhbk');
     }
 
@@ -9105,9 +9112,9 @@ function App() {
     // fields. Do not add RHBK to the selected execution list.
     const rhbkCfgForPayload = payload.component_config?.rhbk;
     if (rhbkCfgForPayload && typeof rhbkCfgForPayload === 'object') {
-      const rhbkConfigured = String(rhbkCfgForPayload.hostname || '').trim()
-        || String(rhbkCfgForPayload.realm || '').trim()
-        || String(rhbkCfgForPayload.admin_password || '').trim();
+      const rhbkConfigured = String(rhbkCfgForPayload.hostname || rhbkCfgForPayload.rhbk_hostname || rhbkCfgForPayload.ocp_rhbk_hostname || '').trim()
+        || String(rhbkCfgForPayload.realm || rhbkCfgForPayload.rhbk_realm || rhbkCfgForPayload.ocp_rhbk_realm || '').trim()
+        || String(rhbkCfgForPayload.admin_password || rhbkCfgForPayload.rhbk_admin_password || '').trim();
       if (rhbkConfigured) allowedConfig.add('rhbk');
     }
 

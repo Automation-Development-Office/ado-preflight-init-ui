@@ -652,7 +652,7 @@ const OIDC_CONSUMERS = [
     enabled: s => cfgOf(s, 'grafana').oidc?.enabled,
     skip: s => optionsOf(s, 'grafana').includes('standalone'),
     independent: s => cfgOf(s, 'grafana').oidc?.client_secret_manual === true
-      || ['external', 'manual'].includes(String(cfgOf(s, 'grafana').oidc?.keycloak_mode || '').toLowerCase()),
+      || Boolean(String(cfgOf(s, 'grafana').oidc?.client_secret || '').trim()),
     fix: 'Grafana > OIDC client ID'
   },
   {

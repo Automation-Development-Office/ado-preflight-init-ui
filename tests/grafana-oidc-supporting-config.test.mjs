@@ -59,7 +59,8 @@ function wizard({ aapEnabled = true, skipTls = true } = {}) {
         admin_password: 'grafana-admin',
         oidc: {
           enabled: true,
-          keycloak_mode: 'configured',
+          keycloak_url: 'https://keycloak.apps.ocp.example',
+          realm: 'rhdev',
           client_id: 'grafana-client',
           client_secret: SECRET,
           skip_tls_verify: skipTls,
@@ -146,7 +147,7 @@ test('manual Grafana OIDC keeps the pasted issuer when RHBK is not selected', ()
   delete data.component_config.rhbk;
   data.component_config.grafana.oidc = {
     enabled: true,
-    keycloak_mode: 'manual',
+    issuer_manual: true,
     client_id: 'grafana-client',
     client_secret: SECRET,
     issuer: 'https://sso.corp.example.test/realms/corp',

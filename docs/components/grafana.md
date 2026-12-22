@@ -30,7 +30,7 @@ Datasources, folders, dashboards, and alerts are separate job templates so you c
 - OpenShift API URL and token (Step 3 OpenShift tab), or the RHEL host details for the standalone install.
 - The Grafana Operator subscription in the target namespace when installing from scratch.
 - An admin password (or API key).
-- OIDC: Grafana can reuse the saved Keycloak / RHBK hostname, realm and administrator credentials even when RHBK is not selected for this run. External Keycloak and manual issuer / client ID / secret remain available. Selecting Grafana OIDC does not install or execute RHBK. Datasources, dashboards and OIDC can configure an existing Grafana without reinstalling it.
+- OIDC: Grafana uses one editable Keycloak URL, realm and administrator login. Saved RHBK values fill empty fields even when RHBK is not selected for this run, and every field stays editable. You can also paste a client ID, secret and complete issuer URL without discovery. Selecting Grafana OIDC does not install or execute RHBK. Datasources, dashboards and OIDC can configure an existing Grafana without reinstalling it.
 - PostgreSQL: either let ADO deploy an in-cluster PostgreSQL 15 or point at an external database.
 
 <!-- generated:begin required-fields -->
@@ -40,6 +40,8 @@ With the default form values the Step 4 validator reports these fields as missin
 Enabling options can add more; the badge always lists the current gaps.
 
 - Admin password
+- Keycloak hostname (Grafana OIDC)
+- Keycloak realm (Grafana OIDC)
 - OIDC client secret
 - OIDC issuer URL
 <!-- generated:end required-fields -->
@@ -99,7 +101,6 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.grafana.oidc.client_secret` | — (secret; never shown) |
 | `component_config.grafana.oidc.issuer` | — |
 | `component_config.grafana.oidc.fetch_secret_from_rhbk` | `true` |
-| `component_config.grafana.oidc.retrieve_client_secret` | `false` |
 | `component_config.grafana.oidc.client_secret_manual` | `false` |
 | `component_config.grafana.alerts_enabled` | `false` |
 | `component_config.grafana.standalone_tls_crt` | — (secret; never shown) |
@@ -209,7 +210,7 @@ Roles used (collection 2.1.4): `grafana_create_datasource`, `grafana_install`, `
 
 - **Attention Needed** — open the missing field from the badge list.
 - OIDC fails with an empty realm or hostname — the play stops and prints the effective hostname, realm, and client ID before contacting Keycloak. See [Grafana OIDC inherit fields](../troubleshooting/grafana-oidc-inherit-fields.md).
-- Grafana **OIDC Auth** can **Test Connection** and **Discover Clients** against the saved RHBK / Keycloak, an external Keycloak, or stay on manual issuer fields. Retrieval of an existing client secret is opt-in and read-only. Preflight does not create or change the Keycloak client.
+- Grafana **OIDC Auth** can **Test Connection** and **Discover Clients** against the Keycloak URL and realm on the form. **Discover Clients** lists clients and does not read secrets. **Use Client** reads that client’s existing secret and fills the client ID, secret and complete realm issuer. Pasted client ID, secret and issuer still work without discovery. Preflight does not create or change the Keycloak client.
 - Generate credential gate blocks `vars_grafana.yml` — nested Grafana secrets must be vault references. See [Grafana generate credential gate](../troubleshooting/grafana-vars-plaintext-secrets.md).
 - PostgreSQL problems — [Grafana PostgreSQL](../troubleshooting/grafana-postgres.md).
 - Namespace stuck terminating — [Grafana absent namespace stuck](../troubleshooting/grafana-absent-namespace-stuck.md).

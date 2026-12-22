@@ -68,7 +68,6 @@ import {
 } from './aapSharedToken.mjs';
 import { OCP_ADO_OPERATOR_APPS } from './openshiftConfigureFlow.mjs';
 import {
-  grafanaOidcMode,
   grafanaOidcRequested,
   resolveGrafanaOidcSettings,
   savedRhbkKeycloakConfigured
@@ -651,14 +650,20 @@ function materializeOpenShiftOauthFromSavedRhbk(copy, saved) {
  */
 function keepGrafanaOidcSupportingRhbk(copy, saved) {
   if (!grafanaOidcRequested(copy) && !grafanaOidcRequested(saved)) return;
-  const mode = grafanaOidcMode(saved) === 'configured' || grafanaOidcMode(copy) === 'configured'
-    ? 'configured'
-    : grafanaOidcMode(copy);
-  if (mode !== 'configured') return;
   const savedRhbk = saved?.component_config?.rhbk;
-  if (!savedRhbk || typeof savedRhbk !== 'object') return;
+  const settingsPreview = resolveGrafanaOidcSettings({
+    ...saved,
+    ...copy,
+    component_config: {
+      ...(saved.component_config || {}),
+      ...(copy.component_config || {}),
+      rhbk: (copy.component_config && copy.component_config.rhbk) || savedRhbk,
+      grafana: (copy.component_config && copy.component_config.grafana) || saved.component_config?.grafana
+    }
+  });
+  if (!savedRhbkKeycloakConfigured(saved) && !settingsPreview.hostname) return;
   if (!isPlainObject(copy.component_config)) copy.component_config = {};
-  if (!isPlainObject(copy.component_config.rhbk)) {
+  if (savedRhbk && typeof savedRhbk === 'object' && !isPlainObject(copy.component_config.rhbk)) {
     copy.component_config.rhbk = clone(savedRhbk);
   }
   const rhbkRunning = list(copy.component_apps?.openshift).includes('rhbk')
@@ -679,12 +684,16 @@ function keepGrafanaOidcSupportingRhbk(copy, saved) {
   if (!isPlainObject(copy.component_config.grafana)) copy.component_config.grafana = {};
   if (!isPlainObject(copy.component_config.grafana.oidc)) copy.component_config.grafana.oidc = {};
   const oidc = copy.component_config.grafana.oidc;
-  if (!oidc.keycloak_mode && savedRhbkKeycloakConfigured(saved)) oidc.keycloak_mode = 'configured';
-  if (settings.derivedIssuer && oidc.issuer_manual !== true) {
+  const incompleteIssuer = String(oidc.issuer || '').trim() && !/\/realms\/[^/?#]+/i.test(String(oidc.issuer || ''));
+  if (settings.derivedIssuer && (oidc.issuer_manual !== true || incompleteIssuer)) {
     oidc.issuer = settings.derivedIssuer;
     oidc.issuer_derived = settings.derivedIssuer;
+    if (incompleteIssuer) oidc.issuer_manual = false;
   }
-  if (settings.hostname) oidc.keycloak_hostname = settings.hostname;
+  if (settings.hostname) {
+    oidc.keycloak_hostname = settings.hostname;
+    if (!oidc.keycloak_url) oidc.keycloak_url = settings.keycloakUrl;
+  }
   if (settings.realm) oidc.realm = settings.realm;
   oidc.verify_ssl = settings.verifySsl;
   oidc.skip_tls_verify = settings.skipTls;

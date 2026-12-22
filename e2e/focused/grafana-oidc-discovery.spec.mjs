@@ -219,10 +219,13 @@ test('Grafana OIDC inherits saved Keycloak without selecting RHBK and discovers 
   await importForm(page, writeForm('grafana-oidc.json'));
   await openGrafanaOidc(page);
 
-  await expect(page.getByTestId('grafana-oidc-mode-configured')).toBeChecked();
-  await expect(page.getByTestId('grafana-oidc-inherited')).toContainText('Inherited from saved RHBK configuration');
+  await expect(page.getByTestId('grafana-oidc-mode-configured')).toHaveCount(0);
+  await expect(page.getByTestId('grafana-oidc-retrieve-secret')).toHaveCount(0);
+  await expect(page.getByTestId('grafana-oidc-inherited')).toContainText('Saved RHBK values are filled in and stay editable');
   await expect(page.getByTestId('grafana-oidc-keycloak-url')).toHaveValue(new RegExp(`127\\.0\\.0\\.1:${keycloakPort}`));
+  await expect(page.getByTestId('grafana-oidc-keycloak-url')).toBeEditable();
   await expect(page.getByTestId('grafana-oidc-realm')).toHaveValue(REALM);
+  await expect(page.getByTestId('grafana-oidc-realm')).toBeEditable();
   await expect(page.locator('#step4-row-app-rhbk')).toHaveCount(0);
 
   await page.getByTestId('grafana-oidc-test-connection').click();
@@ -230,17 +233,16 @@ test('Grafana OIDC inherits saved Keycloak without selecting RHBK and discovers 
 
   await page.getByTestId('grafana-oidc-discover-clients').click();
   await expect(page.getByTestId('grafana-oidc-discovery-result')).toBeVisible({ timeout: 20_000 });
-  await expect(page.getByTestId('grafana-oidc-issuer')).toHaveValue(`https://127.0.0.1:${keycloakPort}/realms/${REALM}`);
+  await expect(page.getByTestId('grafana-oidc-use-client-grafana-client')).toBeVisible();
+  expect(requests.some((row) => row.url.includes('/client-secret'))).toBe(false);
+
+  await page.getByTestId('grafana-oidc-use-client-grafana-client').click();
   await expect(page.getByTestId('grafana-oidc-client-id')).toHaveValue('grafana-client');
+  await expect(page.getByTestId('grafana-oidc-issuer')).toHaveValue(`https://127.0.0.1:${keycloakPort}/realms/${REALM}`);
+  await expect(page.getByTestId('grafana-oidc-client-secret')).toHaveValue(CLIENT_SECRET, { timeout: 20_000 });
   await expect(page.getByTestId('grafana-oidc-redirect-check')).toHaveAttribute('data-status', 'pass');
   await expect(page.getByTestId('grafana-oidc-discovery-result')).not.toContainText(CLIENT_SECRET);
   await expect(page.getByTestId('grafana-oidc-discovery-result')).not.toContainText(ADMIN_PASSWORD);
-  expect(requests.some((row) => row.url.includes('/client-secret'))).toBe(false);
-
-  await page.getByTestId('grafana-oidc-retrieve-secret').check();
-  await page.getByTestId('grafana-oidc-discover-clients').click();
-  await expect(page.getByTestId('grafana-oidc-client-secret')).toHaveValue(CLIENT_SECRET, { timeout: 20_000 });
-  await expect(page.getByTestId('grafana-oidc-discovery-result')).not.toContainText(CLIENT_SECRET);
   expect(requests.some((row) => row.method === 'GET' && row.url.includes('/client-secret'))).toBe(true);
   expect(requests.some((row) => row.method !== 'GET' && row.method !== 'POST' && row.url.includes('/admin/'))).toBe(false);
 
@@ -249,16 +251,65 @@ test('Grafana OIDC inherits saved Keycloak without selecting RHBK and discovers 
   await page.screenshot(shots('grafana-oidc-discovery'));
 });
 
-test('manual Grafana OIDC keeps paste fields and hides discovery', async ({ page }) => {
-  const file = writeForm('grafana-oidc-manual.json');
+test('Using AAP still fills saved Keycloak and keeps the fields editable', async ({ page }) => {
+  const file = writeForm('grafana-oidc-aap.json');
   const form = JSON.parse(fs.readFileSync(file, 'utf8'));
-  form.component_config.grafana.oidc.keycloak_mode = 'manual';
-  form.component_config.grafana.oidc.issuer = 'https://sso.corp.example.test/realms/corp';
-  form.component_config.grafana.oidc.client_secret = 'pasted-secret';
+  form.aap.enabled = true;
+  form.aap.hostname = 'https://aap.example.test';
+  form.aap.organization = 'DEV';
   fs.writeFileSync(file, JSON.stringify(form));
   await importForm(page, file);
   await openGrafanaOidc(page);
-  await expect(page.getByTestId('grafana-oidc-mode-manual')).toBeChecked();
-  await expect(page.getByTestId('grafana-oidc-discover-clients')).toHaveCount(0);
+  await expect(page.getByTestId('grafana-oidc-keycloak-url')).toBeEditable();
+  await expect(page.getByTestId('grafana-oidc-realm')).toHaveValue(REALM);
+  await expect(page.getByTestId('grafana-oidc-realm')).toBeEditable();
+  await expect(page.getByTestId('grafana-oidc-test-connection')).toBeEnabled();
+  await expect(page.getByTestId('grafana-oidc-discover-clients')).toBeEnabled();
+});
+
+test('live leftover issuer keeps Keycloak fields editable and explains a missing realm', async ({ page }) => {
+  const file = writeForm('grafana-oidc-live-shape.json');
+  const form = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete form.component_config.rhbk;
+  form.aap.enabled = false;
+  form.component_config.grafana.oidc = {
+    enabled: true,
+    client_id: 'grafana',
+    client_secret: 'pasted-secret',
+    issuer: 'https://keycloak.apps.example.test/',
+    issuer_manual: true,
+    fetch_secret_from_rhbk: true
+  };
+  fs.writeFileSync(file, JSON.stringify(form));
+  await importForm(page, file);
+  await openGrafanaOidc(page);
+  await expect(page.getByTestId('grafana-oidc-mode-configured')).toHaveCount(0);
+  await expect(page.getByTestId('grafana-oidc-keycloak-url')).toBeEditable();
+  await expect(page.getByTestId('grafana-oidc-realm')).toBeEditable();
+  await expect(page.getByTestId('grafana-oidc-realm')).toHaveValue('');
+  await expect(page.getByTestId('grafana-oidc-keycloak-url')).toHaveValue(/keycloak\.apps\.example\.test/);
+  await page.getByTestId('grafana-oidc-discover-clients').click();
+  await expect(page.getByTestId('grafana-oidc-problem')).toContainText(/Realm/);
+  await page.getByTestId('grafana-oidc-realm').fill('rhdev');
+  await expect(page.getByTestId('grafana-oidc-realm')).toHaveValue('rhdev');
+});
+
+test('manual Grafana OIDC keeps paste fields without requiring discovery', async ({ page }) => {
+  const file = writeForm('grafana-oidc-manual.json');
+  const form = JSON.parse(fs.readFileSync(file, 'utf8'));
+  delete form.component_config.rhbk;
+  form.component_config.grafana.oidc = {
+    enabled: true,
+    client_id: 'grafana-client',
+    issuer: 'https://sso.corp.example.test/realms/corp',
+    issuer_manual: true,
+    client_secret: 'pasted-secret',
+    client_secret_manual: true
+  };
+  fs.writeFileSync(file, JSON.stringify(form));
+  await importForm(page, file);
+  await openGrafanaOidc(page);
+  await expect(page.getByTestId('grafana-oidc-discover-clients')).toBeVisible();
   await expect(page.getByTestId('grafana-oidc-issuer')).toHaveValue('https://sso.corp.example.test/realms/corp');
+  await expect(page.getByTestId('grafana-oidc-client-secret')).toHaveValue('pasted-secret');
 });

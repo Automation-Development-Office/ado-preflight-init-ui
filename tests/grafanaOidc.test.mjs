@@ -10,6 +10,7 @@ import {
   grafanaOidcDiscoveryCredentials,
   grafanaOidcIdentityFields,
   grafanaOidcListedClients,
+  grafanaOidcMissingDiscoveryFields,
   grafanaOidcMode,
   grafanaOidcNeedsSupportingRhbk,
   grafanaOidcRedirectCheck,
@@ -50,6 +51,7 @@ function grafanaOidcRun(overrides = {}) {
         oidc: {
           enabled: true,
           client_id: 'grafana-client',
+          client_secret: SECRET,
           ...(overrides.oidc || {})
         }
       },
@@ -60,17 +62,19 @@ function grafanaOidcRun(overrides = {}) {
 }
 
 test('Grafana OIDC reuses saved RHBK without selecting RHBK for execution', () => {
-  const state = grafanaOidcRun();
-  assert.equal(grafanaOidcMode(state), 'configured');
-  assert.equal(grafanaOidcRequested(state), true);
-  assert.equal(grafanaOidcNeedsSupportingRhbk(state), true);
-  const settings = resolveGrafanaOidcSettings(state);
-  assert.equal(settings.hostname, 'keycloak.apps.example.test');
-  assert.equal(settings.realm, 'rhdev');
-  assert.equal(settings.issuer, 'https://keycloak.apps.example.test/realms/rhdev');
-  assert.equal(settings.rhbkSelected, false);
-  assert.deepEqual(validateGrafanaOidcConnection(state), []);
-  assert.equal((state.component_apps.openshift || []).includes('rhbk'), false);
+  for (const aapEnabled of [true, false]) {
+    const state = grafanaOidcRun({ aapEnabled });
+    assert.equal(grafanaOidcMode(state), 'configured');
+    assert.equal(grafanaOidcRequested(state), true);
+    assert.equal(grafanaOidcNeedsSupportingRhbk(state), true);
+    const settings = resolveGrafanaOidcSettings(state);
+    assert.equal(settings.hostname, 'keycloak.apps.example.test');
+    assert.equal(settings.realm, 'rhdev');
+    assert.equal(settings.issuer, 'https://keycloak.apps.example.test/realms/rhdev');
+    assert.equal(settings.rhbkSelected, false);
+    assert.deepEqual(validateGrafanaOidcConnection(state), []);
+    assert.equal((state.component_apps.openshift || []).includes('rhbk'), false);
+  }
 });
 
 test('Grafana OIDC configured mode does not invent a realm', () => {
@@ -80,6 +84,7 @@ test('Grafana OIDC configured mode does not invent a realm', () => {
   assert.equal(JSON.stringify(errors).includes('Dev'), false);
   assert.equal(JSON.stringify(errors).includes('rhlab'), false);
   assert.equal(resolveGrafanaOidcSettings(state).realm, '');
+  assert.equal(resolveGrafanaOidcSettings(state).hostname, 'keycloak.apps.example.test');
 });
 
 test('manual Grafana OIDC keeps pasted issuer and secret', () => {
@@ -102,7 +107,6 @@ test('manual Grafana OIDC keeps pasted issuer and secret', () => {
 test('external Grafana OIDC does not send inherited RHBK credentials to another host', () => {
   const state = grafanaOidcRun({
     oidc: {
-      keycloak_mode: 'external',
       keycloak_url: 'https://sso.corp.example.test',
       realm: 'corp',
       admin_user: 'kcadmin',
@@ -114,6 +118,76 @@ test('external Grafana OIDC does not send inherited RHBK credentials to another 
   assert.equal(creds.username, 'kcadmin');
   assert.equal(creds.password, 'external-admin');
   assert.notEqual(creds.password, ADMIN);
+});
+
+test('changing the Keycloak URL does not send the saved RHBK password', () => {
+  const state = grafanaOidcRun({
+    oidc: {
+      keycloak_url: 'https://sso.corp.example.test',
+      realm: 'corp'
+    }
+  });
+  const creds = grafanaOidcDiscoveryCredentials(state);
+  assert.equal(creds.sendInherited, false);
+  assert.notEqual(creds.password, ADMIN);
+  assert.equal(Boolean(creds.password), false);
+  assert.deepEqual(
+    grafanaOidcMissingDiscoveryFields(state),
+    ['Administrator password']
+  );
+});
+
+test('live Grafana JSON inherits leftover issuer host and leaves realm editable', () => {
+  const state = grafanaOidcRun({
+    rhbk: null,
+    oidc: {
+      client_id: 'grafana',
+      client_secret: SECRET,
+      client_secret_manual: false,
+      fetch_secret_from_rhbk: true,
+      issuer: 'https://keycloak.apps.ocp-dev.dev.rhlab/',
+      issuer_manual: true
+    },
+    state: {
+      openshift: { apps_domain: 'apps.ocp-dev.dev.rhlab', skip_tls_verify: true }
+    }
+  });
+  const settings = resolveGrafanaOidcSettings(state);
+  assert.equal(settings.hostname, 'keycloak.apps.ocp-dev.dev.rhlab');
+  assert.equal(settings.realm, '');
+  assert.equal(settings.issuer, '');
+  assert.equal(grafanaOidcNeedsSupportingRhbk(state), false);
+  const errors = validateGrafanaOidcConnection(state);
+  assert.equal(errors.some((row) => row.kind === 'missing-realm'), true);
+  assert.deepEqual(
+    grafanaOidcMissingDiscoveryFields(state).sort(),
+    ['Administrator password', 'Realm'].sort()
+  );
+});
+
+test('legacy RHBK aliases populate hostname and realm', () => {
+  const state = grafanaOidcRun({
+    rhbk: {
+      hostname: '',
+      rhbk_hostname: 'keycloak.apps.example.test',
+      realm: '',
+      rhbk_realm: 'rhdev',
+      admin_user: 'admin',
+      admin_password: ADMIN
+    }
+  });
+  const settings = resolveGrafanaOidcSettings(state);
+  assert.equal(settings.hostname, 'keycloak.apps.example.test');
+  assert.equal(settings.realm, 'rhdev');
+  assert.equal(settings.issuer, 'https://keycloak.apps.example.test/realms/rhdev');
+});
+
+test('partial saved RHBK hostname does not invent a realm or lock discovery fields', () => {
+  const state = grafanaOidcRun({ rhbk: { realm: '' } });
+  const settings = resolveGrafanaOidcSettings(state);
+  assert.equal(settings.hostname, 'keycloak.apps.example.test');
+  assert.equal(settings.realm, '');
+  assert.equal(settings.inherited, true);
 });
 
 test('configured Grafana OIDC inherits RHBK credentials only for the matching host', () => {

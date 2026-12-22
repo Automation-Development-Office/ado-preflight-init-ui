@@ -1,15 +1,15 @@
 /**
  * Grafana OIDC Keycloak settings.
  *
- * Grafana reuses the saved RHBK / Keycloak connection, an external Keycloak, or
- * a pasted OIDC issuer. Selecting Grafana OIDC never selects RHBK for execution.
+ * Grafana uses one editable Keycloak connection. Saved RHBK hostname, realm
+ * and administrator credentials populate empty fields, even when RHBK is not
+ * selected for execution. Selecting Grafana OIDC never selects RHBK.
  * Discovery reads Keycloak through the shared transport; this file does no I/O.
  */
 
 import {
   discoveryHostsMatch,
-  resolveDiscoveryCredentials,
-  rhbkDiscoveryProfile
+  resolveDiscoveryCredentials
 } from './keycloakDiscoveryCredentials.mjs';
 import { skipTlsEnabled, tlsModeFromSkip } from './platformSkipTls.mjs';
 
@@ -35,10 +35,6 @@ function grafanaOidcIsEnabled(state) {
   return Boolean(raw);
 }
 
-export const GRAFANA_OIDC_MODES = Object.freeze(['configured', 'external', 'manual']);
-
-const MODE_SET = new Set(GRAFANA_OIDC_MODES);
-
 function cfgOf(state, key) {
   const cfg = state?.component_config?.[key];
   return cfg && typeof cfg === 'object' ? cfg : {};
@@ -63,34 +59,80 @@ function rhbkSelected(state) {
   return (state?.component_apps?.openshift || []).includes('rhbk');
 }
 
+function firstText(...values) {
+  for (const value of values) {
+    const item = text(value);
+    if (item) return item;
+  }
+  return '';
+}
+
 export function grafanaOidcConfig(state) {
   const oidc = cfgOf(state, 'grafana').oidc;
   return oidc && typeof oidc === 'object' ? oidc : {};
 }
 
+/**
+ * Saved RHBK / Keycloak connection, including legacy aliases.
+ * Does not invent a hostname from the apps domain or a realm from the
+ * environment name.
+ */
+export function savedRhbkConnection(state) {
+  const rhbk = cfgOf(state, 'rhbk');
+  const hostname = normalizeKeycloakHost(
+    firstText(rhbk.hostname, rhbk.rhbk_hostname, rhbk.ocp_rhbk_hostname)
+  );
+  const realm = firstText(rhbk.realm, rhbk.rhbk_realm, rhbk.ocp_rhbk_realm);
+  const adminUser = firstText(rhbk.admin_user, rhbk.rhbk_admin_user, hostname ? 'admin' : '');
+  const adminPassword = firstText(rhbk.admin_password, rhbk.rhbk_admin_password);
+  return {
+    hostname,
+    realm,
+    adminUser,
+    adminPassword,
+    configured: Boolean(hostname || realm || adminPassword)
+  };
+}
+
 /** Saved RHBK hostname, realm or admin password — configuration, not execution. */
 export function savedRhbkKeycloakConfigured(state) {
-  const rhbk = cfgOf(state, 'rhbk');
-  return Boolean(
-    text(rhbk.hostname)
-    || text(rhbk.rhbk_hostname)
-    || text(rhbk.realm)
-    || text(rhbk.rhbk_realm)
-    || text(rhbk.admin_password)
-  );
+  return savedRhbkConnection(state).configured;
+}
+
+export function grafanaOidcIssuerHasRealm(issuer) {
+  return /\/realms\/[^/?#]+/i.test(text(issuer));
+}
+
+export function grafanaOidcHostFromIssuer(issuer) {
+  return normalizeKeycloakHost(issuer);
 }
 
 /**
- * Keycloak mode for Grafana OIDC.
- * Explicit radio wins. A leftover form with a saved RHBK connection uses that
- * connection even when RHBK is not selected. Otherwise a pasted issuer is manual.
+ * Internal execution shape. The form no longer asks for a mode.
+ * configured = matching saved RHBK host; external = a different or new host;
+ * manual = pasted issuer / client with no Keycloak connection fields.
  */
 export function grafanaOidcMode(state) {
   const oidc = grafanaOidcConfig(state);
-  const explicit = text(oidc.keycloak_mode).toLowerCase();
-  if (MODE_SET.has(explicit)) return explicit;
-  if (savedRhbkKeycloakConfigured(state) || rhbkSelected(state)) return 'configured';
+  const ownHost = grafanaOidcOwnHost(oidc);
+  const saved = savedRhbkConnection(state);
+  const pastedIssuer = grafanaOidcIssuerHasRealm(oidc.issuer);
+  if (!ownHost && !text(oidc.realm) && !saved.hostname && !saved.realm
+    && (oidc.keycloak_mode === 'manual' || pastedIssuer || oidc.issuer_manual === true)) {
+    return 'manual';
+  }
+  const settingsHost = ownHost || saved.hostname || grafanaOidcHostFromIssuer(oidc.issuer);
+  const settingsRealm = text(oidc.realm) || saved.realm;
+  if (saved.hostname && settingsHost && discoveryHostsMatch(settingsHost, saved.hostname)) {
+    return 'configured';
+  }
+  if (settingsHost || settingsRealm) return 'external';
+  if (saved.configured) return 'configured';
   return 'manual';
+}
+
+function grafanaOidcOwnHost(oidc) {
+  return normalizeKeycloakHost(text(oidc.keycloak_hostname) || text(oidc.keycloak_url));
 }
 
 export function grafanaOidcRequested(state) {
@@ -103,8 +145,15 @@ export function grafanaOidcRequested(state) {
 export function grafanaOidcNeedsSupportingRhbk(state) {
   if (!grafanaOidcRequested(state)) return false;
   if (rhbkSelected(state)) return false;
-  if (grafanaOidcMode(state) !== 'configured') return false;
-  return savedRhbkKeycloakConfigured(state);
+  if (!savedRhbkKeycloakConfigured(state)) return false;
+  const settingsHost = grafanaOidcOwnHost(grafanaOidcConfig(state))
+    || savedRhbkConnection(state).hostname
+    || grafanaOidcHostFromIssuer(grafanaOidcConfig(state).issuer);
+  const savedHost = savedRhbkConnection(state).hostname;
+  if (settingsHost && savedHost && !discoveryHostsMatch(settingsHost, savedHost)) {
+    return false;
+  }
+  return true;
 }
 
 export function grafanaOidcIssuerFromHostRealm(hostname, realm) {
@@ -177,59 +226,33 @@ function grafanaHost(state) {
 }
 
 /**
- * Effective Grafana OIDC connection. Does not invent a realm from the
- * environment name. Does not select RHBK.
+ * Effective Grafana OIDC connection. Empty Grafana fields inherit saved RHBK
+ * values. Does not invent a hostname from the apps domain or a realm name.
  */
 export function resolveGrafanaOidcSettings(state) {
   const oidc = grafanaOidcConfig(state);
-  const rhbk = cfgOf(state, 'rhbk');
-  const appsDomain = text(state?.openshift?.apps_domain);
-  const mode = grafanaOidcMode(state);
-  const profile = rhbkDiscoveryProfile(rhbk, appsDomain);
-
-  const ownHost = normalizeKeycloakHost(
-    text(oidc.keycloak_hostname) || text(oidc.keycloak_url)
-  );
-  const ownRealm = text(oidc.realm);
+  const saved = savedRhbkConnection(state);
+  const ownHost = grafanaOidcOwnHost(oidc);
+  const leftoverHost = grafanaOidcHostFromIssuer(oidc.issuer);
+  const hostname = ownHost || saved.hostname || leftoverHost;
+  const realm = text(oidc.realm) || saved.realm;
+  const hostsMatchSaved = Boolean(saved.hostname && hostname && discoveryHostsMatch(hostname, saved.hostname));
   const ownUser = text(oidc.admin_user);
   const ownPassword = text(oidc.admin_password);
-
-  let hostname = '';
-  let realm = '';
-  let adminUser = '';
-  let adminPassword = '';
-  let passwordSource = '';
-  let inherited = false;
-
-  if (mode === 'configured') {
-    hostname = normalizeKeycloakHost(
-      profile.hostname || (appsDomain ? `keycloak.${appsDomain}` : '')
-    );
-    realm = text(profile.realm);
-    adminUser = text(profile.adminUser) || (hostname ? 'admin' : '');
-    adminPassword = text(rhbk.admin_password);
-    passwordSource = adminPassword ? 'rhbk' : '';
-    inherited = Boolean(profile.configured || hostname || realm);
-  } else if (mode === 'external') {
-    hostname = ownHost;
-    realm = ownRealm;
-    adminUser = ownUser || 'admin';
-    adminPassword = ownPassword;
-    passwordSource = adminPassword ? 'grafana' : '';
-  }
-
+  const adminUser = ownUser || (hostsMatchSaved || (!ownHost && saved.hostname) ? saved.adminUser : '') || (hostname ? 'admin' : '');
+  const inheritPassword = !ownPassword && Boolean(saved.adminPassword) && (hostsMatchSaved || (!ownHost && Boolean(saved.hostname)));
+  const adminPassword = ownPassword || (inheritPassword ? saved.adminPassword : '');
+  const passwordSource = ownPassword ? 'grafana' : (inheritPassword ? 'rhbk' : '');
   const derivedIssuer = grafanaOidcIssuerFromHostRealm(hostname, realm);
-  const issuerManual = oidc.issuer_manual === true || mode === 'manual';
+  const pastedComplete = grafanaOidcIssuerHasRealm(oidc.issuer);
+  const issuerManual = oidc.issuer_manual === true && pastedComplete;
   const issuer = issuerManual
     ? text(oidc.issuer)
-    : (text(oidc.issuer) && oidc.issuer_manual === true ? text(oidc.issuer) : (derivedIssuer || text(oidc.issuer)));
-
+    : (derivedIssuer || (pastedComplete ? text(oidc.issuer) : ''));
   const skipTls = grafanaOidcSkipTls(state);
-  const retrieveSecret = oidc.retrieve_client_secret === true
-    || oidc.fetch_secret_from_rhbk === true;
   const secretManual = oidc.client_secret_manual === true
-    || mode === 'manual'
-    || (!retrieveSecret && Boolean(text(oidc.client_secret)));
+    || Boolean(text(oidc.client_secret));
+  const mode = grafanaOidcMode(state);
 
   return {
     mode,
@@ -238,12 +261,13 @@ export function resolveGrafanaOidcSettings(state) {
     adminUser,
     adminPassword,
     passwordSource,
-    inherited,
+    inherited: Boolean(saved.configured && (hostsMatchSaved || !ownHost)),
+    hostsMatchSaved,
     clientId: text(oidc.client_id) || 'grafana-client',
     clientSecret: text(oidc.client_secret),
-    retrieveSecret: retrieveSecret && !secretManual,
+    retrieveSecret: false,
     secretManual,
-    issuer: issuerManual ? text(oidc.issuer) : (derivedIssuer || text(oidc.issuer)),
+    issuer,
     derivedIssuer,
     issuerManual,
     skipTls,
@@ -253,7 +277,8 @@ export function resolveGrafanaOidcSettings(state) {
     grafanaHost: grafanaHost(state),
     callbackUrl: grafanaOidcCallbackUrl(state),
     rhbkSelected: rhbkSelected(state),
-    supportingRhbk: grafanaOidcNeedsSupportingRhbk(state)
+    supportingRhbk: grafanaOidcNeedsSupportingRhbk(state),
+    keycloakUrl: hostname ? `https://${hostname}` : ''
   };
 }
 
@@ -268,8 +293,7 @@ export function grafanaOidcSkipTls(state) {
   }
   if (oidc.verify_ssl === false || oidc.verify_ssl === 'false') return true;
   if (oidc.verify_ssl === true || oidc.verify_ssl === 'true') return false;
-  const mode = grafanaOidcMode(state);
-  if (mode === 'configured' && skipTlsEnabled(cfgOf(state, 'rhbk').skip_tls_verify)) {
+  if (skipTlsEnabled(cfgOf(state, 'rhbk').skip_tls_verify)) {
     return true;
   }
   return state?.tls_preferences?.default_skip_verify === true
@@ -289,7 +313,6 @@ export function grafanaOidcListedClients(result) {
 export function grafanaOidcConnectionFingerprint(state) {
   const s = resolveGrafanaOidcSettings(state);
   return [
-    s.mode,
     s.hostname.toLowerCase(),
     s.realm,
     s.adminUser,
@@ -301,47 +324,92 @@ export function grafanaOidcConnectionFingerprint(state) {
 
 export function grafanaOidcDiscoveryCredentials(state, { useManual = false, manualUser = '', manualPassword = '', readSecret = false } = {}) {
   const s = resolveGrafanaOidcSettings(state);
-  const url = s.hostname ? `https://${s.hostname}` : '';
-  if (s.mode === 'external') {
+  const url = s.keycloakUrl;
+  const ownPassword = text(grafanaOidcConfig(state).admin_password);
+  const ownUser = text(grafanaOidcConfig(state).admin_user);
+  if (ownPassword || useManual) {
     return {
       source: 'manual',
-      hostsMatch: false,
+      hostsMatch: s.hostsMatchSaved,
       inheritReady: false,
       sendInherited: false,
-      username: s.adminUser,
-      password: s.adminPassword,
+      username: ownUser || manualUser || s.adminUser,
+      password: ownPassword || manualPassword,
       token: '',
-      enabled: Boolean(s.adminUser && s.adminPassword),
+      enabled: Boolean((ownUser || manualUser || s.adminUser) && (ownPassword || manualPassword)),
       retrieveSecret: readSecret === true,
       inheritedHost: '',
       url,
       realm: s.realm
     };
   }
+  const saved = savedRhbkConnection(state);
   const resolved = resolveDiscoveryCredentials({
     discoveryUrl: url,
-    rhbk: cfgOf(state, 'rhbk'),
-    appsDomain: state?.openshift?.apps_domain,
-    useManual,
-    inspect: useManual,
+    rhbk: {
+      hostname: saved.hostname,
+      realm: saved.realm,
+      admin_user: saved.adminUser,
+      admin_password: saved.adminPassword
+    },
+    appsDomain: '',
+    useManual: false,
+    inspect: false,
     manualUser,
     manualPassword,
     readSecret
   });
+  if (resolved.sendInherited && !discoveryHostsMatch(url, resolved.inheritedHost)) {
+    return {
+      ...resolved,
+      source: 'none',
+      sendInherited: false,
+      username: '',
+      password: '',
+      enabled: false,
+      retrieveSecret: false,
+      url,
+      realm: s.realm
+    };
+  }
+  if (!resolved.enabled && s.adminUser && s.adminPassword && s.hostsMatchSaved) {
+    return {
+      source: 'rhbk',
+      hostsMatch: true,
+      inheritReady: true,
+      sendInherited: true,
+      username: s.adminUser,
+      password: s.adminPassword,
+      token: '',
+      enabled: true,
+      retrieveSecret: readSecret === true,
+      inheritedHost: saved.hostname,
+      url,
+      realm: s.realm
+    };
+  }
   return { ...resolved, url, realm: s.realm };
 }
 
 export function grafanaOidcInheritedHostMatches(state) {
   const s = resolveGrafanaOidcSettings(state);
-  const profile = rhbkDiscoveryProfile(cfgOf(state, 'rhbk'), state?.openshift?.apps_domain);
-  if (s.mode !== 'configured' || !profile.configured) return false;
-  return discoveryHostsMatch(s.hostname, profile.hostname);
+  return s.hostsMatchSaved === true;
+}
+
+export function grafanaOidcMissingDiscoveryFields(state, { forDiscover = false } = {}) {
+  const s = resolveGrafanaOidcSettings(state);
+  const creds = grafanaOidcDiscoveryCredentials(state, { readSecret: forDiscover });
+  const missing = [];
+  if (!s.hostname) missing.push('Keycloak URL');
+  if (!s.realm) missing.push('Realm');
+  if (!s.adminUser) missing.push('Administrator username');
+  if (!creds.password && !s.adminPassword) missing.push('Administrator password');
+  return missing;
 }
 
 /**
- * Missing Grafana OIDC connection inputs. Manual mode needs issuer, client ID
- * and secret. Configured / external need hostname and realm. Does not invent
- * a realm.
+ * Missing Grafana OIDC inputs. A pasted issuer, client ID and secret is enough.
+ * Discovery needs an editable Keycloak URL and realm. Does not invent a realm.
  */
 export function validateGrafanaOidcConnection(state, { isSelected } = {}) {
   const selected = typeof isSelected === 'function'
@@ -357,40 +425,21 @@ export function validateGrafanaOidcConnection(state, { isSelected } = {}) {
     component: 'grafana', label: 'Grafana', clientId: s.clientId, kind, message
   });
 
-  if (s.mode === 'manual') {
-    if (!s.issuer) add('missing-issuer', 'Grafana OIDC: paste the OIDC issuer URL, or choose a Keycloak connection.');
-    if (!s.clientId) add('missing-client', 'Grafana OIDC: enter the OIDC client ID.');
-    if (!s.clientSecret) add('missing-client-secret', 'Grafana OIDC: enter the OIDC client secret for manual configuration.');
-    return errors;
-  }
+  const pastedReady = grafanaOidcIssuerHasRealm(s.issuer) && Boolean(s.clientId) && Boolean(s.clientSecret);
+  if (pastedReady) return errors;
 
-  if (!s.hostname) {
-    add(
-      'missing-hostname',
-      s.mode === 'configured'
-        ? 'Grafana OIDC: no Keycloak hostname. Save the RHBK hostname, or choose External Keycloak / Manual OIDC.'
-        : 'Grafana OIDC: enter the external Keycloak URL.'
-    );
+  if (!s.hostname && !grafanaOidcIssuerHasRealm(s.issuer)) {
+    add('missing-hostname', 'Grafana OIDC: enter the Keycloak URL, or paste a complete issuer URL.');
   }
-  if (!s.realm) {
-    add(
-      'missing-realm',
-      s.mode === 'configured'
-        ? 'Grafana OIDC: no Keycloak realm. Set the saved RHBK realm. Preflight does not invent a realm name.'
-        : 'Grafana OIDC: enter the external Keycloak realm.'
-    );
+  if (!s.realm && !grafanaOidcIssuerHasRealm(s.issuer)) {
+    add('missing-realm', 'Grafana OIDC: enter the Keycloak realm. Preflight does not invent a realm name.');
   }
   if (!s.clientId) add('missing-client', 'Grafana OIDC: enter or discover the OIDC client ID.');
-  if (s.secretManual && !s.clientSecret) {
-    add('missing-client-secret', 'Grafana OIDC: enter the client secret, or allow retrieval of the existing secret.');
+  if (!s.clientSecret) {
+    add('missing-client-secret', 'Grafana OIDC: enter the client secret, or use a discovered client to retrieve the existing secret.');
   }
-  if (!s.secretManual && s.retrieveSecret && !s.adminPassword) {
-    add(
-      'missing-admin-password',
-      s.mode === 'configured'
-        ? 'Grafana OIDC: retrieving the client secret needs the saved RHBK administrator password, or enter the secret yourself.'
-        : 'Grafana OIDC: retrieving the client secret needs the Keycloak administrator password, or enter the secret yourself.'
-    );
+  if (!s.issuer) {
+    add('missing-issuer', 'Grafana OIDC: enter the complete realm issuer URL, or select a discovered client.');
   }
   return errors;
 }
@@ -425,7 +474,7 @@ export function grafanaOidcIdentityFields(state) {
     grafana_oidc_ca_set: Boolean(s.caPem),
     grafana_oidc_client_secret_set: Boolean(s.clientSecret && s.clientSecret !== '[redacted]'),
     grafana_oidc_admin_password_set: Boolean(s.adminPassword && s.adminPassword !== '[redacted]'),
-    grafana_oidc_retrieve_secret: s.retrieveSecret === true
+    grafana_oidc_retrieve_secret: false
   };
 }
 
@@ -433,5 +482,6 @@ export function grafanaOidcIdentityFields(state) {
 export const GRAFANA_OIDC_UI_ONLY_KEYS = Object.freeze([
   'keycloak_mode',
   'discovery_fingerprint',
-  'discovery_summary'
+  'discovery_summary',
+  'retrieve_client_secret'
 ]);

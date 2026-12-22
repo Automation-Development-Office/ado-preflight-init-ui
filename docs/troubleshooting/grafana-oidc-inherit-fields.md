@@ -5,36 +5,39 @@ status: source-fixed
 keywords: grafana oidc issuer, leftover grafana issuer, grafana different keycloak, grafana inherit rhbk, grafana oidc hostname, grafana oidc realm, grafana discover clients, grafana oidc without selecting rhbk
 ---
 
-# Grafana OIDC used a different Keycloak than RHBK / OpenShift OAuth
+# Grafana OIDC Keycloak connection was locked or incomplete
 
 ## Problem
 
-Grafana OIDC Auth was selected with RHBK, but the Grafana job read a leftover issuer or leftover `ocp_rhbk_hostname` and talked to a different Keycloak than `ADO | Deploy RHBK Client` and OpenShift OAuth. Grafana OIDC also required RHBK to be selected for execution before it could reuse that Keycloak configuration.
+Grafana OIDC Auth needed the same Keycloak discovery experience as OpenShift OAuth and AAP. A leftover issuer, a missing realm, or a configured/external mode switch left the operator with a hostname and no editable realm, so Test Connection and Discover Clients could not run.
 
 ## Symptoms
 
 - Grafana OIDC issuer does not match the saved Keycloak hostname and realm
 - Grafana login against Keycloak fails while OpenShift OAuth on the same Keycloak works
-- Grafana OIDC job looks up the client in realm `Dev` or `myrealm` when the RHBK realm field was blank
-- Leftover `https://keycloak...` from an earlier JSON import stays in Grafana OIDC Issuer URL
-- Grafana OIDC asks the operator to select RHBK just to reuse hostname, realm and administrator credentials
+- Grafana OIDC tab shows a Keycloak hostname and an empty realm
+- Keycloak URL and realm cannot be edited
+- Test Connection or Discover Clients stay disabled
 - Discover Clients or Test Connection keeps a previous result after the Keycloak URL, realm or TLS setting changed
+- Grafana OIDC asks the operator to select RHBK just to reuse hostname, realm and administrator credentials
 
 ## Root cause
 
-Grafana OIDC used leftover `oidc.issuer` / `ocp_rhbk_hostname` instead of the saved Keycloak connection. A blank RHBK realm was filled from the environment name (`Dev`) or `myrealm`. Mapping method is OpenShift-only and does not apply to Grafana. Execution-scope pruning also dropped saved RHBK configuration when RHBK was not selected, so Grafana could not reuse it.
+A Grafana-only export can omit `component_config.rhbk` and still keep a leftover issuer such as `https://keycloak.apps.example.test/` with `issuer_manual: true` and no `/realms/` path. The form treated that run as configured Keycloak, filled the hostname from the leftover issuer or `keycloak.<apps_domain>`, left the realm empty, and locked both fields. A saved RHBK export can contain both `hostname` and `realm`; those values are used only when they are present on the current form. Legacy aliases `rhbk_hostname`, `ocp_rhbk_hostname`, `rhbk_realm` and `ocp_rhbk_realm` are read when they are the saved keys. The job still must not invent `Dev`, `Prod`, or a default realm name.
 
 ## Resolution
 
-Grafana **OIDC Auth** has three Keycloak modes:
+Grafana **OIDC Auth** uses one editable Keycloak connection:
 
-- **Use configured Keycloak / RHBK** reuses the saved RHBK hostname, realm and administrator credentials. RHBK does not need to be selected for this run. The Grafana OIDC tab shows **Inherited from saved RHBK configuration**.
-- **Use external Keycloak** takes a different URL, realm and administrator credentials. Inherited RHBK credentials are not sent to a different host.
-- **Manual OIDC configuration** keeps the pasted client ID, secret and issuer URL.
+- Keycloak URL
+- Realm
+- Administrator username
+- Administrator password
+- Skip TLS verification
 
-**Test Connection** and **Discover Clients** reuse the same read-only Keycloak discovery used by Configure OpenShift OAuth and Configure AAP. Selecting a discovered client fills the Grafana client ID and issuer URL. **Allow retrieval of existing client secret** is opt-in. Discovery does not create, change or rotate Keycloak clients. A missing or incompatible redirect URI is reported; Preflight does not edit Keycloak.
+Saved RHBK hostname, realm and administrator credentials fill empty fields when they are present, even if RHBK is not selected for this run. Every field stays editable. A leftover issuer without `/realms/` fills the Keycloak URL only. The operator types the realm. Inherited administrator credentials are used only for the matching saved Keycloak host. A different URL needs credentials for that destination.
 
-Typing a different issuer sets a manual override. Changing the Keycloak URL, realm, TLS setting or administrator credentials clears the previous discovery result.
+**Test Connection** and **Discover Clients** stay available and report any missing URL, realm, username or password. **Discover Clients** lists existing clients and does not read secrets. **Use Client** reads that client’s existing secret and fills the client ID, secret and complete realm issuer URL. Pasted client ID, secret and issuer still work without discovery. Discovery does not create, change or rotate Keycloak clients.
 
 Uncheck **Install Grafana** to configure OIDC on an existing Grafana. Selecting Grafana OIDC does not add RHBK to the run.
 
@@ -42,26 +45,26 @@ The job does not invent a realm. Generate fails before contacting Keycloak if th
 
 ## Simpler
 
-Use the saved Keycloak configuration on Grafana OIDC. Do not select RHBK only to reuse that connection, and do not leave a leftover issuer from another cluster.
+Open Grafana OIDC Auth, confirm or edit the Keycloak URL and realm, then Discover Clients or paste the client values. Do not select RHBK only to reuse that connection.
 
 ## Discovery
 
 ```text
 # Preflight Grafana OIDC issuer must be https://<keycloak hostname>/realms/<realm>
-# unless issuer_manual is true or Manual OIDC configuration is selected
-# generated vars_grafana.yml oidc.issuer must match the saved Keycloak hostname and realm
+# unless a complete issuer was pasted
+# generated vars_grafana.yml oidc.issuer must match the Keycloak hostname and realm
 # Grafana OIDC job stdout: "Grafana OIDC will read client ... from Keycloak https://.../realms/..."
 ```
 
 ## Verification
 
-Select Grafana → OIDC Auth without selecting RHBK. With a saved RHBK hostname and realm, the Grafana OIDC tab shows Inherited from saved RHBK configuration. Generated `oidc.issuer` matches that host and realm. **Discover Clients** lists the existing client and reports whether a redirect URI covers `https://<grafana-host>/login/generic_oauth`. A leftover issuer from another Keycloak is replaced unless you edited the issuer field or chose Manual OIDC configuration.
+Import the live Grafana JSON. Grafana OIDC Auth shows the leftover Keycloak host, an empty editable realm, and explains that Discover Clients needs Realm. After the realm is entered, Test Connection and Discover Clients can run. With a saved RHBK hostname and realm in the same form, those fields fill in and stay editable. **Use Client** fills the client ID, secret and `https://<keycloak-host>/realms/<realm>`.
 
 ## Sources
 
-- ado-preflight-ui/src/App.jsx
-- ado-preflight-ui/src/GrafanaOidcPanel.jsx
-- ado-preflight-ui/src/grafanaOidc.mjs
-- ado-preflight-ui/src/rhbkClients.mjs
+- ado-preflight-redesign/src/App.jsx
+- ado-preflight-redesign/src/GrafanaOidcPanel.jsx
+- ado-preflight-redesign/src/grafanaOidc.mjs
+- ado-preflight-redesign/src/rhbkClients.mjs
 - infra.automation_development_office/roles/grafana_install/README.md
 - infra.automation_development_office/roles/bootstrap_generate_env_vars/README.md

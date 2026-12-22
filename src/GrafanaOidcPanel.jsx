@@ -3,25 +3,22 @@ import {
   Button,
   Checkbox,
   FormGroup,
-  FormSelect,
-  FormSelectOption,
   Grid,
   GridItem,
-  Radio,
   TextInput
 } from '@patternfly/react-core';
 import {
   grafanaOidcCallbackUrl,
   grafanaOidcConnectionFingerprint,
   grafanaOidcDiscoveryCredentials,
+  grafanaOidcIssuerFromHostRealm,
   grafanaOidcListedClients,
-  grafanaOidcMode,
+  grafanaOidcMissingDiscoveryFields,
   grafanaOidcRedirectCheck,
   grafanaOidcSkipTls,
   resolveGrafanaOidcSettings,
-  savedRhbkKeycloakConfigured
+  savedRhbkConnection
 } from './grafanaOidc.mjs';
-import { rhbkDiscoveryProfile } from './keycloakDiscoveryCredentials.mjs';
 import { FIELD_STATE } from './keycloakShared.mjs';
 
 async function postJson(url, body) {
@@ -60,10 +57,8 @@ export function GrafanaOidcPanel({
 }) {
   const oidc = data?.component_config?.grafana?.oidc || {};
   const settings = resolveGrafanaOidcSettings(data);
-  const mode = grafanaOidcMode(data);
-  const rhbkProfile = rhbkDiscoveryProfile(data?.component_config?.rhbk, data?.openshift?.apps_domain);
+  const saved = savedRhbkConnection(data);
   const fingerprint = grafanaOidcConnectionFingerprint(data);
-  const configuredAvailable = savedRhbkKeycloakConfigured(data) || rhbkProfile.configured;
   const skipTls = grafanaOidcSkipTls(data);
 
   const [busy, setBusy] = useState('');
@@ -87,27 +82,16 @@ export function GrafanaOidcPanel({
 
   const setOidc = (patch) => setData((prev) => patchOidc(prev, patch));
 
-  const setMode = (nextMode) => {
-    const patch = { keycloak_mode: nextMode };
-    if (nextMode === 'manual') {
-      patch.issuer_manual = true;
-      patch.fetch_secret_from_rhbk = false;
-      patch.client_secret_manual = true;
-      patch.retrieve_client_secret = false;
-    } else if (nextMode === 'configured') {
-      patch.issuer_manual = oidc.issuer_manual === true;
-      if (!oidc.client_secret_manual) patch.fetch_secret_from_rhbk = true;
-    } else {
-      if (!oidc.client_secret_manual) patch.fetch_secret_from_rhbk = true;
-    }
-    setOidc(patch);
-  };
+  const displayedUrl = oidc.keycloak_url || oidc.keycloak_hostname || settings.keycloakUrl || '';
+  const displayedRealm = oidc.realm || settings.realm || '';
+  const displayedUser = oidc.admin_user || settings.adminUser || '';
+  const displayedPassword = oidc.admin_password || (settings.passwordSource === 'rhbk' ? settings.adminPassword : '') || '';
 
-  const discoveryBody = (retrieveSecret) => {
+  const discoveryBody = (retrieveSecret, clientId) => {
     const creds = grafanaOidcDiscoveryCredentials(data, { readSecret: retrieveSecret === true });
     const username = creds.username || settings.adminUser;
     const password = creds.password || settings.adminPassword;
-    const inherited = creds.source === 'rhbk' || (mode === 'configured' && Boolean(password) && !creds.password);
+    const inherited = creds.source === 'rhbk';
     const extended = username && password
       ? {
         enabled: true,
@@ -115,21 +99,34 @@ export function GrafanaOidcPanel({
         password,
         token: creds.token || '',
         admin_realm: 'master',
-        client_id: settings.clientId,
+        client_id: retrieveSecret ? (clientId || settings.clientId) : '',
         retrieve_secret: retrieveSecret === true,
         credential_source: inherited ? 'rhbk' : '',
         inherited_host: inherited ? (creds.inheritedHost || settings.hostname) : ''
       }
       : { enabled: false };
     return {
-      url: creds.url || (settings.hostname ? `https://${settings.hostname}` : ''),
+      url: creds.url || settings.keycloakUrl,
       realm: settings.realm,
       tls: { mode: settings.tlsMode },
       extended
     };
   };
 
+  const missingFor = (forDiscover) => grafanaOidcMissingDiscoveryFields(data, { forDiscover });
+
+  const explainMissing = (forDiscover) => {
+    const missing = missingFor(forDiscover);
+    if (!missing.length) return '';
+    return `${forDiscover ? 'Discover Clients' : 'Test Connection'} needs ${missing.join(', ')}.`;
+  };
+
   const testConnection = async () => {
+    const missing = explainMissing(false);
+    if (missing) {
+      setProblem(missing);
+      return;
+    }
     setBusy('test');
     setProblem('');
     const creds = grafanaOidcDiscoveryCredentials(data);
@@ -166,13 +163,14 @@ export function GrafanaOidcPanel({
   };
 
   const discoverClients = async ({ retrieveSecret = false, clientId } = {}) => {
+    const missing = explainMissing(true);
+    if (missing) {
+      setProblem(missing);
+      return;
+    }
     setBusy(retrieveSecret ? 'secret' : 'discover');
     setProblem('');
-    const body = discoveryBody(retrieveSecret);
-    if (body.extended?.enabled) {
-      // List clients unless a secret read needs the selected client ID.
-      body.extended.client_id = retrieveSecret ? (clientId || settings.clientId) : (clientId || '');
-    }
+    const body = discoveryBody(retrieveSecret, clientId);
     const answer = await postJson('/api/keycloak/discover', body);
     setBusy('');
     if (!answer.ok) {
@@ -189,33 +187,37 @@ export function GrafanaOidcPanel({
     }
     const listed = grafanaOidcListedClients(result);
     setClients(listed);
-    const selected = listed.find((row) => row.clientId === (clientId || settings.clientId)) || (listed.length === 1 ? listed[0] : null);
+    const selected = retrieveSecret
+      ? (listed.find((row) => row.clientId === (clientId || settings.clientId)) || null)
+      : null;
     const issuerField = (result.fields || []).find((field) => field.id === 'issuer');
     const secretField = (result.fields || []).find((field) => field.id === 'secret');
+    const completeIssuer = issuerField?.value
+      || grafanaOidcIssuerFromHostRealm(settings.hostname, settings.realm)
+      || settings.derivedIssuer;
     const next = {};
-    if (issuerField?.value && oidc.issuer_manual !== true) {
-      next.issuer = issuerField.value;
-      next.issuer_derived = issuerField.value;
-    } else if (settings.derivedIssuer && oidc.issuer_manual !== true) {
-      next.issuer = settings.derivedIssuer;
-      next.issuer_derived = settings.derivedIssuer;
-    }
-    if (selected?.clientId) next.client_id = selected.clientId;
-    if (retrieveSecret && secretField?.state === FIELD_STATE.discovered && secretField.value) {
-      next.client_secret = secretField.value;
-      next.client_secret_manual = true;
-      next.retrieve_client_secret = true;
-      next.fetch_secret_from_rhbk = false;
+    if (retrieveSecret && selected?.clientId) {
+      next.client_id = selected.clientId;
+      if (completeIssuer) {
+        next.issuer = completeIssuer;
+        next.issuer_derived = completeIssuer;
+        next.issuer_manual = false;
+      }
+      if (secretField?.state === FIELD_STATE.discovered && secretField.value) {
+        next.client_secret = secretField.value;
+        next.client_secret_manual = true;
+        next.fetch_secret_from_rhbk = false;
+      }
     }
     if (Object.keys(next).length) setOidc(next);
 
     const redirect = selected
       ? grafanaOidcRedirectCheck(selected.redirectUris, data)
-      : { status: 'not_checked', detail: listed.length ? 'Choose a client to inspect redirect URIs.' : 'No OpenID Connect client was listed.', callback: grafanaOidcCallbackUrl(data) };
+      : { status: 'not_checked', detail: listed.length ? 'Choose Use Client to fill the client ID, secret and issuer.' : 'No OpenID Connect client was listed.', callback: grafanaOidcCallbackUrl(data) };
 
     setDiscovery({
       fingerprint,
-      issuer: issuerField?.value || settings.derivedIssuer,
+      issuer: completeIssuer,
       issuerState: issuerField?.state || '',
       clientsState: result.extended?.clientsState || '',
       client: selected,
@@ -226,20 +228,29 @@ export function GrafanaOidcPanel({
       warnings: result.warnings || [],
       extendedError: result.extended && !result.extended.signedIn ? result.extended.error?.message : ''
     });
+    if (retrieveSecret && selected && !(secretField?.state === FIELD_STATE.discovered && secretField.value)) {
+      setProblem(secretField?.detail || 'The selected client secret could not be read. Enter the secret yourself if needed.');
+    }
   };
 
-  const chooseClient = (clientId) => {
-    setOidc({ client_id: clientId });
-    discoverClients({ retrieveSecret: oidc.retrieve_client_secret === true, clientId });
+  const useClient = (clientId) => {
+    discoverClients({ retrieveSecret: true, clientId });
   };
 
-  const modeHelp = {
-    configured: configuredAvailable
-      ? 'Hostname, realm and administrator credentials come from the saved RHBK / Keycloak configuration. RHBK does not need to be selected for this run.'
-      : 'No saved Keycloak configuration is on this form. Choose External Keycloak or Manual OIDC, or fill the RHBK hostname and realm without selecting RHBK for execution.',
-    external: 'Enter a different Keycloak URL, realm and administrator credentials. Inherited RHBK credentials are not sent to a different host.',
-    manual: 'Paste the Grafana OIDC client ID, secret and issuer URL. Discovery is not required.'
-  }[mode];
+  const changeUrl = (value) => {
+    const nextHost = String(value || '').replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+    const patch = {
+      keycloak_url: value,
+      keycloak_hostname: value,
+      issuer_manual: false
+    };
+    if (saved.hostname && nextHost && nextHost.toLowerCase() !== saved.hostname.toLowerCase()) {
+      if (!oidc.admin_password || oidc.admin_password === saved.adminPassword) {
+        patch.admin_password = '';
+      }
+    }
+    setOidc(patch);
+  };
 
   const statusColor = liveConnection.status === 'success'
     ? '#3e8635'
@@ -247,11 +258,15 @@ export function GrafanaOidcPanel({
       ? '#c9190b'
       : mutedTextColor;
 
-  const inheritedSummary = useMemo(() => {
-    if (mode !== 'configured') return '';
-    if (!settings.hostname && !settings.realm) return 'Inherited from saved RHBK configuration';
-    return `Inherited from saved RHBK configuration`;
-  }, [mode, settings.hostname, settings.realm]);
+  const inheritNote = useMemo(() => {
+    if (!saved.configured) return '';
+    if (settings.hostsMatchSaved || (!oidc.keycloak_url && !oidc.keycloak_hostname && saved.hostname)) {
+      return `Saved RHBK values are filled in and stay editable${saved.hostname ? ` · ${saved.hostname}` : ''}${saved.realm ? ` · realm ${saved.realm}` : saved.hostname ? ' · realm not saved' : ''}.`;
+    }
+    return 'This Keycloak URL does not match the saved RHBK host. Enter administrator credentials for this instance.';
+  }, [saved, settings.hostsMatchSaved, oidc.keycloak_url, oidc.keycloak_hostname]);
+
+  const confidentialClients = clients.filter((row) => row.publicClient !== true);
 
   return (
     <Grid hasGutter data-testid="grafana-oidc-panel">
@@ -268,184 +283,124 @@ export function GrafanaOidcPanel({
         <>
           <GridItem span={12}>
             <div style={{ fontWeight: 700, marginBottom: '8px' }}>Keycloak Configuration</div>
-            <Radio
-              id="grafana-oidc-mode-configured"
-              data-testid="grafana-oidc-mode-configured"
-              name="grafana-oidc-mode"
-              label="Use configured Keycloak / RHBK"
-              isChecked={mode === 'configured'}
-              onChange={() => setMode('configured')}
-            />
-            <Radio
-              id="grafana-oidc-mode-external"
-              data-testid="grafana-oidc-mode-external"
-              name="grafana-oidc-mode"
-              label="Use external Keycloak"
-              isChecked={mode === 'external'}
-              onChange={() => setMode('external')}
-            />
-            <Radio
-              id="grafana-oidc-mode-manual"
-              data-testid="grafana-oidc-mode-manual"
-              name="grafana-oidc-mode"
-              label="Manual OIDC configuration"
-              isChecked={mode === 'manual'}
-              onChange={() => setMode('manual')}
-            />
-            <div style={{ color: mutedTextColor, fontSize: '13px', marginTop: '8px' }}>{modeHelp}</div>
+            <div style={{ color: mutedTextColor, fontSize: '13px' }}>
+              Use the Keycloak connection below to test and discover clients, or paste the client ID, secret and issuer URL. Discovery is optional. RHBK does not need to be selected for this run.
+            </div>
           </GridItem>
-
-          {mode !== 'manual' && (
-            <>
-              <GridItem span={12}>
-                <FormGroup label="Keycloak URL" fieldId="grafana-oidc-keycloak-url">
-                  <TextInput
-                    id="grafana-oidc-keycloak-url"
-                    data-testid="grafana-oidc-keycloak-url"
-                    value={mode === 'configured'
-                      ? (settings.hostname ? `https://${settings.hostname}` : '')
-                      : (oidc.keycloak_url || oidc.keycloak_hostname || '')}
-                    isDisabled={mode === 'configured'}
-                    onChange={(_, v) => setOidc({
-                      keycloak_url: v,
-                      keycloak_hostname: v,
-                      issuer_manual: false
-                    })}
-                    placeholder="https://keycloak.apps.example.com"
-                  />
-                  {mode === 'configured' && (
-                    <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }} data-testid="grafana-oidc-inherited">
-                      {inheritedSummary}
-                      {settings.hostname ? ` · ${settings.hostname}` : ''}
-                      {settings.realm ? ` · realm ${settings.realm}` : ''}
-                    </div>
-                  )}
-                </FormGroup>
-              </GridItem>
-              <GridItem span={6}>
-                <FormGroup label="Realm" fieldId="grafana-oidc-realm">
-                  <TextInput
-                    id="grafana-oidc-realm"
-                    data-testid="grafana-oidc-realm"
-                    value={mode === 'configured' ? settings.realm : (oidc.realm || '')}
-                    isDisabled={mode === 'configured'}
-                    onChange={(_, v) => setOidc({ realm: v, issuer_manual: false })}
-                  />
-                </FormGroup>
-              </GridItem>
-              <GridItem span={6}>
-                <FormGroup label="OIDC Client ID" fieldId="component_config.grafana.oidc.client_id">
-                  <TextInput
-                    id="component_config.grafana.oidc.client_id"
-                    data-testid="grafana-oidc-client-id"
-                    value={oidc.client_id || ''}
-                    onChange={(_, v) => setOidc({ client_id: v })}
-                    placeholder="grafana-client"
-                  />
-                </FormGroup>
-              </GridItem>
-              {mode === 'external' && (
-                <>
-                  <GridItem span={6}>
-                    <FormGroup label="Keycloak admin user" fieldId="grafana-oidc-admin-user">
-                      <TextInput
-                        id="grafana-oidc-admin-user"
-                        data-testid="grafana-oidc-admin-user"
-                        value={oidc.admin_user || ''}
-                        onChange={(_, v) => setOidc({ admin_user: v })}
-                      />
-                    </FormGroup>
-                  </GridItem>
-                  <GridItem span={6}>
-                    <FormGroup label="Keycloak admin password">
-                      {renderSecretTextInput(
-                        'component_config.grafana.oidc.admin_password',
-                        oidc.admin_password || '',
-                        (_, v) => setOidc({ admin_password: v }),
-                        { 'data-testid': 'grafana-oidc-admin-password' }
-                      )}
-                    </FormGroup>
-                  </GridItem>
-                </>
+          <GridItem span={12}>
+            <FormGroup label="Keycloak URL" fieldId="grafana-oidc-keycloak-url">
+              <TextInput
+                id="grafana-oidc-keycloak-url"
+                data-testid="grafana-oidc-keycloak-url"
+                value={displayedUrl}
+                onChange={(_, v) => changeUrl(v)}
+                placeholder="https://keycloak.apps.example.com"
+              />
+              {inheritNote && (
+                <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }} data-testid="grafana-oidc-inherited">
+                  {inheritNote}
+                </div>
               )}
-              <GridItem span={12}>
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
-                  <Button
-                    variant="secondary"
-                    isDisabled={Boolean(busy) || !settings.hostname || !settings.realm}
-                    onClick={testConnection}
-                    data-testid="grafana-oidc-test-connection"
-                  >
-                    {busy === 'test' ? 'Testing…' : 'Test Connection'}
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    isDisabled={Boolean(busy) || !settings.hostname || !settings.realm}
-                    onClick={() => discoverClients({ retrieveSecret: oidc.retrieve_client_secret === true })}
-                    data-testid="grafana-oidc-discover-clients"
-                  >
-                    {busy === 'discover' || busy === 'secret' ? 'Discovering…' : 'Discover Clients'}
-                  </Button>
-                  <span
-                    data-testid="grafana-oidc-connection-status"
-                    role="status"
-                    style={{ color: statusColor, fontWeight: liveConnection.status ? 600 : 400, fontSize: '13px' }}
-                  >
-                    {liveConnection.message || 'Not tested'}
+            </FormGroup>
+          </GridItem>
+          <GridItem span={6}>
+            <FormGroup label="Realm" fieldId="grafana-oidc-realm">
+              <TextInput
+                id="grafana-oidc-realm"
+                data-testid="grafana-oidc-realm"
+                value={displayedRealm}
+                onChange={(_, v) => setOidc({ realm: v, issuer_manual: false })}
+              />
+            </FormGroup>
+          </GridItem>
+          <GridItem span={6}>
+            <FormGroup label="OIDC Client ID" fieldId="component_config.grafana.oidc.client_id">
+              <TextInput
+                id="component_config.grafana.oidc.client_id"
+                data-testid="grafana-oidc-client-id"
+                value={oidc.client_id || ''}
+                onChange={(_, v) => setOidc({ client_id: v })}
+                placeholder="grafana-client"
+              />
+            </FormGroup>
+          </GridItem>
+          <GridItem span={6}>
+            <FormGroup label="Administrator username" fieldId="grafana-oidc-admin-user">
+              <TextInput
+                id="grafana-oidc-admin-user"
+                data-testid="grafana-oidc-admin-user"
+                value={displayedUser}
+                onChange={(_, v) => setOidc({ admin_user: v })}
+              />
+            </FormGroup>
+          </GridItem>
+          <GridItem span={6}>
+            <FormGroup label="Administrator password">
+              {renderSecretTextInput(
+                'component_config.grafana.oidc.admin_password',
+                displayedPassword,
+                (_, v) => setOidc({ admin_password: v }),
+                { 'data-testid': 'grafana-oidc-admin-password' }
+              )}
+            </FormGroup>
+          </GridItem>
+          <GridItem span={12}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', alignItems: 'center' }}>
+              <Button
+                variant="secondary"
+                isDisabled={Boolean(busy)}
+                onClick={testConnection}
+                data-testid="grafana-oidc-test-connection"
+              >
+                {busy === 'test' ? 'Testing…' : 'Test Connection'}
+              </Button>
+              <Button
+                variant="secondary"
+                isDisabled={Boolean(busy)}
+                onClick={() => discoverClients({ retrieveSecret: false })}
+                data-testid="grafana-oidc-discover-clients"
+              >
+                {busy === 'discover' || busy === 'secret' ? 'Discovering…' : 'Discover Clients'}
+              </Button>
+              <span
+                data-testid="grafana-oidc-connection-status"
+                role="status"
+                style={{ color: statusColor, fontWeight: liveConnection.status ? 600 : 400, fontSize: '13px' }}
+              >
+                {liveConnection.message || 'Not tested'}
+              </span>
+            </div>
+            {(missingFor(false).length > 0) && (
+              <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '6px' }} data-testid="grafana-oidc-missing-fields">
+                {explainMissing(false)} Discover Clients uses the same fields.
+              </div>
+            )}
+          </GridItem>
+          {confidentialClients.length > 0 && (
+            <GridItem span={12}>
+              <div style={{ fontWeight: 600, fontSize: '13px', marginBottom: '6px' }}>Discovered clients</div>
+              {confidentialClients.map((row) => (
+                <div
+                  key={row.clientId}
+                  style={{ display: 'flex', gap: '8px', alignItems: 'center', marginBottom: '6px' }}
+                  data-testid={`grafana-oidc-client-row-${row.clientId}`}
+                >
+                  <span style={{ fontSize: '13px' }}>
+                    {row.name ? `${row.clientId} (${row.name})` : row.clientId}
                   </span>
+                  <Button
+                    variant="secondary"
+                    isDisabled={Boolean(busy)}
+                    onClick={() => useClient(row.clientId)}
+                    data-testid={`grafana-oidc-use-client-${row.clientId}`}
+                  >
+                    Use Client
+                  </Button>
                 </div>
-              </GridItem>
-              {clients.length > 1 && (
-                <GridItem span={12}>
-                  <FormGroup label="Discovered clients" fieldId="grafana-oidc-client-choice">
-                    <FormSelect
-                      id="grafana-oidc-client-choice"
-                      data-testid="grafana-oidc-client-choice"
-                      value={oidc.client_id || ''}
-                      onChange={(_, v) => chooseClient(v)}
-                    >
-                      <FormSelectOption value="" label="Choose a client…" />
-                      {clients.filter((row) => row.publicClient !== true).map((row) => (
-                        <FormSelectOption
-                          key={row.clientId}
-                          value={row.clientId}
-                          label={row.name ? `${row.clientId} (${row.name})` : row.clientId}
-                        />
-                      ))}
-                    </FormSelect>
-                  </FormGroup>
-                </GridItem>
-              )}
-              <GridItem span={12}>
-                <Checkbox
-                  id="grafana-oidc-retrieve-secret"
-                  data-testid="grafana-oidc-retrieve-secret"
-                  label="Allow retrieval of existing client secret"
-                  isChecked={oidc.retrieve_client_secret === true}
-                  onChange={(_, v) => setOidc({
-                    retrieve_client_secret: v === true,
-                    fetch_secret_from_rhbk: v === true && oidc.client_secret_manual !== true,
-                    client_secret_manual: v === true ? oidc.client_secret_manual === true : oidc.client_secret_manual
-                  })}
-                />
-                <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>
-                  Retrieval is optional and read-only. Leave it unchecked to keep the secret as not checked. Reading a secret does not rotate it or change Keycloak.
-                </div>
-              </GridItem>
-            </>
-          )}
-
-          {mode === 'manual' && (
-            <GridItem span={6}>
-              <FormGroup label="OIDC Client ID" fieldId="component_config.grafana.oidc.client_id">
-                <TextInput
-                  id="component_config.grafana.oidc.client_id"
-                  data-testid="grafana-oidc-client-id"
-                  value={oidc.client_id || ''}
-                  onChange={(_, v) => setOidc({ client_id: v })}
-                  placeholder="grafana-client"
-                />
-              </FormGroup>
+              ))}
+              <div style={{ color: mutedTextColor, fontSize: '12px' }}>
+                Discover Clients lists existing clients and does not read secrets. Use Client reads that client’s existing secret and fills the client ID, secret and issuer URL. It does not create or change Keycloak.
+              </div>
             </GridItem>
           )}
 
@@ -457,7 +412,7 @@ export function GrafanaOidcPanel({
                 (_, v) => setOidc({
                   client_secret: v,
                   client_secret_manual: Boolean(String(v || '').trim()),
-                  fetch_secret_from_rhbk: !String(v || '').trim() && oidc.retrieve_client_secret === true
+                  fetch_secret_from_rhbk: !String(v || '').trim()
                 }),
                 { 'data-testid': 'grafana-oidc-client-secret', placeholder: 'Enter or retrieve client secret' }
               )}
@@ -521,7 +476,7 @@ export function GrafanaOidcPanel({
                 {discovery.extendedError && (
                   <div>Administrator discovery did not run: {discovery.extendedError}. Public issuer values are still valid.</div>
                 )}
-                {discovery.secretDetail && oidc.retrieve_client_secret === true && (
+                {discovery.secretDetail && discovery.client && (
                   <div>Client secret: {discovery.secretState || 'not checked'}. {discovery.secretDetail}</div>
                 )}
                 {discovery.summary && <div style={{ color: mutedTextColor }}>{discovery.summary}</div>}
