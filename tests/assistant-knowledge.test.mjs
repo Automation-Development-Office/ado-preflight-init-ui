@@ -271,6 +271,41 @@ test('bundled Ask finds Grafana OIDC leftover issuer inherit', () => {
   assert.match(follow.answer, /oidc.issuer|Inherited from (saved )?RHBK/i);
 });
 
+test('Grafana duplicate execution and datasource 503 hits grafana-execution-scope-and-datasource-503', () => {
+  const result = answerQuestion(
+    'Grafana API answered with HTTP 503 for url /api/user/using/1',
+    documents,
+    []
+  );
+  assert.equal(result.topic, 'grafana-execution-scope-and-datasource-503');
+  const follow = answerQuestion('How do I verify it?', documents, [
+    {
+      question: 'Grafana API answered with HTTP 503 for url /api/user/using/1',
+      topic: result.topic,
+      answer: result.answer
+    }
+  ]);
+  assert.equal(follow.topic, 'grafana-execution-scope-and-datasource-503');
+});
+
+test('Grafana emptyDir PVC persistence hits grafana-persistent-storage', () => {
+  const result = answerQuestion(
+    'Grafana PVC grafana-pvc is Bound but grafana-data is emptyDir and dashboards disappeared',
+    documents,
+    []
+  );
+  assert.equal(result.topic, 'grafana-persistent-storage');
+  const follow = answerQuestion('How do I verify it?', documents, [
+    {
+      question: 'Grafana PVC grafana-pvc is Bound but grafana-data is emptyDir and dashboards disappeared',
+      topic: result.topic,
+      answer: result.answer
+    }
+  ]);
+  assert.equal(follow.topic, 'grafana-persistent-storage');
+  assert.match(follow.answer, /grafana-data|grafana-pvc|emptyDir/i);
+});
+
 test('Grafana leftover issuer and different-Keycloak questions hit grafana inherit', () => {
   const entry = {
     path: 'ado-preflight-ui/docs/troubleshooting/grafana-oidc-inherit-fields.md',

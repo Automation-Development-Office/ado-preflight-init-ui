@@ -180,6 +180,7 @@ export function approvedGetPatterns(realm) {
     new RegExp(`^/admin/realms/${r}/clients/${ID}/client-secret$`),
     new RegExp(`^/admin/realms/${r}/clients/${ID}/protocol-mappers/models$`),
     new RegExp(`^/admin/realms/${r}/clients/${ID}/default-client-scopes$`),
+    new RegExp(`^/admin/realms/${r}/clients/${ID}/optional-client-scopes$`),
     new RegExp(`^/admin/realms/${r}/client-scopes/${ID}/protocol-mappers/models$`),
     new RegExp(`^/admin/realms/${r}/groups$`),
     new RegExp(`^/admin/realms/${r}/components$`)

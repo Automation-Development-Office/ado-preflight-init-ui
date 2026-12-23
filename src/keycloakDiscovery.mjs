@@ -13,6 +13,7 @@
  *               the OIDC clients and their authentication settings,
  *               the client secret, only when asked for and only when permitted,
  *               group-membership mappers (the groups claim name and path style),
+ *               whether the selected client already has the realm groups client scope,
  *               the realm's groups.
  *
  * What it never does: create, change, rotate or delete anything in Keycloak, invent a client
@@ -501,8 +502,8 @@ async function discoverExtended({ target, transport, extended, aapHostname }) {
   if (!auth.ok) {
     const reason = auth.error.message;
     out.error = auth.error;
-    ['key', 'secret', 'groups_claim'].forEach((id) => {
-      const label = { key: 'Client ID', secret: 'Client secret', groups_claim: 'Groups claim' }[id];
+    ['key', 'secret', 'groups_claim', 'groups_scope'].forEach((id) => {
+      const label = { key: 'Client ID', secret: 'Client secret', groups_claim: 'Groups claim', groups_scope: 'Groups client scope' }[id];
       fields.push(failedField(id, label, auth.notChecked ? reason : auth.error, { notChecked: Boolean(auth.notChecked) }));
     });
     return out;
@@ -637,6 +638,79 @@ async function discoverExtended({ target, transport, extended, aapHostname }) {
       denied = denied || scopes.kind === KC_ERROR.FORBIDDEN || scopes.kind === KC_ERROR.UNAUTHORIZED;
     }
 
+    // groups client scope: default or optional assignment. Discovery never attaches it.
+    const scopeNames = [];
+    let scopesReadable = scopes.ok;
+    let scopesDenied = denied;
+    if (scopes.ok) {
+      scopeNames.push(...list(scopes.body).filter(isObject).map((s) => text(s.name)).filter(Boolean));
+    }
+    const optionalScopes = await transport.get(`${admin}/clients/${pathSegment(selected.id)}/optional-client-scopes`, { bearer });
+    if (optionalScopes.ok) {
+      scopeNames.push(...list(optionalScopes.body).filter(isObject).map((s) => text(s.name)).filter(Boolean));
+    } else if (optionalScopes.kind !== KC_ERROR.NOT_FOUND) {
+      scopesReadable = false;
+      scopesDenied = scopesDenied || optionalScopes.kind === KC_ERROR.FORBIDDEN || optionalScopes.kind === KC_ERROR.UNAUTHORIZED;
+    }
+    const groupsScopeAssigned = scopeNames.includes('groups');
+    if (groupsScopeAssigned) {
+      fields.push({
+        id: 'groups_scope',
+        label: 'Groups client scope',
+        state: FIELD_STATE.discovered,
+        value: 'assigned',
+        detail: 'The selected client already allows the groups scope as a default or optional client scope. Discovery does not change the client.'
+      });
+      checks.push({
+        id: 'groups_scope',
+        label: 'Groups client scope assigned',
+        status: 'pass',
+        detail: 'groups is a default or optional client scope on the selected client.'
+      });
+    } else if (scopesDenied) {
+      fields.push({
+        id: 'groups_scope',
+        label: 'Groups client scope',
+        state: FIELD_STATE.denied,
+        value: '',
+        detail: 'This account cannot read the client scopes. Discovery does not change the client.'
+      });
+      checks.push({
+        id: 'groups_scope',
+        label: 'Groups client scope assigned',
+        status: 'not_checked',
+        detail: 'Could not read the client scopes.'
+      });
+    } else if (!scopesReadable) {
+      fields.push({
+        id: 'groups_scope',
+        label: 'Groups client scope',
+        state: FIELD_STATE.failed,
+        value: '',
+        detail: 'The client scopes could not be read. Discovery does not change the client.'
+      });
+      checks.push({
+        id: 'groups_scope',
+        label: 'Groups client scope assigned',
+        status: 'not_checked',
+        detail: 'Could not read every client scope.'
+      });
+    } else {
+      fields.push({
+        id: 'groups_scope',
+        label: 'Groups client scope',
+        state: FIELD_STATE.notDiscovered,
+        value: '',
+        detail: 'The selected client does not have the groups client scope. Discovery does not attach it. Ask a Keycloak administrator to add the existing realm groups scope, or authorize Grafana OIDC to attach it.'
+      });
+      checks.push({
+        id: 'groups_scope',
+        label: 'Groups client scope assigned',
+        status: 'warn',
+        detail: 'groups is not a default or optional client scope on the selected client.'
+      });
+    }
+
     const findings = groupMapperFindings(mappers);
     if (findings.claims.length === 1) {
       fields.push({
@@ -687,6 +761,7 @@ async function discoverExtended({ target, transport, extended, aapHostname }) {
       : 'Choose a client first, then tick “Also read the client secret” and discover again if you want the secret. Reading the secret does not rotate it.';
     fields.push({ id: 'secret', label: 'Client secret', state: FIELD_STATE.notChecked, value: '', detail: why });
     fields.push({ id: 'groups_claim', label: 'Groups claim', state: FIELD_STATE.notChecked, value: '', detail: why });
+    fields.push({ id: 'groups_scope', label: 'Groups client scope', state: FIELD_STATE.notChecked, value: '', detail: why });
   }
 
   // ---- groups
@@ -736,7 +811,8 @@ export async function discoverKeycloak({ target, transport, extended = {}, aapHo
         withPath({ id: 'public_key', label: 'Realm public key', state: FIELD_STATE.failed, value: '', detail: basic.error.message, candidates: [] }),
         notChecked('key', 'Client ID', 'Needs a working connection first.'),
         notChecked('secret', 'Client secret', 'Needs a working connection first.'),
-        notChecked('groups_claim', 'Groups claim', 'Needs a working connection first.')
+        notChecked('groups_claim', 'Groups claim', 'Needs a working connection first.'),
+        notChecked('groups_scope', 'Groups client scope', 'Needs a working connection first.')
       ],
       checks: [],
       clients: [],
@@ -771,7 +847,8 @@ export async function discoverKeycloak({ target, transport, extended = {}, aapHo
     fields.push(
       { id: 'key', label: 'Client ID', state: FIELD_STATE.notChecked, value: '', detail: 'Keycloak does not publish client IDs. Enter it, or use extended discovery.' },
       { id: 'secret', label: 'Client secret', state: FIELD_STATE.notChecked, value: '', detail: 'Not requested. Use inherited RHBK administrator credentials on the matching Keycloak host, or inspect with administrator access, then tick “Also read the client secret” and discover again. You can also enter the secret yourself. Reading the secret does not rotate it.' },
-      { id: 'groups_claim', label: 'Groups claim', state: FIELD_STATE.notChecked, value: '', detail: 'Needs mapper inspection (extended discovery) or a token you inspect yourself.' }
+      { id: 'groups_claim', label: 'Groups claim', state: FIELD_STATE.notChecked, value: '', detail: 'Needs mapper inspection (extended discovery) or a token you inspect yourself.' },
+      { id: 'groups_scope', label: 'Groups client scope', state: FIELD_STATE.notChecked, value: '', detail: 'Needs client-scope inspection (extended discovery). Discovery does not attach scopes.' }
     );
   }
 

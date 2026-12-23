@@ -481,7 +481,20 @@ test('extended: signs in, finds the named client, and reads the groups claim fro
   assert.equal(result.checks.find((c) => c.id === 'client_redirect').status, 'pass');
   assert.equal(result.checks.find((c) => c.id === 'client_confidential').status, 'pass');
   assert.equal(result.checks.find((c) => c.id === 'groups_mapper').status, 'pass');
+  assert.equal(field(result, 'groups_scope').state, FIELD_STATE.notDiscovered);
+  assert.match(field(result, 'groups_scope').detail, /does not attach/);
   assert.equal(result.extended.signedIn, true);
+});
+
+test('extended: groups client scope is reported when assigned and discovery stays read-only', async () => {
+  const transport = fakeTransport(extendedRoutes({
+    [`${ADMIN}/clients/${CLIENT_UUID}/default-client-scopes`]: ok([{ id: 'scope1', name: 'profile' }, { id: 'g1', name: 'groups' }])
+  }));
+  const result = await discoverKeycloak({ target, transport, extended: extended({ client_id: 'aap' }) });
+  assert.equal(field(result, 'groups_scope').state, FIELD_STATE.discovered);
+  assert.equal(field(result, 'groups_scope').value, 'assigned');
+  assert.ok(transport.calls.every((c) => c.method === 'GET' || c.path.startsWith('token:')));
+  assert.ok(!transport.calls.some((c) => c.method === 'PUT' || c.method === 'POST' && c.path.includes('/admin/')));
 });
 
 test('extended: every request is a GET except the one sign-in, and the sign-in is the only call with credentials', async () => {

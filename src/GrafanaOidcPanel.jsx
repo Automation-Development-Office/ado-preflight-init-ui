@@ -8,13 +8,16 @@ import {
   TextInput
 } from '@patternfly/react-core';
 import {
+  grafanaOidcAttachGroupsScope,
   grafanaOidcCallbackUrl,
   grafanaOidcConnectionFingerprint,
   grafanaOidcDiscoveryCredentials,
+  grafanaOidcGroupsScopeReport,
   grafanaOidcIssuerFromHostRealm,
   grafanaOidcListedClients,
   grafanaOidcMissingDiscoveryFields,
   grafanaOidcRedirectCheck,
+  grafanaOidcRoleMappingRequiresGroups,
   grafanaOidcSkipTls,
   resolveGrafanaOidcSettings,
   savedRhbkConnection
@@ -87,11 +90,12 @@ export function GrafanaOidcPanel({
   const displayedUser = oidc.admin_user || settings.adminUser || '';
   const displayedPassword = oidc.admin_password || (settings.passwordSource === 'rhbk' ? settings.adminPassword : '') || '';
 
-  const discoveryBody = (retrieveSecret, clientId) => {
+  const discoveryBody = (retrieveSecret, clientId, inspectClient = false) => {
     const creds = grafanaOidcDiscoveryCredentials(data, { readSecret: retrieveSecret === true });
     const username = creds.username || settings.adminUser;
     const password = creds.password || settings.adminPassword;
     const inherited = creds.source === 'rhbk';
+    const selectedId = (retrieveSecret || inspectClient) ? (clientId || settings.clientId) : '';
     const extended = username && password
       ? {
         enabled: true,
@@ -99,7 +103,7 @@ export function GrafanaOidcPanel({
         password,
         token: creds.token || '',
         admin_realm: 'master',
-        client_id: retrieveSecret ? (clientId || settings.clientId) : '',
+        client_id: selectedId,
         retrieve_secret: retrieveSecret === true,
         credential_source: inherited ? 'rhbk' : '',
         inherited_host: inherited ? (creds.inheritedHost || settings.hostname) : ''
@@ -215,15 +219,27 @@ export function GrafanaOidcPanel({
       ? grafanaOidcRedirectCheck(selected.redirectUris, data)
       : { status: 'not_checked', detail: listed.length ? 'Choose Use Client to fill the client ID, secret and issuer.' : 'No OpenID Connect client was listed.', callback: grafanaOidcCallbackUrl(data) };
 
+    let groupsResult = result;
+    let groupsClient = selected;
+    if (!retrieveSecret && settings.clientId) {
+      const inspect = await postJson('/api/keycloak/discover', discoveryBody(false, settings.clientId, true));
+      if (inspect.ok && inspect.payload && !inspect.payload.error) {
+        groupsResult = inspect.payload;
+        const inspected = grafanaOidcListedClients(inspect.payload);
+        groupsClient = inspected.find((row) => row.clientId === settings.clientId) || groupsClient;
+      }
+    }
+
     setDiscovery({
       fingerprint,
       issuer: completeIssuer,
       issuerState: issuerField?.state || '',
       clientsState: result.extended?.clientsState || '',
-      client: selected,
+      client: selected || groupsClient,
       redirect,
       secretState: secretField?.state || '',
       secretDetail: secretField?.detail || '',
+      groupsScope: grafanaOidcGroupsScopeReport(groupsResult, data),
       summary: result.tls?.note || '',
       warnings: result.warnings || [],
       extendedError: result.extended && !result.extended.signedIn ? result.extended.error?.message : ''
@@ -446,6 +462,19 @@ export function GrafanaOidcPanel({
               Used by Test Connection, discovery, and the Grafana OIDC job. Step 1 global Skip TLS sets this field; this checkbox still wins afterwards.
             </div>
           </GridItem>
+          <GridItem span={12}>
+            <Checkbox
+              id="grafana-oidc-attach-groups-scope"
+              data-testid="grafana-oidc-attach-groups-scope"
+              label="Attach the existing realm groups client scope to the selected Keycloak client"
+              isChecked={grafanaOidcAttachGroupsScope(data)}
+              onChange={(_, v) => setOidc({ attach_groups_scope: v === true })}
+            />
+            <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }} data-testid="grafana-oidc-attach-groups-scope-help">
+              Default is off. Discovery only reports whether groups is assigned and whether role mapping needs it. Tick this only to authorize Grafana OIDC to attach the existing realm groups scope. Without that authorization, Keycloak is not changed. Manual OIDC still works without Keycloak administrator credentials when the client already allows groups.
+              {grafanaOidcRoleMappingRequiresGroups(data) ? ' Group-to-role mapping currently requires the groups scope.' : ''}
+            </div>
+          </GridItem>
 
           {problem && (
             <GridItem span={12}>
@@ -478,6 +507,13 @@ export function GrafanaOidcPanel({
                 )}
                 {discovery.secretDetail && discovery.client && (
                   <div>Client secret: {discovery.secretState || 'not checked'}. {discovery.secretDetail}</div>
+                )}
+                {discovery.groupsScope && (
+                  <div data-testid="grafana-oidc-groups-scope" data-assigned={discovery.groupsScope.assigned === true ? 'yes' : (discovery.groupsScope.assigned === false ? 'no' : 'unknown')}>
+                    Groups client scope: {discovery.groupsScope.assigned === true ? 'assigned' : (discovery.groupsScope.assigned === false ? 'not assigned' : 'not confirmed')}.
+                    {' '}Role mapping {discovery.groupsScope.requires ? 'requires' : 'does not require'} groups.
+                    {' '}{discovery.groupsScope.detail}
+                  </div>
                 )}
                 {discovery.summary && <div style={{ color: mutedTextColor }}>{discovery.summary}</div>}
               </div>

@@ -233,6 +233,7 @@ const FINGERPRINT_LABELS = Object.freeze({
   grafana_oidc_client_secret_set: 'Grafana OIDC client secret',
   grafana_oidc_admin_password_set: 'Grafana OIDC Keycloak admin password',
   grafana_oidc_retrieve_secret: 'Grafana OIDC secret retrieval',
+  grafana_oidc_attach_groups_scope: 'Grafana OIDC attach Keycloak groups scope',
   execution_identity: 'Credentials or other execution settings'
 });
 

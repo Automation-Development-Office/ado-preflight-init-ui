@@ -8,8 +8,11 @@ import assert from 'node:assert/strict';
 import {
   grafanaOidcConnectionFingerprint,
   grafanaOidcDiscoveryCredentials,
+  grafanaOidcAttachGroupsScope,
+  grafanaOidcGroupsScopeReport,
   grafanaOidcIdentityFields,
   grafanaOidcListedClients,
+  grafanaOidcRoleMappingRequiresGroups,
   grafanaOidcMissingDiscoveryFields,
   grafanaOidcMode,
   grafanaOidcNeedsSupportingRhbk,
@@ -231,6 +234,7 @@ test('discovery fingerprint changes when connection settings change and identity
   assert.equal(blob.includes(ADMIN), false);
   assert.equal(identity.grafana_oidc_client_secret_set, true);
   assert.equal(identity.grafana_oidc_admin_password_set, true);
+  assert.equal(identity.grafana_oidc_attach_groups_scope, false);
   const fingerprint = JSON.stringify(bootstrapExecutionFingerprint(grafanaOidcRun({ oidc: { client_secret: SECRET } })));
   assert.equal(fingerprint.includes(SECRET), false);
   assert.equal(fingerprint.includes(ADMIN), false);
@@ -246,6 +250,39 @@ test('Discover Clients reads the shared discovery client list, not a nested Graf
   assert.deepEqual(grafanaOidcListedClients({ extended: { clients: [{ clientId: 'wrong-place' }] } }), []);
 });
 
+test('Grafana OIDC attach groups scope stays off unless explicitly authorized', () => {
+  const state = grafanaOidcRun();
+  assert.equal(grafanaOidcAttachGroupsScope(state), false);
+  assert.equal(grafanaOidcRoleMappingRequiresGroups(state), true);
+  const missing = grafanaOidcGroupsScopeReport({
+    fields: [{ id: 'groups_scope', state: 'not_discovered', value: '', detail: 'Discovery does not attach it.' }]
+  }, state);
+  assert.equal(missing.assigned, false);
+  assert.equal(missing.requires, true);
+  state.component_config.grafana.oidc.attach_groups_scope = true;
+  assert.equal(grafanaOidcAttachGroupsScope(state), true);
+  assert.equal(grafanaOidcIdentityFields(state).grafana_oidc_attach_groups_scope, true);
+});
+
+test('manual Grafana OIDC does not require attach authorization or Keycloak admin password', () => {
+  const state = grafanaOidcRun({
+    rhbk: {},
+    oidc: {
+      enabled: true,
+      client_id: 'grafana-client',
+      client_secret: SECRET,
+      issuer: 'https://sso.corp.example.test/realms/corp',
+      issuer_manual: true,
+      keycloak_hostname: '',
+      admin_password: ''
+    }
+  });
+  delete state.component_config.rhbk;
+  assert.equal(grafanaOidcAttachGroupsScope(state), false);
+  assert.equal(validateGrafanaOidcConnection(state).length, 0);
+  assert.equal(grafanaOidcIdentityFields(state).grafana_oidc_attach_groups_scope, false);
+});
+
 test('OIDC-only Grafana maps the Day-2 playbook in AAP and Without AAP', () => {
   for (const aapEnabled of [true, false]) {
     const state = grafanaOidcRun({ aapEnabled });
@@ -253,6 +290,10 @@ test('OIDC-only Grafana maps the Day-2 playbook in AAP and Without AAP', () => {
     assert.equal(
       playbookAllowedForSelection('playbooks/grafana/ado-deploy-oidc-bootstrap.yml', state),
       true
+    );
+    assert.equal(
+      playbookAllowedForSelection('playbooks/grafana/ado-deploy-install-bootstrap.yml', state),
+      false
     );
     assert.equal(
       playbookAllowedForSelection('playbooks/rhbk/ado-deploy-and-configure-bootstrap.yml', state),

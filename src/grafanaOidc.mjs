@@ -309,6 +309,54 @@ export function grafanaOidcListedClients(result) {
   return Array.isArray(result?.clients) ? result.clients : [];
 }
 
+/** Grafana group-to-role mapping needs the groups claim unless scopes and role_map omit it. */
+export function grafanaOidcRoleMappingRequiresGroups(state) {
+  const oidc = grafanaOidcConfig(state);
+  const scopes = Array.isArray(oidc.scopes) ? oidc.scopes.map((item) => String(item || '').trim()) : [];
+  const roleMap = Array.isArray(oidc.role_map) ? oidc.role_map : [];
+  if (scopes.includes('groups')) return true;
+  if (roleMap.some((item) => String(item?.group || '').trim())) return true;
+  // Default Grafana OIDC always requests groups for role_map.
+  if (!scopes.length && !roleMap.length) return true;
+  return false;
+}
+
+/** Explicit Keycloak client change. Default off. Discovery never sets this. */
+export function grafanaOidcAttachGroupsScope(state) {
+  return grafanaOidcConfig(state).attach_groups_scope === true;
+}
+
+export function grafanaOidcGroupsScopeField(result) {
+  const fields = Array.isArray(result?.fields) ? result.fields : [];
+  return fields.find((field) => field.id === 'groups_scope') || null;
+}
+
+/**
+ * Read-only groups-scope report for the Grafana OIDC panel.
+ * Does not authorize a Keycloak change.
+ */
+export function grafanaOidcGroupsScopeReport(result, state) {
+  const field = grafanaOidcGroupsScopeField(result);
+  const requires = grafanaOidcRoleMappingRequiresGroups(state);
+  if (!field) {
+    return {
+      assigned: null,
+      requires,
+      state: 'not_checked',
+      detail: requires
+        ? 'Role mapping uses Keycloak groups. Discover a client to see whether the groups scope is assigned. Discovery does not change Keycloak.'
+        : 'Role mapping does not require the groups scope.'
+    };
+  }
+  const assigned = field.state === 'discovered' && field.value === 'assigned';
+  return {
+    assigned: field.state === 'discovered' || field.state === 'not_discovered' ? assigned : null,
+    requires,
+    state: field.state,
+    detail: field.detail || ''
+  };
+}
+
 /** UI-only fingerprint. Includes secrets so a password change clears Test Connection. */
 export function grafanaOidcConnectionFingerprint(state) {
   const s = resolveGrafanaOidcSettings(state);
@@ -459,7 +507,8 @@ export function grafanaOidcIdentityFields(state) {
       grafana_oidc_ca_set: false,
       grafana_oidc_client_secret_set: false,
       grafana_oidc_admin_password_set: false,
-      grafana_oidc_retrieve_secret: false
+      grafana_oidc_retrieve_secret: false,
+      grafana_oidc_attach_groups_scope: false
     };
   }
   const s = resolveGrafanaOidcSettings(state);
@@ -474,7 +523,8 @@ export function grafanaOidcIdentityFields(state) {
     grafana_oidc_ca_set: Boolean(s.caPem),
     grafana_oidc_client_secret_set: Boolean(s.clientSecret && s.clientSecret !== '[redacted]'),
     grafana_oidc_admin_password_set: Boolean(s.adminPassword && s.adminPassword !== '[redacted]'),
-    grafana_oidc_retrieve_secret: false
+    grafana_oidc_retrieve_secret: false,
+    grafana_oidc_attach_groups_scope: grafanaOidcAttachGroupsScope(state)
   };
 }
 

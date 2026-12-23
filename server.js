@@ -3736,6 +3736,9 @@ function normalizePreflightPayload(input) {
     if (!data.component_config.grafana.oidc || typeof data.component_config.grafana.oidc !== 'object') {
       data.component_config.grafana.oidc = { enabled: false };
     }
+    if (data.component_config.grafana.oidc.attach_groups_scope !== true) {
+      data.component_config.grafana.oidc.attach_groups_scope = false;
+    }
   }
 
   if (data.component_config && data.component_config.gitlab && typeof data.component_config.gitlab === 'object') {

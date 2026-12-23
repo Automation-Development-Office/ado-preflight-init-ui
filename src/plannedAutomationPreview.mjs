@@ -6,9 +6,18 @@
 
 import { buildRhbkExecutionPlan } from './rhbkExecutionPlan.mjs';
 import {
+  GRAFANA_OPTION_PLAYBOOK,
+  GRAFANA_ORCHESTRATE_PLAYBOOK,
   RHBK_ORCHESTRATE_PLAYBOOK,
+  grafanaSelectedOptionsList,
+  grafanaUsesStandaloneOrchestrator,
   rhbkUsesStandaloneOrchestrator
 } from './playbookRunnerMapping.mjs';
+import {
+  grafanaOidcAttachGroupsScope,
+  grafanaOidcRequested,
+  grafanaOidcRoleMappingRequiresGroups
+} from './grafanaOidc.mjs';
 
 function list(value) {
   return Array.isArray(value) ? value.filter(Boolean) : [];
@@ -85,6 +94,29 @@ export function expectedPlaybooksForRhbkAndOauthSelection(data = {}) {
   (plan.steps || []).forEach((step) => push(step.playbook));
   if (rhbkUsesStandaloneOrchestrator(data)) {
     push(RHBK_ORCHESTRATE_PLAYBOOK);
+  }
+  return paths;
+}
+
+/**
+ * Playbook paths the generated plan must contain for the current Grafana selection.
+ * Using AAP: selected child playbooks (Controller workflow runs the matching JTs).
+ * Without AAP: those children plus the orchestration parent that imports them.
+ */
+export function expectedPlaybooksForGrafanaSelection(data = {}) {
+  const paths = [];
+  const seen = new Set();
+  const push = (path) => {
+    const n = String(path || '').trim();
+    if (!n || seen.has(n)) return;
+    seen.add(n);
+    paths.push(n);
+  };
+  grafanaSelectedOptionsList(data).forEach((option) => {
+    if (GRAFANA_OPTION_PLAYBOOK[option]) push(GRAFANA_OPTION_PLAYBOOK[option]);
+  });
+  if (grafanaUsesStandaloneOrchestrator(data)) {
+    push(GRAFANA_ORCHESTRATE_PLAYBOOK);
   }
   return paths;
 }
@@ -223,6 +255,21 @@ export function plannedItemSettings(id, data = {}) {
       Drivers: drivers.length ? drivers.join(', ') : 'none enabled'
     };
   }
+  if (id === 'grafana') {
+    const settings = {
+      'API host': redactLeaf('api_host', ocp.api_host),
+      Environment: data.environment || data.env || '(empty)'
+    };
+    if (grafanaOidcRequested(data)) {
+      settings['Grafana OIDC groups mapping'] = grafanaOidcRoleMappingRequiresGroups(data)
+        ? 'required'
+        : 'not required';
+      settings['Attach Keycloak groups scope'] = grafanaOidcAttachGroupsScope(data)
+        ? 'authorized — Grafana OIDC may attach the existing realm groups scope to the selected client'
+        : 'not authorized — Keycloak clients stay unchanged';
+    }
+    return settings;
+  }
   return {
     'API host': redactLeaf('api_host', ocp.api_host),
     Environment: data.environment || data.env || '(empty)'
@@ -286,6 +333,11 @@ export function buildPlannedItemPreviewText({
   lines.push('Side effects / notes:');
   if (item.id === 'nfs_csi' && truthy(data.openshift?.nfs_create_test_pvc)) {
     lines.push('  - Optional test PVC validation may fail if a same-named PVC already exists with a different StorageClass (immutable spec).');
+  }
+  if (item.id === 'grafana' && grafanaOidcRequested(data)) {
+    lines.push(grafanaOidcAttachGroupsScope(data)
+      ? '  - Grafana OIDC is authorized to attach the existing realm groups client scope to the selected Keycloak client if it is missing.'
+      : '  - Grafana OIDC will not change the selected Keycloak client. Group-based authorization stays enabled; the client must already allow groups.');
   }
   if (phase.runsDuringBootstrap) {
     lines.push('  - Target OpenShift API will be contacted when you click Run Bootstrap.');

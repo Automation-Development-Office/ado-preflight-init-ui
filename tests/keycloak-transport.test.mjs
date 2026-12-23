@@ -147,6 +147,7 @@ test('paths: the approved list, including the legacy /auth context', () => {
   assert.ok(ok('/admin/realms/lab/clients/abc-123/client-secret'));
   assert.ok(ok('/admin/realms/lab/clients/abc-123/protocol-mappers/models'));
   assert.ok(ok('/admin/realms/lab/clients/abc-123/default-client-scopes'));
+  assert.ok(ok('/admin/realms/lab/clients/abc-123/optional-client-scopes'));
   assert.ok(ok('/admin/realms/lab/client-scopes/abc-123/protocol-mappers/models'));
   assert.ok(ok('/admin/realms/lab/groups?briefRepresentation=true&first=0&max=500'));
   assert.ok(ok('/admin/realms/lab/components?type=org.keycloak.storage.UserStorageProvider'));

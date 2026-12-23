@@ -1371,6 +1371,9 @@ function syncGrafanaOidcFromRhbk(source, { force = false } = {}) {
   if (!String(oidc.default_role || '').trim()) {
     oidc.default_role = 'Viewer';
   }
+  if (oidc.attach_groups_scope !== true) {
+    oidc.attach_groups_scope = false;
+  }
   // Do not auto-check RHBK client / client_scopes here — those are explicit RHBK options.
   return copy;
 }
@@ -2262,7 +2265,8 @@ const defaults = {
         client_secret: '',
         issuer: '',
         fetch_secret_from_rhbk: true,
-        client_secret_manual: false
+        client_secret_manual: false,
+        attach_groups_scope: false
       },
       alerts_enabled: false,
       standalone_hostname: '',

@@ -21,7 +21,7 @@ Deploys Grafana on OpenShift with the Grafana Operator, or on a RHEL host, and c
 
 ## Purpose
 
-Select **Grafana** to deploy Grafana through ADO. On OpenShift the `grafana_install` role uses the Grafana Operator with persistent storage, admin credentials, an OpenShift Route, optional Keycloak OIDC, and either embedded SQLite or PostgreSQL. On RHEL the `install_grafana` role installs it on the host.
+Select **Grafana** to deploy Grafana through ADO. On OpenShift the `grafana_install` role uses the Grafana Operator with PVC `grafana-pvc` mounted at `/var/lib/grafana`, admin credentials, an OpenShift Route, optional Keycloak OIDC, and either embedded SQLite or PostgreSQL. On RHEL the `install_grafana` role installs it on the host.
 
 Datasources, folders, dashboards, and alerts are separate job templates so you can run only what you need.
 
@@ -102,6 +102,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.grafana.oidc.issuer` | — |
 | `component_config.grafana.oidc.fetch_secret_from_rhbk` | `true` |
 | `component_config.grafana.oidc.client_secret_manual` | `false` |
+| `component_config.grafana.oidc.attach_groups_scope` | `false` |
 | `component_config.grafana.alerts_enabled` | `false` |
 | `component_config.grafana.standalone_tls_crt` | — (secret; never shown) |
 | `component_config.grafana.standalone_tls_key` | — (secret; never shown) |
@@ -210,7 +211,8 @@ Roles used (collection 2.1.4): `grafana_create_datasource`, `grafana_install`, `
 
 - **Attention Needed** — open the missing field from the badge list.
 - OIDC fails with an empty realm or hostname — the play stops and prints the effective hostname, realm, and client ID before contacting Keycloak. See [Grafana OIDC inherit fields](../troubleshooting/grafana-oidc-inherit-fields.md).
-- Grafana **OIDC Auth** can **Test Connection** and **Discover Clients** against the Keycloak URL and realm on the form. **Discover Clients** lists clients and does not read secrets. **Use Client** reads that client’s existing secret and fills the client ID, secret and complete realm issuer. Pasted client ID, secret and issuer still work without discovery. Preflight does not create or change the Keycloak client.
+- Grafana **OIDC Auth** can **Test Connection** and **Discover Clients** against the Keycloak URL and realm on the form. **Discover Clients** lists clients and does not read secrets. **Use Client** reads that client’s existing secret and fills the client ID, secret and complete realm issuer. Discovery also reports whether the selected client already has the `groups` client scope and whether role mapping requires it. Discovery does not change Keycloak. **Attach the existing realm groups client scope** is off by default. Tick it only to authorize Grafana OIDC to attach that scope. Without authorization, Grafana OIDC leaves the client unchanged and stops with guidance if it can inspect the client and groups is missing. Pasted client ID, secret and issuer still work without discovery or Keycloak administrator credentials when the client already allows groups. Preflight does not create the Keycloak client. Grafana OIDC requests the `groups` scope for group-to-role mapping.
+- Empty dashboards or datasources after a Grafana restart — confirm Deployment volume `grafana-data` uses PVC `grafana-pvc`, not `emptyDir`. See [Grafana persistent storage](../troubleshooting/grafana-persistent-storage.md).
 - Generate credential gate blocks `vars_grafana.yml` — nested Grafana secrets must be vault references. See [Grafana generate credential gate](../troubleshooting/grafana-vars-plaintext-secrets.md).
 - PostgreSQL problems — [Grafana PostgreSQL](../troubleshooting/grafana-postgres.md).
 - Namespace stuck terminating — [Grafana absent namespace stuck](../troubleshooting/grafana-absent-namespace-stuck.md).

@@ -185,6 +185,78 @@ export function rhbkUsesStandaloneOrchestrator(data = {}) {
   return data?.aap?.enabled === false && rhbkSelectedOptionsList(data).length > 0;
 }
 
+/** Without AAP parent — Contoller uses ADO | Grafana Workflow instead. */
+export const GRAFANA_ORCHESTRATE_PLAYBOOK =
+  'playbooks/grafana/ado-grafana-orchestrate-bootstrap.yml';
+
+export const GRAFANA_LEGACY_BOOTSTRAP_PLAYBOOK =
+  'playbooks/grafana/ado-deploy-bootstrap.yml';
+
+export const GRAFANA_OPTION_PLAYBOOK = Object.freeze({
+  install: 'playbooks/grafana/ado-deploy-install-bootstrap.yml',
+  standalone: 'playbooks/grafana/ado-install-grafana-standalone-bootstrap.yml',
+  oidc: 'playbooks/grafana/ado-deploy-oidc-bootstrap.yml',
+  email: 'playbooks/grafana/ado-deploy-email-bootstrap.yml',
+  datasources: 'playbooks/grafana/ado-deploy-datasource-bootstrap.yml',
+  folders: 'playbooks/grafana/ado-deploy-folders-bootstrap.yml',
+  dashboards: 'playbooks/grafana/ado-deploy-dashboards-bootstrap.yml',
+  alerts: 'playbooks/grafana/ado-deploy-alerts-bootstrap.yml',
+  alternate_route: 'playbooks/grafana/ado-create-custom-route.yml'
+});
+
+function grafanaAppSelected(data = {}) {
+  const apps = openshiftApps(data);
+  const rhel = Array.isArray(data.component_apps?.rhel)
+    ? data.component_apps.rhel.map(String)
+    : [];
+  const components = Array.isArray(data.components) ? data.components.map(String) : [];
+  return apps.includes('grafana') || rhel.includes('grafana') || components.includes('grafana');
+}
+
+export function grafanaOptionsExplicitlySet(data = {}) {
+  const root = data?.component_options;
+  if (!root || typeof root !== 'object') return false;
+  return Object.prototype.hasOwnProperty.call(root, 'grafana')
+    && Array.isArray(root.grafana);
+}
+
+/**
+ * Authoritative Step 4 Grafana operations for this run.
+ * - Explicit nonempty array → those options only
+ * - Explicit empty array → no authorized operations (never invent Install)
+ * - Missing selection (legacy) → Install only
+ */
+export function grafanaSelectedOptionsList(data = {}) {
+  if (!grafanaAppSelected(data)) return [];
+  if (grafanaOptionsExplicitlySet(data)) {
+    return data.component_options.grafana.map(String).filter(Boolean);
+  }
+  return ['install'];
+}
+
+function isGrafanaOrchestratePlaybook(playbookPath) {
+  return normPath(playbookPath).includes('/grafana/ado-grafana-orchestrate-bootstrap');
+}
+
+function isGrafanaLegacyBootstrapPlaybook(playbookPath) {
+  return normPath(playbookPath).endsWith('/grafana/ado-deploy-bootstrap.yml')
+    || normPath(playbookPath) === GRAFANA_LEGACY_BOOTSTRAP_PLAYBOOK;
+}
+
+function isGrafanaChildRunnablePlaybook(playbookPath) {
+  const path = normPath(playbookPath);
+  if (!path.includes('/grafana/')) return false;
+  if (isGrafanaOrchestratePlaybook(path) || isGrafanaLegacyBootstrapPlaybook(path)) {
+    return false;
+  }
+  return Object.values(GRAFANA_OPTION_PLAYBOOK).includes(path);
+}
+
+/** Without AAP uses the parent orchestrator; Using AAP uses Contoller Workflow. */
+export function grafanaUsesStandaloneOrchestrator(data = {}) {
+  return data?.aap?.enabled === false && grafanaSelectedOptionsList(data).length > 0;
+}
+
 const APP_OPTION_PLAN_COMPONENTS = Object.freeze({
   grafana: {
     install: ['grafana'],
@@ -250,6 +322,13 @@ export function selectionPlanComponentSet(data = {}) {
       pushAll(set, RHBK_OPTION_PLAN_COMPONENTS[opt]);
       set.add(opt);
     });
+  }
+
+  if (grafanaAppSelected(data)) {
+    const grafanaAuthorized = grafanaSelectedOptionsList(data);
+    if (grafanaAuthorized.length > 0) {
+      set.add('grafana_orchestrate');
+    }
   }
 
   Object.entries(APP_OPTION_PLAN_COMPONENTS).forEach(([app, optionMap]) => {
@@ -400,6 +479,22 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
       || selected.has('rhbk_mapper')
       || selected.has('rhbk_client_mappers');
   }
+
+  if (isGrafanaOrchestratePlaybook(path) || component === 'grafana_orchestrate') {
+    return grafanaSelectedOptionsList(data).length > 0;
+  }
+  if (isGrafanaLegacyBootstrapPlaybook(path)) {
+    // Legacy CLI full-stack playbook stays available, never auto-authorized
+    // as a substitute for a selected Day-2 option.
+    return grafanaAppSelected(data);
+  }
+  const grafanaOptions = grafanaSelectedOptionsList(data);
+  for (const [option, playbook] of Object.entries(GRAFANA_OPTION_PLAYBOOK)) {
+    if (path === playbook || path.endsWith(`/${playbook.split('/').pop()}`)) {
+      return grafanaOptions.includes(option);
+    }
+  }
+
   return selected.has(component) || opts.includes(component);
 }
 
@@ -417,6 +512,7 @@ export function filterPlanStepsForSelection(plan, data = {}) {
         // enable-realm is redundant when manage-realm is selected (manage enables).
         const isEnableRealm = path.includes('ado-enable-realm');
         const useOrchestrator = rhbkUsesStandaloneOrchestrator(data);
+        const useGrafanaOrchestrator = grafanaUsesStandaloneOrchestrator(data);
         let recommended = step.recommended !== false && step.available !== false;
         let reason = step.reason || '';
         if (isEnableRealm) {
@@ -437,6 +533,25 @@ export function filterPlanStepsForSelection(plan, data = {}) {
           // Keep children available for Day 2 / CLI; do not auto-run beside parent.
           recommended = false;
           reason = 'Included when the RHBK orchestration playbook runs selected '
+            + 'operations. Available here for independent Day 2 execution.';
+        } else if (isGrafanaOrchestratePlaybook(path)) {
+          if (useGrafanaOrchestrator) {
+            recommended = true;
+            reason = 'Without AAP: Grafana orchestration playbook imports selected child '
+              + 'playbooks (same children Contoller JTs run).';
+          } else {
+            recommended = false;
+            reason = 'Using AAP: Contoller ADO | Grafana Workflow runs selected job '
+              + 'templates. This playbook is for Without AAP / CLI orchestration.';
+          }
+        } else if (isGrafanaLegacyBootstrapPlaybook(path)) {
+          recommended = false;
+          reason = 'Legacy CLI full-stack playbook. It reinstalls Grafana and runs '
+            + 'content steps that were not selected. Prefer the Grafana orchestration '
+            + 'playbook or a single Day-2 child.';
+        } else if (useGrafanaOrchestrator && isGrafanaChildRunnablePlaybook(path)) {
+          recommended = false;
+          reason = 'Included when the Grafana orchestration playbook runs selected '
             + 'operations. Available here for independent Day 2 execution.';
         }
         return {
@@ -477,6 +592,7 @@ export function filterPlanStepsForSelection(plan, data = {}) {
  * Without AAP prefers the orchestration parent; children stay for Day 2.
  */
 const RHBK_OAUTH_RECOMMENDED_ORDER = [
+  'ado-grafana-orchestrate-bootstrap.yml',
   'ado-rhbk-orchestrate-bootstrap.yml',
   'ado-deploy-and-configure-bootstrap.yml',
   'ado-manage-realm-bootstrap.yml',
@@ -563,6 +679,30 @@ export function validatePlaybookSelectionMatch({
     }
   }
 
+  const selectedPaths = selected.map((id) => normPath(byId[id]?.playbook || id));
+  const grafanaOrch = selectedPaths.some((path) => isGrafanaOrchestratePlaybook(path));
+  const grafanaLegacy = selectedPaths.some((path) => isGrafanaLegacyBootstrapPlaybook(path));
+  const grafanaChildren = selectedPaths.filter((path) => isGrafanaChildRunnablePlaybook(path));
+  if (grafanaOrch && (grafanaLegacy || grafanaChildren.length)) {
+    return {
+      ok: false,
+      error:
+        'Grafana orchestration already imports the selected child playbooks. '
+        + 'Uncheck the orchestration playbook to run a Day-2 child by itself, '
+        + 'or uncheck the children so each selected operation runs once.',
+      intent
+    };
+  }
+  if (grafanaLegacy && grafanaChildren.length) {
+    return {
+      ok: false,
+      error:
+        'The legacy Grafana full-stack playbook already runs install and content steps. '
+        + 'Do not also select independent Grafana child playbooks.',
+      intent
+    };
+  }
+
   if (mismatches.length) {
     return {
       ok: false,
@@ -623,6 +763,29 @@ export const RHBK_CHILD_PLAY_MARKERS = Object.freeze([
   { option: 'client_mappers', re: /application token mapper|client protocol mapper|token mapper/i, label: 'Configure application token mappers' },
   { option: 'client', re: /Manage RHBK client|Deploy RHBK Client/i, label: 'Configure client' }
 ]);
+
+/**
+ * Without AAP dispatch plan for Grafana: parent once, or a single Day-2 child when
+ * the operator explicitly selected only that child step (not the parent).
+ */
+export function buildGrafanaStandaloneDispatchPlan(plan, data = {}) {
+  const recommended = recommendedStepsForSelection(plan, data);
+  const options = grafanaSelectedOptionsList(data);
+  const parent = recommended.find((id) => isGrafanaOrchestratePlaybook(id));
+  const children = recommended.filter((id) => isGrafanaChildRunnablePlaybook(id));
+  return {
+    mode: data?.aap?.enabled === false ? 'without_aap' : 'using_aap',
+    options,
+    dispatchedStepIds: recommended.filter((id) => {
+      const path = normPath(id);
+      return isGrafanaOrchestratePlaybook(path) || isGrafanaChildRunnablePlaybook(path);
+    }),
+    parentPlaybook: parent || null,
+    directChildPlaybooks: children,
+    parentOnce: Boolean(parent),
+    noDuplicateChildren: Boolean(parent) && children.length === 0
+  };
+}
 
 /**
  * Without AAP dispatch plan for RHBK: parent once, or a single Day-2 child when

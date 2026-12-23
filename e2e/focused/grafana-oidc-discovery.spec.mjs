@@ -112,6 +112,9 @@ test.beforeAll(async () => {
       if (pathname === `/admin/realms/${REALM}/clients/c0ffee00-aaaa-bbbb-cccc-444455556666/default-client-scopes`) {
         return send(200, []);
       }
+      if (pathname === `/admin/realms/${REALM}/clients/c0ffee00-aaaa-bbbb-cccc-444455556666/optional-client-scopes`) {
+        return send(200, []);
+      }
       if (pathname === `/admin/realms/${REALM}/groups`) {
         return send(200, []);
       }
@@ -241,10 +244,14 @@ test('Grafana OIDC inherits saved Keycloak without selecting RHBK and discovers 
   await expect(page.getByTestId('grafana-oidc-issuer')).toHaveValue(`https://127.0.0.1:${keycloakPort}/realms/${REALM}`);
   await expect(page.getByTestId('grafana-oidc-client-secret')).toHaveValue(CLIENT_SECRET, { timeout: 20_000 });
   await expect(page.getByTestId('grafana-oidc-redirect-check')).toHaveAttribute('data-status', 'pass');
+  await expect(page.getByTestId('grafana-oidc-groups-scope')).toHaveAttribute('data-assigned', 'no');
+  await expect(page.getByTestId('grafana-oidc-groups-scope')).toContainText(/requires groups/i);
+  await expect(page.getByTestId('grafana-oidc-attach-groups-scope')).not.toBeChecked();
   await expect(page.getByTestId('grafana-oidc-discovery-result')).not.toContainText(CLIENT_SECRET);
   await expect(page.getByTestId('grafana-oidc-discovery-result')).not.toContainText(ADMIN_PASSWORD);
   expect(requests.some((row) => row.method === 'GET' && row.url.includes('/client-secret'))).toBe(true);
   expect(requests.some((row) => row.method !== 'GET' && row.method !== 'POST' && row.url.includes('/admin/'))).toBe(false);
+  expect(requests.some((row) => row.method === 'PUT' || row.method === 'PATCH')).toBe(false);
 
   await page.getByTestId('grafana-oidc-client-id').fill('grafana-client-changed');
   await expect(page.getByTestId('grafana-oidc-discovery-result')).toHaveCount(0);
@@ -312,4 +319,5 @@ test('manual Grafana OIDC keeps paste fields without requiring discovery', async
   await expect(page.getByTestId('grafana-oidc-discover-clients')).toBeVisible();
   await expect(page.getByTestId('grafana-oidc-issuer')).toHaveValue('https://sso.corp.example.test/realms/corp');
   await expect(page.getByTestId('grafana-oidc-client-secret')).toHaveValue('pasted-secret');
+  await expect(page.getByTestId('grafana-oidc-attach-groups-scope')).not.toBeChecked();
 });

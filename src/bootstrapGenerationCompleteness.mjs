@@ -7,6 +7,7 @@
 import { buildPlannedAutomationSummary } from './plannedAutomation.mjs';
 import {
   expectedPlaybookForPlannedId,
+  expectedPlaybooksForGrafanaSelection,
   expectedPlaybooksForRhbkAndOauthSelection
 } from './plannedAutomationPreview.mjs';
 import { playbookAllowedForSelection } from './playbookRunnerMapping.mjs';
@@ -79,6 +80,7 @@ export function expectedPlaybooksForSelection(data = {}) {
   }
 
   expectedPlaybooksForRhbkAndOauthSelection(data).forEach(push);
+  expectedPlaybooksForGrafanaSelection(data).forEach(push);
 
   return expected;
 }
