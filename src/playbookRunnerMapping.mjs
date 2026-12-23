@@ -204,6 +204,28 @@ export const GRAFANA_OPTION_PLAYBOOK = Object.freeze({
   alternate_route: 'playbooks/grafana/ado-create-custom-route.yml'
 });
 
+/** Step 4 Grafana operation names shown in Preflight. */
+export const GRAFANA_OPTION_LABELS = Object.freeze({
+  install: 'Install Grafana',
+  standalone: 'Install Grafana Standalone',
+  oidc: 'Configure OIDC',
+  email: 'Configure Email',
+  datasources: 'Configure Datasources',
+  folders: 'Configure Folders',
+  dashboards: 'Configure Dashboards',
+  alerts: 'Configure Alerts',
+  alternate_route: 'Deploy Grafana Alternate Route'
+});
+
+export function grafanaOptionDisplayLabel(option) {
+  const key = String(option || '');
+  return GRAFANA_OPTION_LABELS[key] || key;
+}
+
+export function grafanaSelectedOperationLabels(data = {}) {
+  return grafanaSelectedOptionsList(data).map((option) => grafanaOptionDisplayLabel(option));
+}
+
 function grafanaAppSelected(data = {}) {
   const apps = openshiftApps(data);
   const rhel = Array.isArray(data.component_apps?.rhel)
@@ -484,9 +506,8 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
     return grafanaSelectedOptionsList(data).length > 0;
   }
   if (isGrafanaLegacyBootstrapPlaybook(path)) {
-    // Legacy CLI full-stack playbook stays available, never auto-authorized
-    // as a substitute for a selected Day-2 option.
-    return grafanaAppSelected(data);
+    // Collection CLI may still run this file. Preflight never offers it.
+    return false;
   }
   const grafanaOptions = grafanaSelectedOptionsList(data);
   for (const [option, playbook] of Object.entries(GRAFANA_OPTION_PLAYBOOK)) {
@@ -537,28 +558,39 @@ export function filterPlanStepsForSelection(plan, data = {}) {
         } else if (isGrafanaOrchestratePlaybook(path)) {
           if (useGrafanaOrchestrator) {
             recommended = true;
-            reason = 'Without AAP: Grafana orchestration playbook imports selected child '
-              + 'playbooks (same children Contoller JTs run).';
+            reason = 'Runs the Grafana operations selected in Step 4.';
           } else {
             recommended = false;
-            reason = 'Using AAP: Contoller ADO | Grafana Workflow runs selected job '
-              + 'templates. This playbook is for Without AAP / CLI orchestration.';
+            reason = 'Using AAP runs the selected Grafana operations as job templates.';
           }
         } else if (isGrafanaLegacyBootstrapPlaybook(path)) {
           recommended = false;
-          reason = 'Legacy CLI full-stack playbook. It reinstalls Grafana and runs '
-            + 'content steps that were not selected. Prefer the Grafana orchestration '
-            + 'playbook or a single Day-2 child.';
+          reason = 'This Grafana playbook is not part of the Preflight run.';
         } else if (useGrafanaOrchestrator && isGrafanaChildRunnablePlaybook(path)) {
           recommended = false;
-          reason = 'Included when the Grafana orchestration playbook runs selected '
-            + 'operations. Available here for independent Day 2 execution.';
+          reason = 'Runs with the selected Grafana operations. Available here to run '
+            + 'this operation by itself.';
         }
+        let title = step.title;
+        if (isGrafanaOrchestratePlaybook(path)) {
+          const labels = grafanaSelectedOperationLabels(data);
+          title = labels.length ? labels.join(', ') : 'Grafana';
+        } else {
+          for (const [option, playbook] of Object.entries(GRAFANA_OPTION_PLAYBOOK)) {
+            if (path === playbook || path.endsWith(`/${playbook.split('/').pop()}`)) {
+              title = grafanaOptionDisplayLabel(option);
+              break;
+            }
+          }
+        }
+        const hideFromPreflight = isGrafanaLegacyBootstrapPlaybook(path)
+          || (isGrafanaOrchestratePlaybook(path) && !useGrafanaOrchestrator);
         return {
           ...step,
-          available: step.available !== false,
-          selectionMatch: true,
-          recommended,
+          title,
+          available: hideFromPreflight ? false : step.available !== false,
+          selectionMatch: hideFromPreflight ? false : true,
+          recommended: hideFromPreflight ? false : recommended,
           reason
         };
       }
@@ -683,22 +715,34 @@ export function validatePlaybookSelectionMatch({
   const grafanaOrch = selectedPaths.some((path) => isGrafanaOrchestratePlaybook(path));
   const grafanaLegacy = selectedPaths.some((path) => isGrafanaLegacyBootstrapPlaybook(path));
   const grafanaChildren = selectedPaths.filter((path) => isGrafanaChildRunnablePlaybook(path));
-  if (grafanaOrch && (grafanaLegacy || grafanaChildren.length)) {
+  if (grafanaLegacy) {
     return {
       ok: false,
       error:
-        'Grafana orchestration already imports the selected child playbooks. '
-        + 'Uncheck the orchestration playbook to run a Day-2 child by itself, '
-        + 'or uncheck the children so each selected operation runs once.',
+        'That Grafana playbook is not part of this Preflight run. '
+        + 'Select the Grafana operations from Step 4.',
       intent
     };
   }
-  if (grafanaLegacy && grafanaChildren.length) {
+  if (grafanaOrch && grafanaChildren.length) {
     return {
       ok: false,
       error:
-        'The legacy Grafana full-stack playbook already runs install and content steps. '
-        + 'Do not also select independent Grafana child playbooks.',
+        'The selected Grafana operations already run together. '
+        + 'Uncheck the combined Grafana run to run one operation by itself, '
+        + 'or uncheck the extra Grafana steps so each operation runs once.',
+      intent
+    };
+  }
+  const rhbkOrch = selectedPaths.some((path) => isRhbkOrchestratePlaybook(path));
+  const rhbkChildren = selectedPaths.filter((path) => isRhbkChildRunnablePlaybook(path));
+  if (rhbkOrch && rhbkChildren.length) {
+    return {
+      ok: false,
+      error:
+        'The selected RHBK operations already run together. '
+        + 'Uncheck the combined RHBK run to run one operation by itself, '
+        + 'or uncheck the extra RHBK steps so each operation runs once.',
       intent
     };
   }
@@ -881,6 +925,7 @@ export function describePlaybookRunOutcome({
   const ranIngress = paths.some((p) => p.endsWith('ado-update-default-ingress-cert-bootstrap.yml'));
   const ranDeploy = paths.some((p) => p.includes('/cert-manager/') && p.endsWith('ado-deploy-and-configure-bootstrap.yml'));
   const ranRhbkOrch = paths.some((p) => isRhbkOrchestratePlaybook(p));
+  const ranGrafanaOps = paths.some((p) => isGrafanaOrchestratePlaybook(p));
   const ok = exitCode === 0 || exitCode === '0';
 
   if (ranRhbkOrch) {
@@ -912,6 +957,26 @@ export function describePlaybookRunOutcome({
         + (unauthorized.length
           ? `\nUnexpected plays (should not run): ${unauthorized.join('; ')}`
           : '')
+    };
+  }
+
+  if (ranGrafanaOps) {
+    const labels = grafanaSelectedOperationLabels(data);
+    if (!ok) {
+      return {
+        status: 'failed',
+        componentDeployed: false,
+        message:
+          'Grafana did not finish. Selected operations: '
+          + (labels.join(', ') || '(none)')
+      };
+    }
+    return {
+      status: 'complete',
+      componentDeployed: true,
+      message:
+        'Grafana finished the selected operations: '
+        + (labels.join(', ') || '(none)')
     };
   }
 

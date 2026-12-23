@@ -2,7 +2,7 @@
 id: grafana-persistent-storage
 component: grafana
 status: source-fixed
-keywords: grafana emptyDir, grafana-pvc, grafana persistent storage, grafana lost dashboards, grafana lost datasources, grafana sqlite, grafana restricted-v2, grafana ingress enabled, grafana oidc groups scope, grafana invalid_scope
+keywords: grafana emptyDir, grafana-pvc, grafana persistent storage, grafana lost dashboards, grafana lost datasources, grafana sqlite, grafana sqlite migration, grafana restricted-v2, grafana ingress enabled, grafana oidc groups scope, grafana invalid_scope
 ---
 
 # Grafana PVC was Bound but Grafana used emptyDir
@@ -37,14 +37,19 @@ ADO now:
 - Overrides CR volume `grafana-data` to `persistentVolumeClaim.claimName: grafana-pvc`
 - Uses Recreate so the ReadWriteOnce claim can remount after a restart
 - Reuses a compatible existing PVC and refuses an incompatible one
-- Never deletes `grafana-pvc` and never copies leftover `emptyDir` files onto the PVC
+- Never deletes `grafana-pvc`
+- Reconciles an existing Grafana install instead of treating it as an error
+- Waits through a Grafana restart before inspecting storage
+- If emptyDir has no data, remounts `grafana-data` onto `grafana-pvc`
+- If emptyDir has data, including SQLite and WAL files, copies that data onto the PVC, verifies it, remounts Grafana, and waits for `/api/health`
+- Resumes an interrupted copy from a marker on the PVC
+- Does not overwrite unrelated PVC contents
 - Keeps PostgreSQL on `grafana-postgres`; SQLite uses the Grafana data PVC
 - Stops setting `spec.ingress.enabled` and keeps the ADO OpenShift Route
 - Leaves Grafana on `restricted-v2` unless `grafana_install_grant_elevated_scc` is true
 - Keeps requesting `groups`. Discovery reports whether that client scope is assigned. Attach happens only when `oidc.attach_groups_scope` is true
-- Before remounting emptyDir to `grafana-pvc`, inspects `grafana.db` and stops with migration guidance when SQLite data is present
 
-If an older Grafana still has its only copy of `grafana.db` on `emptyDir`, copy `/var/lib/grafana` onto `grafana-pvc` before remounting. ADO does not perform that copy and does not remount while those files remain.
+Manual copy of `/var/lib/grafana` is not the normal workflow. ADO performs that migration. It stops only when it cannot preserve the data safely, the PVC is incompatible, or verification fails.
 
 Existing live SCC RoleBindings and leftover Route `grafana-alt` are not removed by this source change.
 
@@ -59,10 +64,11 @@ oc get pod -n grafana -l app=grafana -o jsonpath='{.items[0].metadata.annotation
 
 ## Verification
 
-Source tests assert the generated Grafana CR mounts `grafana-pvc` at `grafana-data`, omits `spec.ingress.enabled`, keeps the `groups` scope, requires explicit attach authorization, and inspects emptyDir SQLite before remount. Runtime verification needs one ADO and Preflight rebuild, then a Grafana install that creates a marker datasource and dashboard, replaces the Grafana pod through OIDC, and confirms those objects remain.
+Source tests assert the generated Grafana CR mounts `grafana-pvc` at `grafana-data`, omits `spec.ingress.enabled`, keeps the `groups` scope, requires explicit attach authorization, remounts emptyDir, and migrates SQLite when present. Runtime verification needs one ADO and Preflight rebuild, then a Grafana install that creates a marker datasource and dashboard, replaces the Grafana pod through OIDC, and confirms those objects remain. Also rerun Install Grafana against an existing healthy instance and against an emptyDir instance.
 
 ## Sources
 
 - `ado/roles/grafana_install/tasks/install-grafana-operator.yml`
 - `ado/roles/grafana_install/tasks/ensure-grafana-persistence.yml`
+- `ado/roles/grafana_install/tasks/migrate-grafana-emptydir.yml`
 - `ado/roles/grafana_install/tasks/ensure-grafana-oidc-groups-scope.yml`

@@ -22,7 +22,10 @@ import {
   recommendedStepsForSelection,
   validatePlaybookSelectionMatch
 } from '../src/playbookRunnerMapping.mjs';
-import { expectedPlaybooksForSelection } from '../src/bootstrapGenerationCompleteness.mjs';
+import {
+  assessBootstrapGenerationCompleteness,
+  expectedPlaybooksForSelection
+} from '../src/bootstrapGenerationCompleteness.mjs';
 
 const LIVE_OPTIONS = ['install', 'dashboards', 'datasources', 'oidc'];
 
@@ -88,7 +91,7 @@ test('unselected Grafana email, folders, alerts, and alternate route stay unauth
   }
   assert.equal(playbookAllowedForSelection(GRAFANA_OPTION_PLAYBOOK.oidc, data), true);
   assert.equal(playbookAllowedForSelection(GRAFANA_OPTION_PLAYBOOK.dashboards, data), true);
-  assert.equal(playbookAllowedForSelection(GRAFANA_LEGACY_BOOTSTRAP_PLAYBOOK, data), true);
+  assert.equal(playbookAllowedForSelection(GRAFANA_LEGACY_BOOTSTRAP_PLAYBOOK, data), false);
 });
 
 test('OIDC-only Day-2 does not authorize Grafana install', () => {
@@ -169,11 +172,28 @@ test('generation completeness expects Grafana children and the Without AAP paren
   assert.ok(usingAap.includes(GRAFANA_OPTION_PLAYBOOK.dashboards));
 });
 
-test('legacy Grafana bootstrap is available and not auto-recommended', () => {
+test('legacy Grafana bootstrap is hidden from Preflight and never authorized', () => {
   const filtered = filterPlanStepsForSelection(grafanaPlan(), grafanaData());
   const legacy = filtered.steps.find((step) => step.playbook === GRAFANA_LEGACY_BOOTSTRAP_PLAYBOOK);
-  assert.equal(legacy.available, true);
+  assert.equal(legacy.available, false);
   assert.equal(legacy.recommended, false);
+  assert.equal(legacy.selectionMatch, false);
+  const parent = filtered.steps.find((step) => step.playbook === GRAFANA_ORCHESTRATE_PLAYBOOK);
+  assert.equal(parent.title, 'Install Grafana, Configure Dashboards, Configure Datasources, Configure OIDC');
+  assert.doesNotMatch(parent.title, /orchestrat|legacy|static import/i);
+  assert.doesNotMatch(parent.reason, /orchestrat|legacy|static import/i);
+  const install = filtered.steps.find((step) => step.playbook === GRAFANA_OPTION_PLAYBOOK.install);
+  assert.equal(install.title, 'Install Grafana');
+});
+
+test('Using AAP hides the Without AAP Grafana parent from the selectable plan', () => {
+  const filtered = filterPlanStepsForSelection(grafanaPlan(), grafanaData({ aap: { enabled: true } }));
+  const parent = filtered.steps.find((step) => step.playbook === GRAFANA_ORCHESTRATE_PLAYBOOK);
+  assert.equal(parent.available, false);
+  assert.equal(parent.recommended, false);
+  const oidc = filtered.steps.find((step) => step.playbook === GRAFANA_OPTION_PLAYBOOK.oidc);
+  assert.equal(oidc.title, 'Configure OIDC');
+  assert.equal(oidc.available, true);
 });
 
 test('real Grafana seed playbooks build a Without AAP plan that recommends the orchestrator once', () => {
@@ -233,7 +253,9 @@ test('real Grafana seed playbooks build a Without AAP plan that recommends the o
   const paths = plan.steps.map((step) => step.playbook);
   assert.ok(paths.includes(GRAFANA_ORCHESTRATE_PLAYBOOK));
   assert.ok(paths.includes(GRAFANA_OPTION_PLAYBOOK.oidc));
-  assert.ok(paths.includes(GRAFANA_LEGACY_BOOTSTRAP_PLAYBOOK));
+  assert.ok(!paths.includes(GRAFANA_LEGACY_BOOTSTRAP_PLAYBOOK));
+  const titles = plan.steps.map((step) => step.title).join(' ');
+  assert.doesNotMatch(titles, /legacy CLI|Orchestrate/i);
 
   const withoutAap = recommendedStepsForSelection(plan, grafanaData());
   assert.deepEqual(withoutAap, [GRAFANA_ORCHESTRATE_PLAYBOOK]);
@@ -253,4 +275,32 @@ test('real Grafana seed playbooks build a Without AAP plan that recommends the o
     grafanaData({ component_options: { grafana: ['oidc'] } })
   );
   assert.deepEqual(day2, [GRAFANA_ORCHESTRATE_PLAYBOOK]);
+
+  const livePlanMissingParent = {
+    steps: plan.steps.filter((step) => step.playbook !== GRAFANA_ORCHESTRATE_PLAYBOOK)
+  };
+  const incomplete = assessBootstrapGenerationCompleteness({
+    data: grafanaData(),
+    plan: livePlanMissingParent,
+    ansibleExitCode: 0
+  });
+  assert.equal(incomplete.ok, false);
+  assert.ok(
+    incomplete.errors.some((msg) => msg.includes(GRAFANA_ORCHESTRATE_PLAYBOOK)),
+    incomplete.errors.join('\n')
+  );
+
+  const complete = assessBootstrapGenerationCompleteness({
+    data: grafanaData(),
+    plan,
+    ansibleExitCode: 0
+  });
+  assert.equal(complete.ok, true, (complete.errors || []).join('\n'));
+  const recommended = recommendedStepsForSelection(plan, grafanaData());
+  assert.deepEqual(recommended, [GRAFANA_ORCHESTRATE_PLAYBOOK]);
+  const filtered = filterPlanStepsForSelection(plan, grafanaData());
+  for (const child of Object.values(GRAFANA_OPTION_PLAYBOOK)) {
+    const step = filtered.steps.find((item) => item.playbook === child);
+    if (step) assert.equal(step.recommended, false, child);
+  }
 });

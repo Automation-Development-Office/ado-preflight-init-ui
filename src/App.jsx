@@ -42,6 +42,12 @@ import {
   workflowSnapshotIdentity
 } from './consoleRunProgress.mjs';
 import {
+  preservePlaybookSelectionAfterPlanReload,
+  retryableFailedPlaybookStepIds,
+  selectedPlaybookPreviewLabels,
+  workflowProgressPlaybookStepIds
+} from './playbookPostExecutionSelection.mjs';
+import {
   appendExecutionCompletionSummary,
   buildExecutionCompletionSummary,
   buildExecutionResultsPanelModel,
@@ -721,6 +727,7 @@ import {
   describePlaybookRunOutcome,
   expandStepOptionsForRunner,
   filterPlanStepsForSelection,
+  grafanaOptionDisplayLabel,
   recommendedStepsForSelection,
   validatePlaybookSelectionMatch
 } from './playbookRunnerMapping.mjs';
@@ -3166,6 +3173,8 @@ function App() {
   /** Inline Generated Playbooks panel on Step 6 (replaces blocking modal). */
   const [playbookPanelExpanded, setPlaybookPanelExpanded] = useState(false);
   const [playbooksExecutedOnce, setPlaybooksExecutedOnce] = useState(false);
+  /** Last dispatched Without AAP playbooks — progress stays on this set after a run. */
+  const [lastExecutedPlaybookStepIds, setLastExecutedPlaybookStepIds] = useState([]);
   /** True when this playbook run is "Run Again" — progress lists execute only. */
   const [playbookRunIsRerun, setPlaybookRunIsRerun] = useState(false);
   const [playbookExecutionStatus, setPlaybookExecutionStatus] = useState('idle');
@@ -6897,6 +6906,7 @@ function App() {
       setComponentSteps(plan.steps.map((step) => step.id));
       setPlaybookPanelExpanded(true);
       setPlaybooksExecutedOnce(false);
+      setLastExecutedPlaybookStepIds([]);
       setPlaybookExecutionStatus('idle');
       setInitStep('execution');
       setWizardUnlocked(6);
@@ -8740,6 +8750,7 @@ function App() {
     setLocalPreviewMode('bootstrap');
     setPlaybookPanelExpanded(false);
     setPlaybooksExecutedOnce(false);
+    setLastExecutedPlaybookStepIds([]);
     setPlaybookExecutionStatus('idle');
     setWorkflowProgressSnapshot(null);
     setComponentRunError('');
@@ -10063,6 +10074,7 @@ function App() {
     setComponentPreviewCommands([]);
     setPlaybookPanelExpanded(false);
     setPlaybooksExecutedOnce(false);
+    setLastExecutedPlaybookStepIds([]);
     setPlaybookExecutionStatus('idle');
     setBootstrapConfigStale(true);
     notifyExecutionMode(usingAap);
@@ -11544,6 +11556,7 @@ function App() {
     setComponentPreviewCommands([]);
     setPlaybookPanelExpanded(false);
     setPlaybooksExecutedOnce(false);
+    setLastExecutedPlaybookStepIds([]);
     setPlaybookExecutionStatus('idle');
     setLocalPreviewMode('bootstrap');
     setActiveRunKind('bootstrap');
@@ -11593,6 +11606,7 @@ function App() {
       setComponentPreviewCommands([]);
       setPlaybookPanelExpanded(false);
       setPlaybooksExecutedOnce(false);
+      setLastExecutedPlaybookStepIds([]);
       setPlaybookExecutionStatus('idle');
       setLocalPreviewMode('bootstrap');
       setActiveRunKind('bootstrap');
@@ -11788,16 +11802,25 @@ function App() {
     }
     const plan = filterPlanStepsForSelection(rawPlan, selectionData);
     // Auto-check only recommended steps. Install and Day-2 options are independent.
+    // After a playbook run, keep the previous checkbox selection so re-runs stay convenient.
     const recommended = recommendedStepsForSelection(plan, selectionData);
+    const nextSteps = preservePlaybookSelectionAfterPlanReload({
+      previousStepIds: componentSteps,
+      plan,
+      recommendedStepIds: recommended,
+      playbooksExecutedOnce
+    });
     setComponentPlan(plan);
-    setComponentSteps(recommended);
-    setComponentValues({});
-    setComponentStepOptions({});
-    setComponentStepOptionsEditId(null);
-    setComponentCommandPreview('');
-    setComponentPreviewCommands([]);
+    setComponentSteps(nextSteps);
+    if (!(playbooksExecutedOnce && nextSteps.length)) {
+      setComponentValues({});
+      setComponentStepOptions({});
+      setComponentStepOptionsEditId(null);
+      setComponentCommandPreview('');
+      setComponentPreviewCommands([]);
+    }
     setBootstrapConfigStale(false);
-    return { plan, steps: recommended };
+    return { plan, steps: nextSteps };
   };
 
   /** Component key for per-playbook option fields (from plan step or playbook path). */
@@ -11988,6 +12011,7 @@ function App() {
 
   const executeSelectedPlaybooks = async ({ plan, steps }) => {
     // Collapse the card so Ansible logs stay visible; selection stays locked while running.
+    setLastExecutedPlaybookStepIds(Array.isArray(steps) ? [...steps] : []);
     setPlaybookPanelExpanded(false);
     setPlaybookExecutionStatus('running');
     setActiveTab('logs');
@@ -13024,6 +13048,7 @@ function App() {
       // Bootstrap clears the prior component plan; keep panel collapsed until success reloads it.
       setPlaybookPanelExpanded(false);
       setPlaybooksExecutedOnce(false);
+      setLastExecutedPlaybookStepIds([]);
       setPlaybookExecutionStatus('idle');
     }
 
@@ -13189,6 +13214,9 @@ function App() {
       }
       if (runComponents) {
         setPlaybooksExecutedOnce(true);
+        if (Array.isArray(selectedRun?.steps) && selectedRun.steps.length) {
+          setLastExecutedPlaybookStepIds([...selectedRun.steps]);
+        }
         setPlaybookExecutionStatus(
           status === 'complete' ? 'complete' : (status === 'failed' ? 'failed' : status)
         );
@@ -13209,6 +13237,8 @@ function App() {
           }
         }
         if (['complete', 'failed', 'interrupted', 'cancelled'].includes(status)) {
+          // Re-open Generated Playbooks so the operator can keep or change the selection.
+          setPlaybookPanelExpanded(true);
           setPreview((prev) => {
             const base = String(prev || '');
             if (logHasExecutionCompletionSummary(base)) return base;
@@ -13309,6 +13339,7 @@ function App() {
         setComponentPreviewCommands([]);
         setPlaybookPanelExpanded(false);
         setPlaybooksExecutedOnce(false);
+        setLastExecutedPlaybookStepIds([]);
         setPlaybookExecutionStatus('idle');
       }
     };
@@ -16063,7 +16094,7 @@ replace: console=tty0`}</pre>
           style={{ marginTop: '12px', marginBottom: '12px' }}
         >
           {grafanaTabs.map(tab => (
-            <Tab key={tab} eventKey={tab} title={componentOptionLabels[tab] || tab}>
+            <Tab key={tab} eventKey={tab} title={tab === 'connection' ? (componentOptionLabels[tab] || tab) : grafanaOptionDisplayLabel(tab)}>
               <div style={{ paddingTop: '12px' }}>{tab === activeGrafanaTab ? renderTabBody() : null}</div>
             </Tab>
           ))}
@@ -19182,8 +19213,8 @@ replace: console=tty0`}</pre>
                   ? rhbkOptionDisplayLabel(option)
                   : component === 'quay' && option === 'minio'
                   ? 'Use existing MinIO'
-                  : component === 'grafana' && option === 'install'
-                    ? 'Install Grafana'
+                  : component === 'grafana'
+                    ? grafanaOptionDisplayLabel(option)
                     : (componentOptionLabels[option] || option)
               );
               return (
@@ -30860,11 +30891,23 @@ ${vaultYaml}
       || consolePlaybookStatus === 'running',
     currentIdentity: workflowSnapshotCurrentIdentity
   });
-  const selectedPlaybookStepsForProgress = (Array.isArray(componentSteps) ? componentSteps : [])
+  const progressPlaybookStepIds = workflowProgressPlaybookStepIds({
+    playbooksExecutedOnce: consolePlaybooksOnce,
+    playbookExecutionStatus: consolePlaybookStatus,
+    lastExecutedStepIds: lastExecutedPlaybookStepIds,
+    currentSelectedStepIds: componentSteps
+  });
+  const selectedPlaybookStepsForProgress = progressPlaybookStepIds
     .map((id) => {
       const step = (consoleComponentPlan?.steps || []).find((s) => s.id === id);
       return step || { id, playbook: id };
     });
+  const retryFailedPlaybookStepIds = retryableFailedPlaybookStepIds({
+    plan: consoleComponentPlan,
+    lastExecutedStepIds: lastExecutedPlaybookStepIds,
+    logText: consoleWorkflowLog,
+    playbookExecutionStatus: consolePlaybookStatus
+  });
   const workflowRows = expandPlaybookWorkflowRows(workflowRowsBase, {
     selectedSteps: selectedPlaybookStepsForProgress,
     logText: consoleWorkflowLog,
@@ -36150,15 +36193,21 @@ ${vaultYaml}
                               bootstrapStatus: consoleBootstrapStatus
                             })
                               ? 'running'
-                              : (isTerminalExecutionStatus(consolePlaybookStatus)
-                                ? consolePlaybookStatus
-                                : consoleBootstrapStatus)
+                              : consoleBootstrapStatus
                           }
                           selectionLocked={playbookSelectionLocked({
                             activeRunKind,
                             playbookExecutionStatus: consolePlaybookStatus,
                             bootstrapStatus: consoleBootstrapStatus
                           })}
+                          playbooksExecutedOnce={consolePlaybooksOnce}
+                          retryFailedStepIds={retryFailedPlaybookStepIds}
+                          onSelectRetryFailed={() => {
+                            if (!retryFailedPlaybookStepIds.length) return;
+                            setComponentSteps([...retryFailedPlaybookStepIds]);
+                            setPlaybookPanelExpanded(true);
+                            setComponentRunError('');
+                          }}
                           componentPlan={currentPlaybookPlan}
                           componentSteps={componentSteps}
                           setComponentSteps={setComponentSteps}
@@ -36644,9 +36693,10 @@ ${vaultYaml}
       hubOnly={isStandaloneRun(data)}
       varsOnly={data.git?.vars_only === true}
       clusterPrepDuringBootstrap={clusterPrepDuringBootstrap}
-      selectedPlaybookLabels={(componentPlan?.steps || [])
-        .filter((step) => componentSteps.includes(step.id))
-        .map((step) => step.label || step.id)}
+      selectedPlaybookLabels={selectedPlaybookPreviewLabels({
+        plan: componentPlan,
+        selectedStepIds: componentSteps
+      })}
     />
     {platformDependencyDialog && (
       <Modal

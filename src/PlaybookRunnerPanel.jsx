@@ -300,6 +300,9 @@ export default function PlaybookRunnerPanel({
   borderColor = '#d2d2d2',
   bootstrapStatus = 'idle',
   selectionLocked = false,
+  playbooksExecutedOnce = false,
+  retryFailedStepIds = [],
+  onSelectRetryFailed,
   componentPlan = null,
   componentSteps = [],
   setComponentSteps,
@@ -421,15 +424,28 @@ export default function PlaybookRunnerPanel({
         {expanded && (
           <div className="ado-playbook-panel-body">
             <p className="ado-playbook-panel-lead">
-              Bootstrap generated these playbooks — it did
-              {' '}
-              <strong>not</strong>
-              {' '}
-              deploy them. Select the playbooks to run, set Options per playbook,
-              Preview the command, then
-              {' '}
-              <strong>Run Selected Playbooks</strong>
-              .
+              {playbooksExecutedOnce ? (
+                <>
+                  The previous selection is still checked. Change which generated
+                  playbooks to run, then
+                  {' '}
+                  <strong>Run Selected Playbooks Again</strong>
+                  . A configuration change still requires Generate again. Previous
+                  results stay in Workflow Progress and Run History.
+                </>
+              ) : (
+                <>
+                  Bootstrap generated these playbooks — it did
+                  {' '}
+                  <strong>not</strong>
+                  {' '}
+                  deploy them. Select the playbooks to run, set Options per playbook,
+                  Preview the command, then
+                  {' '}
+                  <strong>Run Selected Playbooks</strong>
+                  .
+                </>
+              )}
             </p>
 
             {!componentPlan ? (
@@ -457,10 +473,28 @@ export default function PlaybookRunnerPanel({
                   {' · '}
                   Workflow order · Stops on first failure
                   {running ? ' · Selection locked during the active run' : ''}
+                  {!running && playbooksExecutedOnce
+                    ? ' · Selection can change without regenerating'
+                    : ''}
                 </p>
+                {!running && retryFailedStepIds.length > 0 ? (
+                  <p style={{ margin: '0 0 10px' }}>
+                    <button
+                      type="button"
+                      className="ado-playbook-text-link"
+                      onClick={() => onSelectRetryFailed?.()}
+                    >
+                      Select failed playbooks
+                    </button>
+                    <span style={{ color: mutedTextColor, fontSize: 13 }}>
+                      {' '}
+                      — retry only the operations that failed or did not run.
+                    </span>
+                  </p>
+                ) : null}
 
                 <div className="ado-playbook-step-list" style={{ borderColor }}>
-                  {componentPlan.steps.map((step) => {
+                  {steps.map((step) => {
                     const playbook = step.playbook || step.id || '';
                     const group = groupForPlaybook(playbook);
                     const showGroup = group !== lastGroup;
