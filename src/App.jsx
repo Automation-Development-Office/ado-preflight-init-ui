@@ -67,6 +67,10 @@ import {
   normalizeBannerState
 } from './consoleBannerState.mjs';
 import {
+  isAutoChartVersion,
+  newestChartVersion
+} from './gitlabChartDiscovery.mjs';
+import {
   assessNfsCsiChartAvailability,
   dedupeReadinessIssues,
   isNfsChartReadinessMessage,
@@ -2597,6 +2601,7 @@ const defaults = {
       hostname: '',
       storage: '',
       replicas: 1,
+      chart_version: 'auto',
       root_password: '',
       database_provision: true,
       postgres_storage: '',
@@ -3455,6 +3460,12 @@ function App() {
     classes: null,
     rwxEvidence: []
   });
+  const [gitlabChartDiscovery, setGitlabChartDiscovery] = useState({
+    loading: false,
+    error: '',
+    result: null
+  });
+  const [gitlabChartManual, setGitlabChartManual] = useState(false);
   const [nfsVersionSelectOpen, setNfsVersionSelectOpen] = useState(false);
   const [nfsCsiChartCatalog, setNfsCsiChartCatalog] = useState({
     // Empty until /api/nfs-csi/charts returns — do not invent readiness from a placeholder.
@@ -29098,6 +29109,156 @@ replace: console=tty0`}</pre>
         )}
         {renderStorageClassField('Storage Class', 'component_config.gitlab.storage', defaultComponentHelp.storage)}
         {renderTextField('Replicas', 'component_config.gitlab.replicas', 'number')}
+        <GridItem span={12}>
+          <FormGroup
+            label="Chart version"
+            helperText="Automatic discovery selects a chart version supported by the installed GitLab Operator. An existing GitLab keeps its installed chart version. Discovery uses the OpenShift connection from Step 3 and does not require public internet access."
+          >
+            <select
+              id="gitlab-chart-version"
+              value={
+                gitlabChartManual
+                  || (
+                    !isAutoChartVersion(data.component_config?.gitlab?.chart_version)
+                    && !(gitlabChartDiscovery.result?.supportedChartVersions || [])
+                      .includes(data.component_config?.gitlab?.chart_version)
+                  )
+                  ? 'manual'
+                  : (
+                    isAutoChartVersion(data.component_config?.gitlab?.chart_version)
+                      ? 'auto'
+                      : data.component_config.gitlab.chart_version
+                  )
+              }
+              onChange={e => {
+                const next = e.target.value;
+                if (next === 'auto') {
+                  setGitlabChartManual(false);
+                  set('component_config.gitlab.chart_version', 'auto');
+                  return;
+                }
+                if (next === 'manual') {
+                  setGitlabChartManual(true);
+                  set(
+                    'component_config.gitlab.chart_version',
+                    isAutoChartVersion(data.component_config?.gitlab?.chart_version)
+                      ? ''
+                      : (data.component_config?.gitlab?.chart_version || '')
+                  );
+                  return;
+                }
+                setGitlabChartManual(false);
+                set('component_config.gitlab.chart_version', next);
+              }}
+              style={selectStyle}
+            >
+              <option value="auto">Auto-detect supported version</option>
+              {(gitlabChartDiscovery.result?.supportedChartVersions || []).map(version => (
+                <option key={version} value={version}>{version}</option>
+              ))}
+              <option value="manual">Enter a version manually</option>
+            </select>
+            {(gitlabChartManual
+              || (
+                !isAutoChartVersion(data.component_config?.gitlab?.chart_version)
+                && !(gitlabChartDiscovery.result?.supportedChartVersions || [])
+                  .includes(data.component_config?.gitlab?.chart_version)
+              )) && (
+              <TextInput
+                id="gitlab-chart-version-manual"
+                value={data.component_config?.gitlab?.chart_version || ''}
+                onChange={(_, value) => {
+                  setGitlabChartManual(true);
+                  set('component_config.gitlab.chart_version', value);
+                }}
+                placeholder="10.7.0"
+                style={{ marginTop: '8px' }}
+              />
+            )}
+            <div style={{ marginTop: '8px' }}>
+              <Button
+                variant="secondary"
+                isDisabled={gitlabChartDiscovery.loading}
+                onClick={async () => {
+                  const apiHost = String(data.openshift?.api_host || '').trim();
+                  const token = String(data.openshift?.token || '').trim();
+                  if (!apiHost || !token) {
+                    setGitlabChartDiscovery({
+                      loading: false,
+                      error: 'Enter the OpenShift API URL and token first. Discovery reads the cluster with that connection.',
+                      result: null
+                    });
+                    return;
+                  }
+                  setGitlabChartDiscovery(prev => ({ ...prev, loading: true, error: '' }));
+                  try {
+                    const response = await fetch('/api/openshift/gitlab-chart-versions', {
+                      method: 'POST',
+                      headers: { 'Content-Type': 'application/json' },
+                      body: JSON.stringify({
+                        api_host: apiHost,
+                        token,
+                        skip_tls_verify: data.openshift?.skip_tls_verify !== false,
+                        namespace: data.component_config?.gitlab?.namespace || 'gitlab-system'
+                      })
+                    });
+                    const body = await response.json().catch(() => ({}));
+                    if (!response.ok || body.ok === false) {
+                      throw new Error(body.message || body.error || `HTTP ${response.status}`);
+                    }
+                    setGitlabChartDiscovery({ loading: false, error: '', result: body });
+                  } catch (err) {
+                    setGitlabChartDiscovery({
+                      loading: false,
+                      error: err.message || 'GitLab chart discovery failed.',
+                      result: null
+                    });
+                  }
+                }}
+              >
+                {gitlabChartDiscovery.loading ? 'Discovering versions…' : 'Discover Versions'}
+              </Button>
+            </div>
+            {gitlabChartDiscovery.error && (
+              <p style={{ color: 'var(--pf-v5-global--danger-color--100)', marginTop: '8px' }}>
+                {gitlabChartDiscovery.error}
+              </p>
+            )}
+            {gitlabChartDiscovery.result && (
+              <div style={{ marginTop: '8px' }}>
+                <p>
+                  {gitlabChartDiscovery.result.operatorDetected
+                    ? 'GitLab Operator detected'
+                    : 'GitLab Operator not installed yet'}
+                  {gitlabChartDiscovery.result.operatorVersion
+                    ? ` (${gitlabChartDiscovery.result.operatorVersion})`
+                    : ''}
+                </p>
+                {gitlabChartDiscovery.result.installedChartVersion && (
+                  <p>Existing GitLab chart version: {gitlabChartDiscovery.result.installedChartVersion}</p>
+                )}
+                {(gitlabChartDiscovery.result.supportedChartVersions || []).length > 0 && (
+                  <p>
+                    Supported chart versions:{' '}
+                    {[...gitlabChartDiscovery.result.supportedChartVersions].reverse().join(' · ')}
+                  </p>
+                )}
+                {!gitlabChartManual
+                  && isAutoChartVersion(data.component_config?.gitlab?.chart_version)
+                  && gitlabChartDiscovery.result.selectedChartVersion && (
+                  <p>
+                    Automatic selection:{' '}
+                    {gitlabChartDiscovery.result.installedChartVersion
+                      || newestChartVersion(gitlabChartDiscovery.result.supportedChartVersions)}
+                  </p>
+                )}
+                {gitlabChartDiscovery.result.message && (
+                  <p>{gitlabChartDiscovery.result.message}</p>
+                )}
+              </div>
+            )}
+          </FormGroup>
+        </GridItem>
         <GridItem span={12}>
           <FormGroup
             label="PostgreSQL"

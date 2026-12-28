@@ -143,6 +143,7 @@ const {
   installAapAdmissionBlockedBody
 } = require('./src/aapInstallAdmission.mjs');
 const { createOpenshiftTransport, safeApiHost } = require('./src/ocpApiTransport.mjs');
+const { discoverGitlabChartVersions } = require('./src/gitlabChartDiscovery.mjs');
 const { runVirtDiscovery, runVirtualizationCheck } = require('./src/ocpVirtApi.mjs');
 const { detectIngressDomain } = require('./src/ocpIngressDomain.mjs');
 const { runOpenShiftConnectionTest } = require('./src/openshiftConnectionTest.mjs');
@@ -3747,6 +3748,10 @@ function normalizePreflightPayload(input) {
     }
     if (!data.component_config.gitlab.postgres_storage_size) {
       data.component_config.gitlab.postgres_storage_size = '10Gi';
+    }
+    const chartVersion = String(data.component_config.gitlab.chart_version || '').trim();
+    if (!chartVersion || ['auto', 'detect', 'latest'].includes(chartVersion.toLowerCase())) {
+      data.component_config.gitlab.chart_version = 'auto';
     }
   }
   if (data.component_config && data.component_config.zabbix && typeof data.component_config.zabbix === 'object') {
@@ -7703,6 +7708,59 @@ app.post('/api/openshift/grafana-prometheus', async (req, res) => {
       : err.message;
     event(`Failed looking up Grafana Prometheus route: ${message}`);
     res.status(502).json({ error: message });
+  }
+});
+
+app.post('/api/openshift/gitlab-chart-versions', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  const namespace = String(req.body?.namespace || 'gitlab-system').trim() || 'gitlab-system';
+  if (!apiHost || !token) {
+    res.status(400).json({
+      ok: false,
+      error: 'OpenShift API host and token are required to discover GitLab chart versions.'
+    });
+    return;
+  }
+
+  try {
+    const result = await discoverGitlabChartVersions({
+      namespace,
+      get: async apiPath => {
+        try {
+          const body = await openshiftApiGetJson(apiHost, token, apiPath, skipTls);
+          return { ok: true, status: 200, body };
+        } catch (err) {
+          const message = String(err?.message || '');
+          const status = /HTTP 404/.test(message) ? 404 : 0;
+          return { ok: false, status, message };
+        }
+      },
+      post: async (apiPath, body) => openshiftApiSendJson(
+        apiHost,
+        token,
+        apiPath,
+        skipTls,
+        { method: 'POST', body }
+      ).then(sent => ({
+        ok: sent.statusCode >= 200 && sent.statusCode < 300,
+        status: sent.statusCode,
+        body: sent.body
+      }))
+    });
+    event(
+      result.operatorDetected
+        ? `GitLab chart discovery found operator ${result.operatorVersion || 'unknown'}`
+        : 'GitLab chart discovery: operator is not installed yet'
+    );
+    res.status(result.ok ? 200 : 502).json(result);
+  } catch (err) {
+    const message = String(err?.message || 'GitLab chart discovery failed.')
+      .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
+    event(`GitLab chart discovery failed: ${message}`);
+    res.status(502).json({ ok: false, error: message });
   }
 });
 

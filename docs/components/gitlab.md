@@ -23,6 +23,8 @@ Installs GitLab on OpenShift with the GitLab Operator or on a RHEL host.
 
 Select **GitLab** to deploy GitLab through ADO. On OpenShift the `gitlab_install` role creates the TLS, root-password, and Postgres secrets, provisions a dedicated in-cluster PostgreSQL, and deploys the GitLab Operator custom resource. The standalone target uses `install_gitlab`.
 
+**Chart version** on the OpenShift install form defaults to automatic discovery. After the GitLab Operator is ready, ADO asks that operator which chart versions it supports and uses the newest one for a new installation. An existing GitLab keeps its installed chart version. **Discover Versions** uses the configured OpenShift connection and does not require public internet access. You can also select a discovered version or enter one manually.
+
 ## Prerequisites
 
 - OpenShift API URL and token (Step 3 OpenShift tab), and the GitLab Operator installed with its CRDs available.
@@ -67,6 +69,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | --- | --- |
 | `component_config.gitlab.hostname` | — |
 | `component_config.gitlab.storage` | — |
+| `component_config.gitlab.chart_version` | `auto` |
 | `component_config.gitlab.database_provision` | `true` |
 | `component_config.gitlab.postgres_storage` | — |
 | `component_config.gitlab.standalone_edition` | `ce` |
@@ -170,6 +173,7 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 - **Attention Needed** — root password missing.
 - Pods stuck terminating on unreachable nodes — the role force-deletes those pods on `state=present` so PostgreSQL and the web service can reschedule.
 - SAML username problems — [GitLab SAML username](../troubleshooting/gitlab-saml-username.md); unused Keycloak client — [GitLab unused Keycloak client](../troubleshooting/gitlab-unused-keycloak-client.md).
+- Chart version rejected by the operator — [GitLab chart version unsupported](../troubleshooting/gitlab-chart-version-unsupported.md).
 
 <!-- generated:begin status -->
 ## Implementation status
