@@ -119,7 +119,7 @@ test('readiness separates discovery, operator install, and full install', () => 
   assert.equal(check({ operator_only: true }).label, 'Ready for operator install');
   assert.equal(check({ ...s3, chart_version: '10.7.0' }).label, 'Ready for GitLab install');
   assert.equal(check({}, { selectedChartVersion: '10.7.0' }).status, 'needs');
-  assert.equal(check({ chart_version: '10.7.0' }, { installedChartVersion: '10.7.0' }).status, 'ready');
+  assert.equal(check({ chart_version: '10.7.0' }, { installedChartVersion: '10.7.0' }).status, 'unverified');
   assert.deepEqual(check({ object_storage_keep_existing: true }, {}).missing, ['S3 settings for a new GitLab']);
   assert.deepEqual(check({ operator_version: '3.7.0' }, { operatorDetected: true, operatorVersion: '3.0.0' }).missing, ['Valid operator version']);
 });

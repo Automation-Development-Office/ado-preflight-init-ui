@@ -56,3 +56,29 @@ test('Ask finds GitLab installation check guidance', () => {
   const follow = answerQuestion('How do I verify it?', documents, [{ question, topic: first.topic, answer: first.answer }]);
   assert.equal(follow.topic, first.topic);
 });
+
+test('Ask finds GitLab unhealthy node and existing storage guidance', () => {
+  const question = 'OpenShift infrastructure is not ready. These GitLab pods are on NotReady or unreachable nodes';
+  const first = answerQuestion(question, documents, []);
+  assert.equal(first.topic, 'gitlab-unhealthy-nodes');
+  const follow = answerQuestion('How do I verify it?', documents, [{ question, topic: first.topic, answer: first.answer }]);
+  assert.equal(follow.topic, first.topic);
+  assert.equal(answerQuestion('The installed GitLab is missing object storage Secret gitlab-object-storage', documents, []).topic, 'gitlab-object-storage-required');
+});
+
+test('Ask finds Gitaly storage, existing PostgreSQL, and Gateway API guidance', () => {
+  for (const [question, topic] of [
+    ['StorageClass shared uses NFS provisioner nfs.csi.k8s.io. GitLab does not support Gitaly on NFS.', 'gitlab-gitaly-storage'],
+    ['Gitaly storage unsupported', 'gitlab-gitaly-storage'],
+    ['Unsupported Gitaly storage. The cluster default storage class shared uses NFS (nfs.csi.k8s.io), which GitLab does not support for Gitaly.', 'gitlab-gitaly-storage'],
+    ['Existing PostgreSQL gitlab-postgresql is version 15, but GitLab 19.x (chart 10.7.0) supports PostgreSQL 17.x through 18.x. Upgrade or replace the database outside ADO, then rerun.', 'gitlab-install-checks'],
+    ['GitLab object storage (Rails and Workhorse) has no supported way to skip certificate verification and still verifies the S3 certificate.', 'gitlab-s3-tls'],
+    ['GitLab object storage (Rails and Workhorse) cannot skip certificate verification and still checks the S3 certificate.', 'gitlab-s3-tls'],
+    ['GitLab is stuck with an EnvoyProxy error', 'gitlab-route-tls']
+  ]) {
+    const first = answerQuestion(question, documents, []);
+    assert.equal(first.topic, topic, question);
+    const follow = answerQuestion('How do I verify it?', documents, [{ question, topic: first.topic, answer: first.answer }]);
+    assert.equal(follow.topic, topic, question);
+  }
+});

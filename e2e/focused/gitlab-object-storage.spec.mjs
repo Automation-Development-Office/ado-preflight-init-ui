@@ -88,7 +88,6 @@ test('GitLab S3 settings validate and test the connection read-only', async ({ p
   await expect(result).toContainText('will be created during install');
 
   await page.getByRole('button', { name: 'Buckets and connection options' }).click();
-  await expect(page.locator('#gitlab-s3-tls-verify')).toBeChecked();
   await expect(page.locator('#gitlab-s3-path-style')).toBeChecked();
   await field(page, 'buckets.tmp').fill('corp-tmp');
   await page.locator('#gitlab-s3-test').click();
@@ -116,3 +115,31 @@ test('A saved dedicated-storage config keeps the installed storage', async ({ pa
   await page.locator('#gitlab-s3-keep-existing').uncheck();
   await expect(field(page, 'endpoint')).toBeVisible();
 });
+
+test('S3 TLS verification is skipped only on request and a CA can be trusted', async ({ page }) => {
+  await openGitlab(page, ['gitlab'], { object_storage_endpoint: endpoint, object_storage_access_key: 'good-key', object_storage_secret_key: 's3-secret' });
+  const skip = page.locator('#gitlab-s3-skip-tls');
+  await expect(skip).not.toBeChecked();
+  const above = await field(page, 'endpoint').boundingBox();
+  const box = await skip.boundingBox();
+  expectBetween(above.y, box.y, (await field(page, 'region').boundingBox()).y);
+  await skip.check();
+  await expect(page.locator('#gitlab-s3-skip-limit')).toContainText('cannot skip certificate verification');
+  const ca = page.locator('#gitlab-s3-ca textarea');
+  await ca.fill('nope');
+  await expect(page.locator('#gitlab-s3-ca')).toContainText('Provide the full PEM text');
+  const pem = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----';
+  await ca.fill(pem);
+  const [sent] = await Promise.all([page.waitForRequest('**/api/gitlab/s3-test-connection'), page.locator('#gitlab-s3-test').click()]);
+  expect(sent.postDataJSON()).toMatchObject({ tls_verify: false, ca_cert: pem, endpoint });
+  await expect(page.locator('#gitlab-s3-test-result')).toContainText('not a valid certificate');
+  await expect(page.locator('#gitlab-tls-mode')).toHaveValue('edge');
+  await page.locator('#gitlab-s3-tls').screenshot({ path: 'test-results/focused/gitlab-s3-tls.png' });
+  await skip.uncheck();
+  await expect(page.locator('#gitlab-s3-skip-limit')).toHaveCount(0);
+});
+
+function expectBetween(top, middle, bottom) {
+  expect(middle).toBeGreaterThan(top);
+  expect(middle).toBeLessThan(bottom);
+}

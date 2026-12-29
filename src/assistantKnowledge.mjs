@@ -445,12 +445,22 @@ function scoreDoc(doc, question, needles, sessionNeedles = new Set()) {
     'ado does not upgrade or migrate databases',
     'gitlab root password',
     'gitlab object storage bucket check failed',
+    'missing object storage secret',
+    's3 dependency failed',
+    'openshift infrastructure is not ready',
+    'gitlab_install_recover_stuck_pods',
     'does not terminate tls',
+    'gitaly on nfs',
+    'gitaly storage',
+    'not supported for gitaly',
+    'existing gitaly volume',
     'does not contain the selected tls certificate',
     'certificate secret alone does not configure the route'
   ].forEach(phrase => {
     if (q.includes(phrase) && (keywords.includes(phrase) || body.includes(phrase))) extra += 90;
   });
+  // Outweigh the generic GitLab synonyms.
+  if (/envoyproxy|envoy gateway|gateway api/.test(q) && keywords.includes('envoyproxy')) extra += 300;
   const symptomLines = entry.symptoms.split('\n').map(line => line.replace(/^-\s*/, '').trim()).filter(line => line.length > 12);
   const flatQ = q.replace(/[`'"]/g, '');
   symptomLines.forEach(line => {
@@ -833,6 +843,8 @@ export function answerQuestion(question, documents, history, sessionContext = nu
   ];
   for (const item of grounded) {
     if (!item.pattern.test(q)) continue;
+    // Gitaly rejecting NFS has its own troubleshooting entry.
+    if (item.role === 'ocp_nfs_storage' && q.includes('gitaly')) continue;
     const page = docs.find(doc => isComponentGuidePath(doc.path) && doc.path.toLowerCase().endsWith(`/docs/components/${item.page}.md`));
     const hit = page ? pickUiGuideSection(page, `${item.page.replace(/_/g, ' ')} ${asked}`, { fallbackPurpose: true }) : null;
     if (!hit) continue;

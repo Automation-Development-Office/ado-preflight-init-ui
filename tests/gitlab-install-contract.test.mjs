@@ -122,10 +122,10 @@ test('S3 Test Connection reports bad keys and honors connection options', async 
   assert.equal(hosted.calls[1].region, 'eu-west-1');
 });
 
-test('GitLab compact form keeps PostgreSQL, Redis, and recovery under Advanced', () => {
+test('GitLab compact form keeps PostgreSQL and Redis under Advanced and has no pod recovery', () => {
   assert.match(app, /ADO-managed PostgreSQL in the GitLab namespace \(default\)/);
   assert.match(app, /ADO-managed Redis in the GitLab namespace \(default\)/);
-  assert.match(app, /Authorize recovery of GitLab pods stuck Terminating on NotReady nodes/);
+  assert.doesNotMatch(app, /Authorize recovery|recover_stuck_pods/);
   assert.doesNotMatch(app, /connection settings from the MinIO component/);
   assert.match(app, /Allow ADO to create missing buckets/);
   assert.doesNotMatch(app, /Reuse existing MinIO/);

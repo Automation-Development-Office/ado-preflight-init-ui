@@ -147,6 +147,8 @@ const { discoverGitlabChartVersions, discoverGitlabOperators, normalizeGitlabOpe
 const { discoverGitlabTlsResources } = require('./src/gitlabInstallDiscovery.mjs');
 const { normalizeGitlabObjectStorage } = require('./src/gitlabObjectStorage.mjs');
 const { testGitlabS3Connection } = require('./src/gitlabS3ConnectionTest.mjs');
+const { discoverGitlabStorage } = require('./src/gitlabExistingStorage.mjs');
+const { discoverGitalyStorage } = require('./src/gitlabGitalyStorage.mjs');
 const { runVirtDiscovery, runVirtualizationCheck } = require('./src/ocpVirtApi.mjs');
 const { detectIngressDomain } = require('./src/ocpIngressDomain.mjs');
 const { runOpenShiftConnectionTest } = require('./src/openshiftConnectionTest.mjs');
@@ -2351,6 +2353,7 @@ function defaultComponentConfig(component) {
       postgres_image: '',
       postgres_host: '',
       postgres_password: '',
+      redis_storage_class: '',
       standalone_hostname: '',
       standalone_external_url: '',
       standalone_root_password: '',
@@ -7768,6 +7771,13 @@ app.post('/api/openshift/gitlab-chart-versions', async (req, res) => {
       }))
     }), discoverGitlabOperators({ namespace, get })]);
     const result = combineGitlabDiscovery(charts, operators);
+    // Read-only and cheap, so it also covers a later switch away from operator-only.
+    result.gitalyStorage = await discoverGitalyStorage({
+      get, namespace, installed: Boolean(result.installedChartVersion), parseClasses: parseOpenShiftStorageClasses
+    });
+    if (result.installedChartVersion && req.body?.operator_only !== true) {
+      result.existingStorage = await discoverGitlabStorage({ get, namespace, options: req.body?.storage_options || {} });
+    }
     event(
       result.error ? `GitLab discovery failed: ${result.error}` : result.operatorDetected
         ? `GitLab chart discovery found operator ${result.operatorVersion || 'unknown'}`
@@ -7814,6 +7824,37 @@ app.post('/api/openshift/gitlab-tls-resources', async (req, res) => {
     const message = String(err?.message || 'GitLab TLS discovery failed.')
       .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
     res.status(502).json({ ok: false, error: message });
+  }
+});
+
+// Retest an installed GitLab's storage. Credentials stay on the server.
+app.post('/api/openshift/gitlab-existing-storage', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const apiHost = String(req.body?.api_host || '').trim();
+  const token = String(req.body?.token || '').trim();
+  if (!apiHost || !token) {
+    res.status(400).json({ error: 'OpenShift API host and token are required to check GitLab storage.' });
+    return;
+  }
+  try {
+    const storage = await discoverGitlabStorage({
+      namespace: req.body?.namespace,
+      options: req.body?.storage_options || {},
+      get: async apiPath => {
+        try {
+          return { ok: true, status: 200, body: await openshiftApiGetJson(apiHost, token, apiPath, req.body?.skip_tls_verify !== false) };
+        } catch (err) {
+          return { ok: false, status: /HTTP 404/.test(String(err?.message || '')) ? 404 : 0 };
+        }
+      }
+    });
+    if (!storage) {
+      res.status(404).json({ error: 'GitLab is no longer installed. Discover versions again.' });
+      return;
+    }
+    res.status(200).json(storage);
+  } catch (err) {
+    res.status(502).json({ error: String(err?.message || 'GitLab storage check failed.') });
   }
 });
 

@@ -325,6 +325,18 @@ export const COMPONENT_FIELD_META = {
       key: 'gitlab.object_storage_keep_existing', path: 'component_config.gitlab.object_storage_keep_existing',
       focusId: 'gitlab-s3-keep-existing', error: 'No installed GitLab was found. Turn this off and enter S3 settings.'
     },
+    'S3 settings for the installed GitLab': {
+      key: 'gitlab.object_storage_keep_existing', path: 'component_config.gitlab.object_storage_keep_existing',
+      focusId: 'gitlab-s3-enter-missing', error: 'The installed GitLab is missing S3 settings. Select Enter S3 settings.'
+    },
+    'Original S3 endpoint': {
+      key: 'gitlab.object_storage_endpoint', path: 'component_config.gitlab.object_storage_endpoint',
+      focusId: 'component_config.gitlab.object_storage_endpoint', error: 'Use the S3 endpoint the installed GitLab used.'
+    },
+    'Valid S3 CA certificate': {
+      key: 'gitlab.object_storage_ca_cert', path: 'component_config.gitlab.object_storage_ca_cert',
+      focusId: 'gitlab-s3-tls', error: 'Provide a valid PEM CA certificate or clear it.'
+    },
     'S3 endpoint URL': {
       key: 'gitlab.object_storage_endpoint',
       path: 'component_config.gitlab.object_storage_endpoint',

@@ -76,8 +76,11 @@ import {
   newestChartVersion,
   normalizeGitlabOperator
 } from './gitlabChartDiscovery.mjs';
+import { GITALY_STORAGE_REQUIREMENT, gitalyStorageCheck } from './gitlabGitalyStorage.mjs';
 import {
   GITLAB_DEFAULT_BUCKETS,
+  GITLAB_S3_SKIP_LIMIT,
+  gitlabS3CaProblem,
   normalizeGitlabObjectStorage
 } from './gitlabObjectStorage.mjs';
 import {
@@ -2623,6 +2626,7 @@ const defaults = {
       object_storage_access_key: '',
       object_storage_secret_key: '',
       object_storage_tls_verify: true,
+      object_storage_ca_cert: '',
       object_storage_path_style: true,
       object_storage_buckets: {},
       object_storage_create_buckets: false,
@@ -2642,9 +2646,9 @@ const defaults = {
       redis_provision: true,
       redis_host: '',
       redis_password: '',
+      redis_storage_class: '',
       redis_storage_size: '8Gi',
       redis_image: '',
-      recover_stuck_pods: false,
       standalone_hostname: '',
       standalone_external_url: '',
       standalone_root_password: '',
@@ -3508,6 +3512,7 @@ function App() {
     ? gitlabDiscoveryState
     : { loading: false, error: '', result: null };
   const [gitlabS3Open, setGitlabS3Open] = useState(false);
+  const [gitlabStorageCheck, setGitlabStorageCheck] = useState({ loading: false, error: '', target: '' });
   const [gitlabChartManual, setGitlabChartManual] = useState(false);
   const [gitlabOperatorManual, setGitlabOperatorManual] = useState(false);
   const [gitlabTlsDiscovery, setGitlabTlsDiscovery] = useState({
@@ -6904,6 +6909,40 @@ function App() {
     data.component_config?.minio?.name_space
   ]);
 
+  const gitlabDiscoveryRequest = () => ({
+    api_host: String(data.openshift?.api_host || '').trim(),
+    token: usableToken(data.openshift?.token),
+    skip_tls_verify: data.openshift?.skip_tls_verify !== false,
+    namespace: data.component_config?.gitlab?.namespace || 'gitlab-system',
+    operator_only: data.component_config?.gitlab?.operator_only === true,
+    storage_options: {
+      tls_verify: data.component_config?.gitlab?.object_storage_tls_verify !== false,
+      ca_cert: data.component_config?.gitlab?.object_storage_ca_cert || '',
+      create_buckets: data.component_config?.gitlab?.object_storage_create_buckets === true
+    }
+  });
+  const checkGitlabStorage = async () => {
+    const target = gitlabDiscoveryTarget;
+    setGitlabStorageCheck({ loading: true, error: '', target });
+    try {
+      const response = await fetch('/api/openshift/gitlab-existing-storage', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(gitlabDiscoveryRequest())
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || !body.state) throw new Error(body.error || `HTTP ${response.status}`);
+      setGitlabChartDiscovery(prev => (prev.target === target && prev.result
+        ? { ...prev, result: { ...prev.result, existingStorage: body } } : prev));
+      setGitlabStorageCheck({ loading: false, error: '', target });
+    } catch (err) {
+      // Drop the earlier result so a failed check cannot look verified.
+      setGitlabChartDiscovery(prev => (prev.target === target && prev.result
+        ? { ...prev, result: { ...prev.result, existingStorage: null } } : prev));
+      setGitlabStorageCheck({ loading: false, error: `Storage check failed: ${err.message}`, target });
+    }
+  };
+
   const discoverGitlabVersions = async () => {
     const target = gitlabDiscoveryTarget;
     const done = (error, result = null) => setGitlabChartDiscovery({ target, loading: false, error, result });
@@ -6918,12 +6957,7 @@ function App() {
       const response = await fetch('/api/openshift/gitlab-chart-versions', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          api_host: apiHost,
-          token,
-          skip_tls_verify: data.openshift?.skip_tls_verify !== false,
-          namespace: data.component_config?.gitlab?.namespace || 'gitlab-system'
-        })
+        body: JSON.stringify(gitlabDiscoveryRequest())
       });
       const body = await response.json().catch(() => ({}));
       if (!response.ok || body.ok === false) {
@@ -6949,6 +6983,14 @@ function App() {
     if (gitlabPanelOpen && gitlabDiscoveryState.target !== gitlabDiscoveryTarget) discoverGitlabVersions();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [gitlabPanelOpen, gitlabDiscoveryTarget]);
+  // Discovery skips storage for operator-only runs. Check it once that is turned off.
+  const gitlabStorageUnchecked = Boolean(gitlabChartDiscovery.result?.installedChartVersion)
+    && gitlabChartDiscovery.result.existingStorage === undefined
+    && data.component_config?.gitlab?.operator_only !== true;
+  useEffect(() => {
+    if (gitlabStorageUnchecked) checkGitlabStorage();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gitlabStorageUnchecked]);
 
   const set = (path, value) => {
     const rhbkField = path.startsWith('component_config.rhbk.') ? path.slice('component_config.rhbk.'.length) : '';
@@ -14649,6 +14691,12 @@ function App() {
       const classes = Array.isArray(body.storageClasses) ? body.storageClasses : [];
       const rwxEvidence = Array.isArray(body.rwxEvidence) ? body.rwxEvidence : [];
       setStorageClassLookup({ loading: false, error: '', classes, rwxEvidence });
+      if (path.startsWith('component_config.gitlab.')) {
+        // Keep the Gitaly check and readiness on the refreshed list.
+        setGitlabChartDiscovery(prev => (prev.target === gitlabDiscoveryTarget && prev.result
+          ? { ...prev, result: { ...prev.result, gitalyStorage: { existing: '', ...prev.result.gitalyStorage, classes } } }
+          : prev));
+      }
       if (path && options.prefer !== 'none') {
         const current = path.split('.').reduce((o, k) => (o || {})[k], data) || '';
         // prefer=block: suggest iSCSI/block when empty; prefer=none: refresh list only (keep blank).
@@ -14700,7 +14748,7 @@ function App() {
 
   const renderStorageClassField = (label, path, help = '', fieldOptions = {}) => {
     const current = String(path.split('.').reduce((o, k) => (o || {})[k], data) || '');
-    const classes = Array.isArray(storageClassLookup.classes) ? storageClassLookup.classes : [];
+    const classes = fieldOptions.classes || (Array.isArray(storageClassLookup.classes) ? storageClassLookup.classes : []);
     const hint = storageClassFieldHint({
       classCount: classes.length,
       openshiftLookupReady,
@@ -14728,6 +14776,8 @@ function App() {
               onChange={(next) => set(path, next)}
               placeholder={placeholder}
               isDisabled={false}
+              unsupported={fieldOptions.unsupported}
+              unsupportedLabel={fieldOptions.unsupportedLabel}
             />
             <Button
               variant="secondary"
@@ -14749,9 +14799,10 @@ function App() {
             {prefer === 'block' && !current.trim()
               ? ' Refresh prefers a block/iSCSI class when empty; it never overrides a value you already set.'
               : prefer === 'none'
-                ? ' Refresh loads cluster classes only; a blank value stays blank (inherits General).'
+                ? ` Refresh loads cluster classes only; a blank value stays blank (inherits ${fieldOptions.inherits || 'General'}).`
                 : ''}
           </div>
+          {fieldOptions.note}
           {storageClassLookup.error && (
             <div style={{ color: '#c9190b', fontSize: '12px', marginTop: '6px' }}>
               {storageClassLookup.error}
@@ -29205,9 +29256,13 @@ replace: console=tty0`}</pre>
       secret_key: gitlabS3.object_storage_secret_key || '',
       region: gitlabS3.object_storage_region || 'us-east-1',
       tls_verify: gitlabS3.object_storage_tls_verify !== false,
+      ca_cert: gitlabS3.object_storage_ca_cert || '',
       path_style: gitlabS3.object_storage_path_style !== false,
       create_buckets: gitlabS3.object_storage_create_buckets === true,
-      buckets: gitlabS3.object_storage_buckets || {}
+      buckets: {
+        ...(gitlabChartDiscovery.result?.existingStorage?.buckets || {}),
+        ...Object.fromEntries(Object.entries(gitlabS3.object_storage_buckets || {}).filter(([, name]) => String(name || '').trim()))
+      }
     };
     const gitlabOperatorOnly = gitlabS3.operator_only === true;
     const gitlabFound = gitlabChartDiscovery.result || {};
@@ -29222,8 +29277,45 @@ replace: console=tty0`}</pre>
     const gitlabS3Entered = ['endpoint', 'access_key', 'secret_key'].filter(key => String(gitlabS3Request[key]).trim()).length;
     const gitlabS3Required = gitlabPlan.state === 'required';
     const gitlabS3Partial = gitlabPlan.state === 'unknown' && gitlabS3Entered > 0 && gitlabS3Entered < 3;
-    const gitlabS3Visible = gitlabS3Required || (gitlabPlan.state === 'unknown' && (gitlabS3Open || gitlabS3Partial));
+    const gitlabS3Visible = (gitlabS3Required && !gitlabS3Keep) || (gitlabPlan.state === 'unknown' && (gitlabS3Open || gitlabS3Partial));
     const gitlabDanger = { color: '#c9190b' };
+    const gitlabGitalyFound = gitlabFound.gitalyStorage
+      || (storageClassLookup.classes ? { classes: storageClassLookup.classes, existing: '' } : null);
+    const gitlabGitaly = gitalyStorageCheck(gitlabS3, gitlabGitalyFound);
+    const gitlabSharedStorage = {
+      prefer: 'none',
+      inherits: 'the Gitaly storage class',
+      placeholder: 'Same as Gitaly',
+      classes: gitlabGitalyFound?.classes
+    };
+    const gitlabStorage = gitlabPlan.storage;
+    const gitlabStorageFailed = ['unavailable', 'invalid'].includes(gitlabStorage?.state);
+    const gitlabBucketHint = key => gitlabStorage?.buckets?.[key] || GITLAB_DEFAULT_BUCKETS[key];
+    const gitlabS3Skip = !gitlabS3Request.tls_verify;
+    const gitlabS3CaError = gitlabS3CaProblem(gitlabS3Request.ca_cert);
+    // Stored as object_storage_tls_verify, so checked means false.
+    const gitlabS3Tls = (
+      <div id="gitlab-s3-tls" tabIndex={-1} style={{ margin: '8px 0' }}>
+        <Checkbox
+          id="gitlab-s3-skip-tls"
+          label="Skip TLS certificate verification for self-signed certificates"
+          description={gitlabS3Visible
+            ? 'For testing. Applies to Test Connection, the bucket check, the registry, and backups. HTTPS stays on. OpenShift API and GitLab Route TLS are not affected.'
+            : 'Applies to the connection checks. The installed GitLab keeps its own S3 settings.'}
+          isChecked={gitlabS3Skip}
+          onChange={(_, checked) => set('component_config.gitlab.object_storage_tls_verify', !checked)}
+        />
+        {gitlabS3Skip && <p id="gitlab-s3-skip-limit" role="alert" style={{ color: '#8a4b00', marginTop: '6px' }}>{GITLAB_S3_SKIP_LIMIT}</p>}
+        <details id="gitlab-s3-ca" open={gitlabS3Skip || Boolean(gitlabS3Request.ca_cert) || undefined} style={{ marginTop: '8px' }}>
+          <summary>Trusted S3 CA certificate (optional)</summary>
+          <p style={{ margin: '6px 0' }}>
+            For an S3 service with a private or self-signed certificate. GitLab adds this public CA certificate to the authorities it trusts for outbound connections, so every GitLab S3 connection can verify it.
+          </p>
+          <Grid>{renderPemFileField('S3 CA certificate (PEM)', 'component_config.gitlab.object_storage_ca_cert', 'Public certificate of the CA that issued the S3 certificate. Stored in ConfigMap gitlab-s3-ca.')}</Grid>
+          {gitlabS3CaError && <p role="alert" style={gitlabDanger}>{gitlabS3CaError}</p>}
+        </details>
+      </div>
+    );
     const gitlabKeepExisting = (
       <Checkbox
         id="gitlab-s3-keep-existing"
@@ -29490,7 +29582,7 @@ replace: console=tty0`}</pre>
             ) : gitlabPlan.chart && (
               <p>
                 {gitlabFound.installedChartVersion
-                  ? `The installed GitLab keeps chart ${gitlabFound.installedChartVersion} and its dependencies.`
+                  ? `The installed GitLab keeps chart ${gitlabFound.installedChartVersion} and its existing dependencies.`
                   : gitlabChartRequirements(gitlabPlan.chart)}
               </p>
             )}
@@ -29506,10 +29598,27 @@ replace: console=tty0`}</pre>
           'Initial GitLab root (web UI) password written to the gitlab-root-password-secret and vault_gitlab.yml.'
         )}
         {renderStorageClassField(
-          'Storage Class',
+          'Gitaly storage class',
           'component_config.gitlab.storage',
-          'Discover storage classes, then keep the cluster default or choose another class. Gitaly needs a StorageClass that supports POSIX file locking.',
-          { prefer: 'block' }
+          'Storage class for Git repositories. PostgreSQL and Redis can use a different class under Advanced Configuration. An empty value uses the existing Gitaly volume or the cluster default.',
+          {
+            prefer: gitlabGitaly.existing ? 'none' : 'block',
+            inherits: 'the existing volume',
+            placeholder: gitlabGitaly.existing || 'block-storage-class',
+            classes: gitlabGitalyFound?.classes,
+            unsupported: gitlabGitaly.incompatible,
+            unsupportedLabel: 'NFS, not supported for Gitaly',
+            note: (
+              <div id="gitlab-gitaly-storage" style={{ marginTop: '6px' }}>
+                <p>{GITALY_STORAGE_REQUIREMENT}</p>
+                {gitlabGitaly.existing && <p>The existing Gitaly volume uses {gitlabGitaly.existing} and is preserved.</p>}
+                {!gitlabGitaly.warning && gitlabGitaly.incompatible.length > 0 && (
+                  <p>Not supported for Gitaly: {gitlabGitaly.incompatible.join(', ')} (NFS). Other components can still use NFS.</p>
+                )}
+                {gitlabGitaly.warning && <p role="alert" style={gitlabDanger}>{gitlabGitaly.warning}</p>}
+              </div>
+            )
+          }
         )}
         {renderTextField(
           'Storage capacity',
@@ -29520,7 +29629,26 @@ replace: console=tty0`}</pre>
         {gitlabPlan.state !== 'hidden' && (
         <GridItem span={12} id="gitlab-object-storage" data-state={gitlabPlan.state}>
           <FormGroup label="Object storage (existing S3-compatible service)" isRequired={gitlabS3Required}>
-            {gitlabS3Required && (
+            {gitlabStorage?.health && (
+              <p id="gitlab-existing-health" style={{ marginBottom: '8px' }}>
+                {gitlabStorage.health.healthy
+                  ? `Installed GitLab is healthy (${gitlabStorage.health.phase}).`
+                  : `Installed GitLab is incomplete or unhealthy (${gitlabStorage.health.phase}). ${gitlabStorage.health.message || ''}`}
+              </p>
+            )}
+            {gitlabStorage && gitlabS3Required && (
+              <div id="gitlab-existing-storage" style={{ marginBottom: '8px' }}>
+                <p role="alert" style={gitlabDanger}>{gitlabStorage.message}</p>
+                <p>Use the same S3 service, keys, and buckets GitLab used before. ADO creates only the missing Secrets and keeps the others.</p>
+                {gitlabS3Keep && (
+                  <Button id="gitlab-s3-enter-missing" variant="secondary" style={{ margin: '8px 12px 0 0' }} onClick={() => set('component_config.gitlab.object_storage_keep_existing', false)}>
+                    Enter S3 settings
+                  </Button>
+                )}
+                <Button variant="link" isInline isDisabled={gitlabStorageCheck.loading} onClick={checkGitlabStorage}>Check again</Button>
+              </div>
+            )}
+            {gitlabS3Required && !gitlabStorage && (
               <p style={{ marginBottom: '8px' }}>
                 ADO requires an existing S3-compatible service to install chart {gitlabPlan.chart}.
                 A persistent volume StorageClass does not replace S3. Make sure the service
@@ -29549,7 +29677,50 @@ replace: console=tty0`}</pre>
             )}
             {gitlabPlan.state === 'existing' && (
               <>
-                <p>ADO preserves the object storage of the installed GitLab.</p>
+                {!gitlabStorage && !gitlabChartDiscovery.result && (
+                  <p>ADO keeps the object storage of the installed GitLab and checks it during the run. Discover versions to check it now.</p>
+                )}
+                {gitlabStorage && (
+                  <div id="gitlab-existing-storage" role="status">
+                    <p role={gitlabStorageFailed ? 'alert' : undefined} style={gitlabStorageFailed ? gitlabDanger : undefined}>
+                      {gitlabStorageFailed && <strong>Object storage dependency failed. </strong>}
+                      {gitlabStorage.message}
+                    </p>
+                    {gitlabStorage.state !== 'legacy' && (
+                      <>
+                        <p>
+                          {gitlabStorageFailed
+                            ? 'ADO leaves the installed storage unchanged and stops the run if it still fails.'
+                            : 'ADO preserves the object storage of the installed GitLab.'}
+                        </p>
+                        {gitlabStorage.endpoint && (
+                          <p>Endpoint: {gitlabStorage.endpoint} · Region: {gitlabStorage.region} · {gitlabStorage.pathStyle ? 'Path-style' : 'Virtual-hosted'} addressing</p>
+                        )}
+                        {(gitlabStorage.secrets || []).length > 0 && (
+                          <details style={{ margin: '8px 0' }}>
+                            <summary>Existing connection details</summary>
+                            <p>Credentials stay in the cluster Secrets and are not shown.</p>
+                            <ul>
+                              {gitlabStorage.secrets.map(item => (
+                                <li key={item.role}>
+                                  Secret {item.name} ({item.key}): {item.status === 'missing' && gitlabStorage.state === 'valid' ? 'missing, ADO creates it from the existing connection' : item.status}
+                                </li>
+                              ))}
+                              {Object.entries(gitlabStorage.buckets || {}).map(([key, name]) => <li key={key}>{key} bucket: {name}</li>)}
+                            </ul>
+                          </details>
+                        )}
+                        <Button id="gitlab-existing-storage-test" variant="secondary" style={{ margin: '8px 0' }} isDisabled={gitlabStorageCheck.loading} onClick={checkGitlabStorage}>
+                          {gitlabStorageCheck.loading ? 'Testing…' : 'Test Connection'}
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                )}
+                {gitlabStorage?.state !== 'legacy' && gitlabS3Tls}
+                {gitlabStorageCheck.error && gitlabStorageCheck.target === gitlabDiscoveryTarget && (
+                  <p role="alert" style={gitlabDanger}>{gitlabStorageCheck.error}</p>
+                )}
                 {!gitlabPlan.chart && gitlabChartDiscovery.result && (
                   <p role="alert" style={gitlabDanger}>No installed GitLab was found. Turn this off and enter S3 settings.</p>
                 )}
@@ -29571,7 +29742,8 @@ replace: console=tty0`}</pre>
         )}
         {gitlabS3Visible && (
           <>
-            {renderTextField('S3 endpoint URL', 'component_config.gitlab.object_storage_endpoint', 'text', 'Full URL of the existing S3-compatible service, including the port when it is not 80 or 443.', { placeholder: 'https://s3.example.com', required: gitlabS3Required })}
+            {renderTextField('S3 endpoint URL', 'component_config.gitlab.object_storage_endpoint', 'text', 'Full URL of the existing S3-compatible service, including the port when it is not 80 or 443.', { placeholder: gitlabStorage?.endpoint || 'https://s3.example.com', required: gitlabS3Required })}
+            <GridItem span={12}>{gitlabS3Tls}</GridItem>
             {renderTextField('S3 region', 'component_config.gitlab.object_storage_region', 'text')}
             {renderTextField('S3 access key', 'component_config.gitlab.object_storage_access_key', 'password', '', { required: gitlabS3Required })}
             {renderTextField('S3 secret key', 'component_config.gitlab.object_storage_secret_key', 'password', '', { required: gitlabS3Required })}
@@ -29593,13 +29765,6 @@ replace: console=tty0`}</pre>
             >
               <div style={{ marginBottom: '12px' }}>
                 <Checkbox
-                  id="gitlab-s3-tls-verify"
-                  label="Verify the S3 TLS certificate during checks and backups"
-                  description="Applies only to Test Connection, the install-time bucket check, and GitLab backups. GitLab and its registry always verify the certificate at runtime, so a passing test with this off does not mean GitLab will connect."
-                  isChecked={gitlabS3.object_storage_tls_verify !== false}
-                  onChange={(_, checked) => set('component_config.gitlab.object_storage_tls_verify', checked)}
-                />
-                <Checkbox
                   id="gitlab-s3-path-style"
                   label="Use path-style addressing"
                   description="Turn off for virtual-hosted addressing (bucket.s3.example.com)."
@@ -29608,13 +29773,13 @@ replace: console=tty0`}</pre>
                 />
               </div>
               <Grid hasGutter>
-                {renderTextField('Artifacts bucket', 'component_config.gitlab.object_storage_buckets.artifacts', 'text', '', { placeholder: GITLAB_DEFAULT_BUCKETS.artifacts })}
-                {renderTextField('LFS bucket', 'component_config.gitlab.object_storage_buckets.lfs', 'text', '', { placeholder: GITLAB_DEFAULT_BUCKETS.lfs })}
-                {renderTextField('Uploads bucket', 'component_config.gitlab.object_storage_buckets.uploads', 'text', '', { placeholder: GITLAB_DEFAULT_BUCKETS.uploads })}
-                {renderTextField('Packages bucket', 'component_config.gitlab.object_storage_buckets.packages', 'text', '', { placeholder: GITLAB_DEFAULT_BUCKETS.packages })}
-                {renderTextField('Registry bucket', 'component_config.gitlab.object_storage_buckets.registry', 'text', '', { placeholder: GITLAB_DEFAULT_BUCKETS.registry })}
-                {renderTextField('Backups bucket', 'component_config.gitlab.object_storage_buckets.backups', 'text', '', { placeholder: GITLAB_DEFAULT_BUCKETS.backups })}
-                {renderTextField('Temporary backup bucket', 'component_config.gitlab.object_storage_buckets.tmp', 'text', '', { placeholder: GITLAB_DEFAULT_BUCKETS.tmp })}
+                {renderTextField('Artifacts bucket', 'component_config.gitlab.object_storage_buckets.artifacts', 'text', '', { placeholder: gitlabBucketHint('artifacts') })}
+                {renderTextField('LFS bucket', 'component_config.gitlab.object_storage_buckets.lfs', 'text', '', { placeholder: gitlabBucketHint('lfs') })}
+                {renderTextField('Uploads bucket', 'component_config.gitlab.object_storage_buckets.uploads', 'text', '', { placeholder: gitlabBucketHint('uploads') })}
+                {renderTextField('Packages bucket', 'component_config.gitlab.object_storage_buckets.packages', 'text', '', { placeholder: gitlabBucketHint('packages') })}
+                {renderTextField('Registry bucket', 'component_config.gitlab.object_storage_buckets.registry', 'text', '', { placeholder: gitlabBucketHint('registry') })}
+                {renderTextField('Backups bucket', 'component_config.gitlab.object_storage_buckets.backups', 'text', '', { placeholder: gitlabBucketHint('backups') })}
+                {renderTextField('Temporary backup bucket', 'component_config.gitlab.object_storage_buckets.tmp', 'text', '', { placeholder: gitlabBucketHint('tmp') })}
               </Grid>
             </ExpandableSection>
           </GridItem>
@@ -29849,10 +30014,11 @@ replace: console=tty0`}</pre>
                   {renderStorageClassField(
                     'PostgreSQL storage class',
                     'component_config.gitlab.postgres_storage',
-                    'Storage class for the ADO-managed gitlab-postgresql PVC. Defaults to the GitLab storage class when empty.'
+                    'Storage class for the ADO-managed gitlab-postgresql PVC. Defaults to the Gitaly storage class when empty. Existing volumes are preserved.',
+                    gitlabSharedStorage
                   )}
                   {renderTextField('PostgreSQL PVC size', 'component_config.gitlab.postgres_storage_size', 'text')}
-                  {renderTextField('PostgreSQL image (optional)', 'component_config.gitlab.postgres_image', 'text', 'Empty selects PostgreSQL 16 for chart 9.x or PostgreSQL 18 for chart 10.x.')}
+                  {renderTextField('PostgreSQL image (optional)', 'component_config.gitlab.postgres_image', 'text', 'Empty selects PostgreSQL 16 for chart 9.x or PostgreSQL 18 for chart 10.x. The run stops if an existing database has an unsupported version. ADO does not upgrade databases.')}
                 </>
               ) : (
                 <>
@@ -29881,15 +30047,23 @@ replace: console=tty0`}</pre>
                   {renderTextField('Redis host', 'component_config.gitlab.redis_host', 'text')}
                   {renderTextField('Redis password (optional)', 'component_config.gitlab.redis_password', 'password')}
                 </>
-              ) : renderTextField('Redis PVC size', 'component_config.gitlab.redis_storage_size', 'text')}
+              ) : (
+                <>
+                  {renderStorageClassField(
+                    'Redis storage class',
+                    'component_config.gitlab.redis_storage_class',
+                    'Storage class for the ADO-managed Redis PVC. Defaults to the Gitaly storage class when empty. Existing volumes are preserved.',
+                    gitlabSharedStorage
+                  )}
+                  {renderTextField('Redis PVC size', 'component_config.gitlab.redis_storage_size', 'text')}
+                </>
+              )}
               {renderTextField('Redis image (optional)', 'component_config.gitlab.redis_image', 'text')}
               <GridItem span={12}>
-                <Checkbox
-                  id="gitlab-recover-stuck-pods"
-                  label="Authorize recovery of GitLab pods stuck Terminating on NotReady nodes"
-                  isChecked={data.component_config?.gitlab?.recover_stuck_pods === true}
-                  onChange={(_, checked) => set('component_config.gitlab.recover_stuck_pods', checked)}
-                />
+                <p id="gitlab-infrastructure-note" style={{ color: mutedTextColor }}>
+                  If GitLab pods are on an unhealthy OpenShift node, the run stops and reports it.
+                  ADO does not repair nodes or force-delete pods.
+                </p>
               </GridItem>
               </>
               )}

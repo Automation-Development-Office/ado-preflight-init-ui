@@ -5,6 +5,7 @@
 import { test, expect } from '@playwright/test';
 import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
+import http from 'node:http';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
@@ -17,11 +18,30 @@ let fake;
 let dir;
 let api;
 let scenario;
+let s3;
+let s3Up = true;
+let classes = null;
+const secret = (key, body) => [200, { data: { [key]: Buffer.from(body).toString('base64') } }];
+const EXISTING = ['existing', 'incomplete', 'no-secret'];
 
 function respond(url) {
   if (scenario === 'down') return [401, {}];
-  const installed = scenario === 'installed' || scenario === 'existing';
-  if (scenario === 'existing' && url.endsWith('/gitlabs/gitlab')) return [200, { spec: { chart: { version: '10.0.0' } } }];
+  if (classes && url.endsWith('/storageclasses')) return [200, { items: classes }];
+  if (classes && scenario === 'existing' && url.endsWith('/repo-data-gitlab-gitaly-0')) return [200, { spec: { storageClassName: 'block' } }];
+  const existing = EXISTING.includes(scenario);
+  const installed = scenario === 'installed' || existing;
+  if (existing && url.endsWith('/gitlabs/gitlab')) {
+    if (scenario === 'incomplete') return [200, { spec: { chart: { version: '10.0.0' } }, status: { phase: 'Preparing' } }];
+    const appConfig = { object_store: { enabled: true, connection: { secret: 'gitlab-object-storage', key: 'connection' } } };
+    return [200, { spec: { chart: { version: '10.0.0', values: { global: { appConfig } } } }, status: { phase: 'Running' } }];
+  }
+  const endpoint = `http://127.0.0.1:${s3.address().port}`;
+  if (scenario === 'existing' && url.endsWith('/secrets/gitlab-object-storage')) {
+    return secret('connection', `endpoint: ${endpoint}\naws_access_key_id: CANARY-access\naws_secret_access_key: CANARY-secret\n`);
+  }
+  if (['existing', 'no-secret'].includes(scenario) && url.endsWith('/secrets/gitlab-registry-storage')) {
+    return secret('config', `s3:\n  regionendpoint: ${endpoint}\n`);
+  }
   if (scenario === 'empty' && url.includes('packagemanifests')) return [200, { items: [] }];
   if (url.endsWith('/catalogsources')) return [200, { items: [{ metadata: { name: 'mirror-catalog' }, status: { connectionState: { lastObservedState: 'READY' } } }] }];
   if (url.includes('packagemanifests')) {
@@ -54,11 +74,19 @@ test.beforeAll(async () => {
   });
   await new Promise(resolve => fake.listen(0, '127.0.0.1', resolve));
   api = `https://127.0.0.1:${fake.address().port}`;
+  s3 = http.createServer((req, res) => {
+    if (!s3Up) return req.socket.destroy();
+    res.end();
+  });
+  await new Promise(resolve => s3.listen(0, '127.0.0.1', resolve));
   harness = await startFocusedHarness({ mode: 'stub', ttlSeconds: 300 });
 });
 
+test.afterEach(() => { classes = null; });
+
 test.afterAll(async () => {
   await harness?.stop();
+  if (s3) await new Promise(resolve => { s3.close(resolve); s3.closeAllConnections?.(); });
   if (fake) await new Promise(resolve => { fake.close(resolve); fake.closeAllConnections?.(); });
   if (dir) fs.rmSync(dir, { recursive: true, force: true });
 });
@@ -103,7 +131,7 @@ async function shot(page, name) {
 for (const usingAap of [false, true]) {
   test(`operator and chart are chosen independently (${usingAap ? 'Using AAP' : 'Without AAP'})`, async ({ page }) => {
     scenario = 'fresh';
-    await openGitlab(page, {}, usingAap);
+    await openGitlab(page, { postgres_reset_data: true }, usingAap);
     const operator = page.locator('#gitlab-operator-version');
     const info = page.locator('#gitlab-chart-requirements');
     await expect(operator).toHaveValue('latest');
@@ -135,6 +163,7 @@ for (const usingAap of [false, true]) {
     ]);
     const saved = JSON.parse(fs.readFileSync(await download.path(), 'utf8')).component_config.gitlab;
     expect(saved).toMatchObject({ operator_version: '3.0.0', chart_version: '9.11.4', operator_only: true });
+    expect(saved).not.toHaveProperty('postgres_reset_data');
   });
 }
 
@@ -214,11 +243,129 @@ test('object storage is conditional and keeps entered values', async ({ page }) 
   await expect(endpoint(page)).toHaveValue('https://s3.example.test');
 });
 
-test('an existing GitLab keeps its storage', async ({ page }) => {
-  scenario = 'existing';
-  await openGitlab(page, { chart_version: '10.0.0' });
-  await expect(page.locator('#gitlab-object-storage')).toContainText('preserves the object storage');
-  await expect(endpoint(page)).toHaveCount(0);
-  await expect(status(page)).toContainText('Ready for GitLab install');
-  await shot(page, 'existing-gitlab');
+for (const usingAap of [false, true]) {
+  test(`an existing GitLab keeps its storage and reports outages (${usingAap ? 'Using AAP' : 'Without AAP'})`, async ({ page }) => {
+    scenario = 'existing';
+    s3Up = true;
+    await openGitlab(page, { chart_version: '10.0.0', recover_stuck_pods: true }, usingAap);
+    const storage = page.locator('#gitlab-object-storage');
+    await expect(storage).toContainText('preserves the object storage');
+    await expect(storage).toContainText('Endpoint: http://127.0.0.1');
+    await expect(endpoint(page)).toHaveCount(0);
+    await expect(status(page)).toContainText('Ready for GitLab install');
+    await storage.getByText('Existing connection details').click();
+    await expect(storage).toContainText('Secret gitlab-object-storage (connection): present');
+    await expect(storage).not.toContainText('CANARY');
+    if (!usingAap) await shot(page, 'existing-gitlab');
+
+    s3Up = false;
+    await expect(page.locator('#gitlab-s3-skip-tls')).not.toBeChecked();
+    await page.locator('#gitlab-existing-storage-test').click();
+    await expect(storage).toContainText('Object storage dependency failed');
+    await expect(status(page)).toContainText('S3 dependency failed');
+    if (!usingAap) await shot(page, 'existing-gitlab-s3-down');
+    s3Up = true;
+    await page.locator('#gitlab-existing-storage-test').click();
+    await expect(status(page)).toContainText('Ready for GitLab install');
+
+    await page.getByRole('button', { name: 'Advanced Configuration' }).click();
+    await expect(page.locator('#gitlab-infrastructure-note')).toBeVisible();
+    await expect(page.getByText('Authorize recovery')).toHaveCount(0);
+    await page.locator('#gitlab-operator-only').check();
+    await expect(storage).toHaveCount(0);
+  });
+}
+
+test('an incomplete GitLab asks for missing storage', async ({ page }) => {
+  scenario = 'incomplete';
+  await openGitlab(page, { operator_only: true });
+  await expect(page.locator('#gitlab-operator-installed')).toBeVisible();
+  await page.getByRole('button', { name: 'Continue to GitLab settings' }).click();
+  await expect(page.locator('#gitlab-object-storage')).toContainText('incomplete or unhealthy (Preparing)');
+  await expect(endpoint(page)).toBeVisible();
+  await expect(status(page)).toContainText('Attention Needed');
+  await shot(page, 'incomplete-gitlab');
 });
+
+test('a missing storage Secret asks for the original S3 settings', async ({ page }) => {
+  scenario = 'no-secret';
+  await openGitlab(page, { object_storage_keep_existing: true });
+  await expect(page.locator('#gitlab-object-storage')).toContainText('Secret gitlab-object-storage is missing');
+  await page.locator('#gitlab-s3-enter-missing').click();
+  await expect(endpoint(page)).toHaveAttribute('placeholder', /^http:\/\/127\.0\.0\.1/);
+});
+
+const storageClass = (name, provisioner, isDefault) => ({ metadata: { name, annotations: { 'storageclass.kubernetes.io/is-default-class': String(isDefault) } }, provisioner });
+const storageInput = (page, key) => page.locator(`[id="component_config.gitlab.${key}-input"]`);
+async function pick(page, key, name) {
+  await storageInput(page, key).click();
+  await page.getByTestId(`storage-class-option-${name}`).click();
+  await expect(storageInput(page, key)).toHaveValue(name);
+}
+
+for (const usingAap of [false, true]) {
+  test(`Gitaly storage is checked and chosen independently (${usingAap ? 'Using AAP' : 'Without AAP'})`, async ({ page }) => {
+    scenario = 'fresh';
+    classes = [storageClass('shared', 'nfs.csi.k8s.io', true)];
+    await openGitlab(page, {}, usingAap);
+    const note = page.locator('#gitlab-gitaly-storage');
+    await expect(note).toContainText('POSIX file locking');
+    await expect(note).toContainText('no other storage class');
+    await expect(status(page)).toContainText('Gitaly storage unsupported');
+    if (!usingAap) await shot(page, 'gitaly-nfs');
+
+    classes = [...classes, storageClass('block', 'rbd.csi.ceph.com', false)];
+    await page.locator('[id="component_config.gitlab.storage-field"]').getByRole('button', { name: 'Refresh' }).click();
+    await expect(storageInput(page, 'storage')).toHaveValue('block');
+    await pick(page, 'storage', 'shared');
+    await expect(note).toContainText('such as block');
+    await storageInput(page, 'storage').click();
+    await expect(page.getByTestId('storage-class-option-shared')).toContainText('not supported for Gitaly');
+    await page.getByTestId('storage-class-option-block').click();
+    await expect(status(page)).toContainText('Ready for discovery');
+
+    await page.getByRole('button', { name: 'Advanced Configuration' }).click();
+    await page.locator('[id="component_config.gitlab.redis_storage_class-field"]').getByRole('button', { name: 'Refresh' }).click();
+    await expect(storageInput(page, 'redis_storage_class')).toHaveValue('');
+    await pick(page, 'postgres_storage', 'shared');
+    await pick(page, 'redis_storage_class', 'shared');
+    await expect(status(page)).toContainText('Ready for discovery');
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: /^Download JSON$/i }).click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('menuitem', { name: /Download JSON — Without Secrets/i }).click()
+    ]);
+    expect(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).component_config.gitlab)
+      .toMatchObject({ storage: 'block', postgres_storage: 'shared', redis_storage_class: 'shared' });
+  });
+}
+
+test('an existing Gitaly volume keeps its class', async ({ page }) => {
+  scenario = 'existing';
+  classes = [storageClass('shared', 'nfs.csi.k8s.io', true), storageClass('block', 'rbd.csi.ceph.com', false)];
+  await openGitlab(page, { chart_version: '10.0.0' });
+  await expect(page.locator('#gitlab-gitaly-storage')).toContainText('uses block and is preserved');
+  await expect(status(page)).toContainText('Ready for discovery');
+  await pick(page, 'storage', 'shared');
+  await expect(page.locator('#gitlab-gitaly-storage')).toContainText('does not move existing volumes');
+});
+
+for (const usingAap of [false, true]) {
+  test(`S3 TLS settings reach the exported configuration (${usingAap ? 'Using AAP' : 'Without AAP'})`, async ({ page }) => {
+    scenario = 'fresh';
+    const pem = '-----BEGIN CERTIFICATE-----\nAAAA\n-----END CERTIFICATE-----';
+    await openGitlab(page, { chart_version: '10.7.0', object_storage_endpoint: 'https://s3.example.test', object_storage_access_key: 'a', object_storage_secret_key: 's' }, usingAap);
+    await expect(page.locator('#gitlab-s3-skip-tls')).not.toBeChecked();
+    await page.locator('#gitlab-s3-skip-tls').check();
+    await page.locator('#gitlab-s3-ca textarea').fill(pem);
+    await page.keyboard.press('Escape');
+    await page.getByRole('button', { name: /^Download JSON$/i }).click();
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      page.getByRole('menuitem', { name: /Download JSON — Without Secrets/i }).click()
+    ]);
+    expect(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).component_config.gitlab)
+      .toMatchObject({ object_storage_tls_verify: false, object_storage_ca_cert: pem, object_storage_endpoint: 'https://s3.example.test' });
+  });
+}

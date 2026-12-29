@@ -36,23 +36,33 @@ The readiness badge shows **Ready for discovery** while the chart is unresolved,
 | 10.x (GitLab 19) | Requires external dependencies. PostgreSQL 17.x–18.x. | Managed PostgreSQL 18, Redis, and existing S3 storage |
 | 9.x (GitLab 18) | Supports bundled PostgreSQL, Redis, and MinIO, or external services. PostgreSQL 16.5–17.x. | External dependencies only: managed PostgreSQL 16, Redis, and existing S3 storage. ADO disables the bundled services because their images are outdated or no longer published. |
 
-PostgreSQL ranges come from the [GitLab installation requirements](https://docs.gitlab.com/install/requirements/#postgresql). For an external database, create database `gitlabhq_production` and user `gitlab` first. ADO checks the server version before creating dependencies. Existing databases, volumes, and credentials are kept and never upgraded automatically.
+PostgreSQL ranges come from the [GitLab installation requirements](https://docs.gitlab.com/install/requirements/#postgresql). For an external database, create database `gitlabhq_production` and user `gitlab` first. ADO checks the server version before creating dependencies. Every rerun checks an existing database again and stops before reconciliation if its version is unsupported. Upgrade or replace that database outside ADO. New managed databases always get a version the resolved chart supports. Existing databases, volumes, and credentials are kept and never upgraded or reset by ADO.
 
 The root password applies only to a new install. Reruns keep the existing credentials.
 
 The 9.x path was validated by rendering charts 9.0.0 and 9.11.4 with Helm and has not been run on a live cluster. Older 9.x installs keep their bundled dependencies. GitLab describes OLM installation as experimental and does not support issues with instances deployed that way.
 
+**Gitaly storage class** holds Git repositories. Choose block storage or another filesystem with reliable POSIX file locking. GitLab does not support Gitaly on NFS, so Preflight warns when discovery finds that the chosen or default class is NFS, and ADO stops before creating dependencies. PostgreSQL and Redis can use a different class, including NFS, under **Advanced Configuration**. An empty field uses the existing Gitaly volume or the cluster default. Existing volumes keep their class. ADO does not provision storage.
+
 **Object storage** is required for a new install and must come from an existing S3-compatible service. A persistent volume StorageClass does not replace S3. GitLab consumes object storage and does not deploy or manage it.
 
-- Enter the endpoint URL, region, access key, and secret key. Bucket names, TLS verification, and path-style addressing are under **Buckets and connection options**.
+- Enter the endpoint URL, region, access key, and secret key. Bucket names and path-style addressing are under **Buckets and connection options**.
 - The S3 fields appear and become required once the chart is known. Until then they are collapsed under **Enter S3 settings now**.
 - With an unresolved automatic chart you may leave S3 empty. ADO then checks after resolving the chart and stops before creating dependencies if S3 is needed.
 - **Test Connection** is a read-only check of the endpoint, keys, and buckets.
-- The S3 TLS verification option covers only Test Connection, the bucket check, and backups. GitLab and its registry always verify certificates at runtime.
+- **Skip TLS certificate verification** below the S3 endpoint is off by default. It keeps HTTPS and skips verification for Test Connection, the bucket check, the registry, and backups. GitLab object storage (Rails and Workhorse) has no supported skip option and still verifies the certificate. It does not affect OpenShift API or GitLab Route TLS.
+- **Trusted S3 CA certificate** is the supported way to use a private or self-signed S3 certificate. Test Connection, the bucket check, and all GitLab S3 connections trust it. ADO stores it in ConfigMap `gitlab-s3-ca` and keeps it on reruns.
 - Buckets must already exist unless you select **Allow ADO to create missing buckets**.
 - GitLab uses any S3-compatible service through the endpoint and keys you enter. The service must be running before GitLab is installed.
-- When discovery finds an installed GitLab, the S3 fields are hidden and its storage is preserved.
+- When discovery finds an installed GitLab, Preflight checks its health, its object storage Secrets, and the S3 connection. Credentials stay on the server.
+  - Healthy GitLab with working storage: the S3 fields are hidden and ADO preserves the configuration. Open **Existing connection details** to see the endpoint, Secrets, and buckets, and select **Test Connection** to check again.
+  - Missing connection Secret or no storage configured: the S3 fields appear. Enter the settings GitLab used before. ADO creates only the missing Secrets.
+  - Unavailable S3 or a broken Secret: Preflight reports **S3 dependency failed**. ADO checks again during the run and stops before changing dependencies if storage still fails.
+  - Incomplete or unhealthy GitLab with working storage: Preflight reports **GitLab install incomplete** and the run resumes the install.
+  - Cluster-internal endpoints and connections without static keys show **Storage not verified**.
 - Without discovery, **Keep the object storage of an already installed GitLab** preserves an existing deployment's endpoint, credentials, buckets, and data, including MinIO resources created by older releases.
+
+GitLab is served through OpenShift Routes. On chart 10, ADO disables the chart's default Gateway API and Envoy and enables Ingress, which OpenShift turns into Routes. No extra ingress controller or Gateway API CRDs are needed. The chart's GitLab Agent Server uses `kas.<domain>`, beside `registry.<domain>`. This was verified by rendering charts 9.x and 10.x with Helm and has not been verified on a live cluster.
 
 **TLS** defaults to the OpenShift ingress certificate. cert-manager, an existing TLS Secret, and a manual certificate are explicit alternatives. **Discover issuers and TLS secrets** lists available issuers. ADO does not select cert-manager just because it is installed.
 
@@ -103,7 +113,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Operator channel (optional) | `component_config.gitlab.operator_catalog_channel` | — | No | Empty uses stable, or the catalog default channel. |
 | Replicas | `component_config.gitlab.replicas` | `1` | No | — |
 | PostgreSQL PVC size | `component_config.gitlab.postgres_storage_size` | `10Gi` | No | — |
-| PostgreSQL image (optional) | `component_config.gitlab.postgres_image` | — | No | Empty selects PostgreSQL 16 for chart 9.x or PostgreSQL 18 for chart 10.x. |
+| PostgreSQL image (optional) | `component_config.gitlab.postgres_image` | — | No | Empty selects PostgreSQL 16 for chart 9.x or PostgreSQL 18 for chart 10.x. The run stops if an existing database has an unsupported version. ADO does not upgra… |
 | PostgreSQL host:port | `component_config.gitlab.postgres_host` | — | No | — |
 | PostgreSQL password | `component_config.gitlab.postgres_password` | — (secret; never shown) | No | — |
 | Redis host | `component_config.gitlab.redis_host` | — | No | — |
@@ -129,6 +139,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.gitlab.operator_version` | `latest` |
 | `component_config.gitlab.operator_only` | `false` |
 | `component_config.gitlab.object_storage_tls_verify` | `true` |
+| `component_config.gitlab.object_storage_ca_cert` | — |
 | `component_config.gitlab.object_storage_path_style` | `true` |
 | `component_config.gitlab.object_storage_create_buckets` | `false` |
 | `component_config.gitlab.object_storage_keep_existing` | `false` |
@@ -138,7 +149,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.gitlab.database_provision` | `true` |
 | `component_config.gitlab.postgres_storage` | — |
 | `component_config.gitlab.redis_provision` | `true` |
-| `component_config.gitlab.recover_stuck_pods` | `false` |
+| `component_config.gitlab.redis_storage_class` | — |
 | `component_config.gitlab.standalone_edition` | `ce` |
 | `component_config.gitlab.standalone_tls_crt` | — (secret; never shown) |
 | `component_config.gitlab.standalone_tls_key` | — (secret; never shown) |
@@ -175,7 +186,6 @@ Values the bundled collection resolves for `gitlab` (`components_defaults` in th
 | `gitlab_install_operator_requested_version` | `latest` |
 | `gitlab_install_postgres_image` | — |
 | `gitlab_install_postgres_storage_size` | `10Gi` |
-| `gitlab_install_recover_stuck_pods` | `false` |
 | `gitlab_install_redis_provision` | `true` |
 | `gitlab_install_redis_storage_size` | `8Gi` |
 | `gitlab_install_storage_class` | — |
@@ -191,8 +201,9 @@ Values the bundled collection resolves for `gitlab` (`components_defaults` in th
 | `install_gitlab_https_port` | `443` |
 | `install_gitlab_skip_packages` | `false` |
 | `name_space` | `gitlab-system` |
+| `operator_channel` | `stable` |
 
-11 more scalar defaults are in `components_defaults.yml` in the collection.
+10 more scalar defaults are in `components_defaults.yml` in the collection.
 <!-- generated:end collection-defaults -->
 
 <!-- generated:begin connectivity -->
@@ -239,8 +250,10 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 
 - **Attention Needed** — root password or object storage missing.
 - S3 settings incomplete, or required buckets missing — [GitLab object storage required](../troubleshooting/gitlab-object-storage-required.md).
-- Route TLS does not match the selected certificate mode — [GitLab Route TLS](../troubleshooting/gitlab-route-tls.md).
-- Pods stuck terminating on unreachable nodes — recovery is off by default. Authorize **Recover stuck pods** in Advanced Configuration only when you intend to force-delete those pods.
+- Gitaly storage unsupported or NFS rejected — [Gitaly storage](../troubleshooting/gitlab-gitaly-storage.md).
+- Private or self-signed S3 certificate — [GitLab S3 TLS](../troubleshooting/gitlab-s3-tls.md).
+- Envoy or Gateway API errors, or Route TLS does not match the selected certificate mode — [GitLab Route TLS](../troubleshooting/gitlab-route-tls.md).
+- Pods stuck on NotReady or unreachable nodes — [GitLab pods on unhealthy nodes](../troubleshooting/gitlab-unhealthy-nodes.md).
 - SAML username problems — [GitLab SAML username](../troubleshooting/gitlab-saml-username.md); unused Keycloak client — [GitLab unused Keycloak client](../troubleshooting/gitlab-unused-keycloak-client.md).
 - PostgreSQL version rejected or root password unknown — [GitLab installation checks](../troubleshooting/gitlab-install-checks.md).
 - Operator version unavailable or InstallPlan refused — [GitLab Operator version](../troubleshooting/gitlab-operator-version.md).

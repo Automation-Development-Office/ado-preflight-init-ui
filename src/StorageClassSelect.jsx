@@ -26,7 +26,9 @@ export default function StorageClassSelect({
   classes = [],
   onChange,
   placeholder = 'storage-class-name',
-  isDisabled = false
+  isDisabled = false,
+  unsupported = [],
+  unsupportedLabel = ''
 }) {
   const [isOpen, setIsOpen] = useState(false);
   const [filterText, setFilterText] = useState('');
@@ -177,6 +179,9 @@ export default function StorageClassSelect({
                 {labelForStorageClassOption(item)}
                 {item.default ? (
                   <span style={{ marginLeft: 8, fontSize: 12, color: '#6a6e73' }}>Default</span>
+                ) : null}
+                {unsupported.includes(item.name) ? (
+                  <span style={{ marginLeft: 8, fontSize: 12, color: '#c9190b' }}>{unsupportedLabel}</span>
                 ) : null}
               </button>
             ))}

@@ -8,7 +8,8 @@ import { SECRET_PLACEHOLDERS } from './preflightSecrets.mjs';
 import { usableToken } from './openshiftConnection.mjs';
 import { missingStig } from './stigConfig.mjs';
 import { gitlabOperatorProblem, gitlabStoragePlan } from './gitlabChartDiscovery.mjs';
-import { gitlabS3Endpoint, invalidGitlabBuckets, normalizeGitlabObjectStorage } from './gitlabObjectStorage.mjs';
+import { gitalyStorageCheck } from './gitlabGitalyStorage.mjs';
+import { gitlabS3CaProblem, gitlabS3Endpoint, invalidGitlabBuckets, normalizeGitlabObjectStorage } from './gitlabObjectStorage.mjs';
 import { sshPublicKeyLabel, sshPublicKeyProblem } from './sshPublicKey.mjs';
 import {
   aapInstallStorageMissing,
@@ -138,6 +139,11 @@ function missingGitlab(data, helpers = {}) {
   if (found) {
     pushMissing(missing, 'Supported chart version', plan.state !== 'unsupported');
     pushMissing(missing, 'S3 settings for a new GitLab', plan.state !== 'existing' || Boolean(plan.chart));
+    pushMissing(missing, 'S3 settings for the installed GitLab', !(plan.storage && plan.state === 'required' && g.object_storage_keep_existing === true));
+  }
+  const previous = plan.state === 'required' ? plan.storage?.endpoint : '';
+  if (previous && filled(g.object_storage_endpoint)) {
+    pushMissing(missing, 'Original S3 endpoint', gitlabS3Endpoint(g.object_storage_endpoint) === previous);
   }
   if (plan.state === 'required' || plan.state === 'unknown') {
     if (plan.state === 'required' || s3Started) {
@@ -147,6 +153,7 @@ function missingGitlab(data, helpers = {}) {
     }
     pushMissing(missing, 'Valid S3 bucket names', invalidGitlabBuckets(g.object_storage_buckets).length === 0);
   }
+  pushMissing(missing, 'Valid S3 CA certificate', !gitlabS3CaProblem(g.object_storage_ca_cert));
   const tlsMode = String(g.tls_mode || 'edge').trim().toLowerCase();
   if (tlsMode === 'cert_manager') {
     pushMissing(missing, 'cert-manager issuer', filled(g.tls_issuer_name));
@@ -176,6 +183,10 @@ function gitlabReadiness(data, helpers) {
   if (g.operator_only === true) {
     return { ...base, label: 'Ready for operator install', message: 'This run installs only the GitLab Operator.' };
   }
+  const gitaly = gitalyStorageCheck(g, helpers.gitlabDiscovery?.gitalyStorage);
+  if (gitaly.warning) {
+    return { ...base, status: 'unverified', validated: false, label: 'Gitaly storage unsupported', message: gitaly.warning };
+  }
   const plan = gitlabStoragePlan(g, helpers.gitlabDiscovery || null);
   if (plan.state === 'unknown' || plan.state === 'unsupported') {
     return {
@@ -187,6 +198,21 @@ function gitlabReadiness(data, helpers) {
         ? 'Chart requirements are unresolved. The run can start: ADO installs the operator and resolves the chart, then stops before creating GitLab if required S3 settings are missing.'
         : `ADO does not install chart ${plan.chart} for a new GitLab. Discover versions to check for an existing install.`
     };
+  }
+  const pending = (label, message) => ({ ...base, status: 'unverified', validated: false, label, message });
+  if (plan.state === 'existing' && !plan.storage) {
+    return pending('Storage not verified', 'Discover versions so Preflight can check the storage of the installed GitLab.');
+  }
+  if (plan.storage) {
+    const { state, message, health } = plan.storage;
+    // ADO repeats this check from where it runs and stops before changing dependencies.
+    if (state === 'unavailable' || state === 'invalid') {
+      return pending('S3 dependency failed', `${message} ADO checks storage again during the run and stops if it cannot be used.`);
+    }
+    if (health && !health.healthy) {
+      return pending('GitLab install incomplete', `The installed GitLab is not healthy (phase ${health.phase}). ${health.message || ''} The run resumes it and reports any remaining problem.`.replace(/\s+/g, ' '));
+    }
+    if (state === 'unverified' || !health) return pending('Storage not verified', message);
   }
   return { ...base, label: 'Ready for GitLab install' };
 }

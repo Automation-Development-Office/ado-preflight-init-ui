@@ -6,6 +6,7 @@
 import crypto from 'node:crypto';
 import https from 'node:https';
 import http from 'node:http';
+import tls from 'node:tls';
 
 function hmac(key, data) {
   return crypto.createHmac('sha256', key).update(data, 'utf8').digest();
@@ -91,7 +92,9 @@ export function signedS3Request(opts = {}) {
   const transport = url.protocol === 'http:' ? http : https;
   const agent = url.protocol === 'https:' && skipTls
     ? new https.Agent({ rejectUnauthorized: false })
-    : undefined;
+    : url.protocol === 'https:' && opts.caCert
+      ? new https.Agent({ ca: [...tls.rootCertificates, opts.caCert] })
+      : undefined;
 
   return new Promise((resolve) => {
     const req = transport.request({

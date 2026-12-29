@@ -3,12 +3,29 @@
  * Sends only GET (ListBuckets) and HEAD (HeadBucket). Never creates buckets
  * and never returns credentials.
  */
+import { X509Certificate } from 'node:crypto';
 import { signedS3Request } from './hubS3ListBuckets.mjs';
-import { gitlabBuckets, gitlabS3Endpoint, invalidGitlabBuckets } from './gitlabObjectStorage.mjs';
+import { GITLAB_S3_SKIP_LIMIT, gitlabBuckets, gitlabS3CaProblem, gitlabS3Endpoint, invalidGitlabBuckets } from './gitlabObjectStorage.mjs';
 
 const failed = message => ({ ok: false, status: 'error', message, buckets: [] });
 
 export async function testGitlabS3Connection(input = {}, request = signedS3Request) {
+  const caCert = String(input.ca_cert || '').trim();
+  const problem = gitlabS3CaProblem(caCert);
+  if (problem) return failed(`S3 CA certificate: ${problem}`);
+  try {
+    for (const block of caCert.match(/-----BEGIN CERTIFICATE-----[\s\S]+?-----END CERTIFICATE-----/g) || []) new X509Certificate(block);
+  } catch {
+    return failed('S3 CA certificate: the PEM text is not a valid certificate.');
+  }
+  const result = await checkS3({ ...input, ca_cert: caCert }, request);
+  if (result.ok && input.tls_verify === false && gitlabS3Endpoint(input.endpoint).startsWith('https://')) {
+    return { ...result, status: 'warning', message: `${result.message} ${GITLAB_S3_SKIP_LIMIT.replace(' below', '')}` };
+  }
+  return result;
+}
+
+async function checkS3(input, request) {
   const endpoint = gitlabS3Endpoint(input.endpoint);
   if (!endpoint) return failed('Enter a full S3 endpoint URL, such as https://s3.example.com.');
   const accessKey = String(input.access_key || '').trim();
@@ -23,13 +40,14 @@ export async function testGitlabS3Connection(input = {}, request = signedS3Reque
     secretKey,
     region: String(input.region || '').trim() || 'us-east-1',
     skipTlsVerify: input.tls_verify === false,
+    ...(input.ca_cert ? { caCert: input.ca_cert } : {}),
     timeoutMs: 10000
   };
   const pathStyle = input.path_style !== false;
 
   const list = await request({ ...base, method: 'GET', path: '/' });
   if (!list.statusCode) {
-    return failed(`Preflight could not reach ${endpoint}: ${list.error || 'no response'}. Check the URL, network access, and certificate.`);
+    return failed(`Preflight could not reach ${endpoint}: ${list.error || 'no response'}. Check the URL, network access, and certificate. For a private CA, add its certificate under Trusted S3 CA certificate.`);
   }
   const code = String(list.body || '').match(/<Code>([^<]+)<\/Code>/)?.[1] || '';
   if (['InvalidAccessKeyId', 'SignatureDoesNotMatch'].includes(code)) {

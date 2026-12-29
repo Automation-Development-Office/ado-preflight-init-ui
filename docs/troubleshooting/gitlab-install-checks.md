@@ -2,7 +2,7 @@
 id: gitlab-install-checks
 component: infra.automation_development_office.gitlab_install
 status: source-fixed
-keywords: gitlab postgresql, external postgresql, ado does not upgrade or migrate databases, gitlab root password, gitlab-root-password-secret, gitlab-gitlab-initial-root-password, gitlab_install_postgres_image
+keywords: gitlab postgresql, external postgresql, ado does not upgrade or migrate databases, gitlab root password, gitlab-root-password-secret, gitlab-gitlab-initial-root-password, gitlab_install_postgres_image, existing postgresql, upgrade or replace the database outside ado
 ---
 
 # GitLab PostgreSQL and root password checks
@@ -14,18 +14,19 @@ A GitLab install stopped on a PostgreSQL check, or you need the root password of
 ## Symptoms
 
 - The job fails with `ADO does not upgrade or migrate databases.` or reports that a PostgreSQL image is not compatible.
+- The job fails with `Existing PostgreSQL ... is version 15` and asks you to upgrade or replace the database outside ADO.
 - The job fails with `Could not connect to external PostgreSQL`.
 - The root password entered in Preflight does not work for an older GitLab install.
 
 ## Root cause
 
-GitLab supports PostgreSQL 16.5 through 17.x for chart 9.x and 17.x through 18.x for chart 10.x. Earlier ADO releases did not pass the root password to chart 10, so GitLab generated its own.
+GitLab supports PostgreSQL 16.5 through 17.x for chart 9.x and 17.x through 18.x for chart 10.x. ADO checks an existing database on every rerun and stops before reconciliation when its version is unsupported. Earlier releases only warned. Earlier ADO releases also did not pass the root password to chart 10, so GitLab generated its own.
 
 ## Resolution
 
-1. For managed PostgreSQL, leave **PostgreSQL image** empty. ADO selects PostgreSQL 16 for chart 9.x and PostgreSQL 18 for chart 10.x.
+1. For managed PostgreSQL, leave **PostgreSQL image** empty. ADO selects PostgreSQL 16 for chart 9.x and PostgreSQL 18 for chart 10.x. The old `postgresql-15:latest` default in saved configurations is replaced by this choice.
 2. For external PostgreSQL, create database `gitlabhq_production` and user `gitlab` on a supported server that the cluster can reach.
-3. For an existing database, keep its current settings. Upgrade or migrate it manually if needed.
+3. For an existing database with an unsupported version, upgrade or replace it outside ADO, then rerun. ADO leaves the database, its credentials, and its volumes unchanged and has no option to reset them. If the check cannot connect, confirm the database is running and that the Secret named in the error exists.
 4. For a GitLab installed by an earlier release, read the generated password from Secret `gitlab-gitlab-initial-root-password`. Rerunning ADO does not change it.
 
 ## Discovery

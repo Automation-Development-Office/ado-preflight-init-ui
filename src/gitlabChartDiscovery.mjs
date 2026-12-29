@@ -329,12 +329,19 @@ export const GITLAB_S3_BY_CHART = { 9: 'required', 10: 'required' };
 /**
  * How the form treats object storage.
  * state: 'hidden' | 'unknown' | 'required' | 'unsupported' | 'existing'
+ * For an installed GitLab, storage holds the inspected object storage.
  */
 export function gitlabStoragePlan(config = {}, result = null, support = GITLAB_S3_BY_CHART) {
   const plan = (state, chart = '') => ({ state, chart });
   if (config.operator_only === true) return plan('hidden');
   const installed = result?.installedChartVersion || '';
-  if (installed || config.object_storage_keep_existing === true) return plan('existing', installed);
+  if (installed) {
+    const storage = result.existingStorage || {
+      state: 'unverified', message: 'The storage of the installed GitLab has not been checked. Test the connection to check it.'
+    };
+    return { state: storage.state === 'missing' ? 'required' : 'existing', chart: installed, storage };
+  }
+  if (config.object_storage_keep_existing === true) return plan('existing');
   const chart = String((isAutoChartVersion(config.chart_version) ? result?.selectedChartVersion : config.chart_version) || '').trim();
   const match = chart.match(/^(\d+)\.\d/);
   if (!match) return plan('unknown');
