@@ -92,7 +92,7 @@ function matchesIssue(issue, item) {
   return [item.label, item.id, item.id.replace(/_/g, ' ')].some(t => new RegExp(`\\b${escapeRe(t.toLowerCase())}\\b`).test(msg));
 }
 
-export function buildReviewModel({ data, payload, bootstrapStatus = 'idle', validationIssues } = {}) {
+export function buildReviewModel({ data, payload, bootstrapStatus = 'idle', validationIssues, readinessHelpers = {} } = {}) {
   const src = payload || data || {};
   const components = list(src.components);
   const apps = src.component_apps || {};
@@ -209,7 +209,7 @@ export function buildReviewModel({ data, payload, bootstrapStatus = 'idle', vali
 
   const issues = normalizeIssues(validationIssues);
   items.forEach(item => {
-    const readiness = componentReadiness(item.id, src, { selected: true });
+    const readiness = componentReadiness(item.id, src, { selected: true, helpers: readinessHelpers });
     if (readiness.status === 'needs') {
       item.validation = 'issue';
       item.validationMessage = `${readiness.message}: ${readiness.missing.join(', ')}`;
@@ -218,16 +218,18 @@ export function buildReviewModel({ data, payload, bootstrapStatus = 'idle', vali
     if (readiness.status === 'unverified' || readiness.status === 'under_construction') {
       item.validation = readiness.status === 'under_construction' ? 'uc' : 'unverified';
       item.validationMessage = readiness.message || readiness.label;
+      if (readiness.scoped) item.validationLabel = readiness.label;
       return;
     }
+    const okMessage = readiness.scoped ? [readiness.label, readiness.message].filter(Boolean).join(' — ') : '';
     if (!issues) {
       item.validation = 'ok';
-      item.validationMessage = '';
+      item.validationMessage = okMessage;
       return;
     }
     const hit = issues.find(i => matchesIssue(i, item));
     item.validation = hit ? 'issue' : 'ok';
-    item.validationMessage = hit ? hit.message : '';
+    item.validationMessage = hit ? hit.message : okMessage;
   });
 
   const aap = src.aap || {};

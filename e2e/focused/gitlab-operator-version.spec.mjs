@@ -20,7 +20,10 @@ let scenario;
 
 function respond(url) {
   if (scenario === 'down') return [401, {}];
-  const installed = scenario === 'installed';
+  const installed = scenario === 'installed' || scenario === 'existing';
+  if (scenario === 'existing' && url.endsWith('/gitlabs/gitlab')) return [200, { spec: { chart: { version: '10.0.0' } } }];
+  if (scenario === 'empty' && url.includes('packagemanifests')) return [200, { items: [] }];
+  if (url.endsWith('/catalogsources')) return [200, { items: [{ metadata: { name: 'mirror-catalog' }, status: { connectionState: { lastObservedState: 'READY' } } }] }];
   if (url.includes('packagemanifests')) {
     return [200, { items: [{ metadata: { name: PKG }, status: {
       packageName: PKG, catalogSource: 'mirror-catalog', defaultChannel: 'stable',
@@ -88,7 +91,14 @@ async function openGitlab(page, gitlab = {}, usingAap = false) {
   await expect(page.locator('#gitlab-operator')).toBeVisible({ timeout: 20_000 });
 }
 
-const discover = page => page.getByRole('button', { name: 'Discover Versions' }).click();
+const status = page => page.locator('.ado-step4-row-status');
+const endpoint = page => page.locator('[id="component_config.gitlab.object_storage_endpoint"]');
+async function shot(page, name) {
+  const size = page.viewportSize();
+  await page.setViewportSize({ width: size.width, height: 2000 });
+  await page.locator('.ado-step4-row').screenshot({ path: `test-results/focused/gitlab-${name}.png` });
+  await page.setViewportSize(size);
+}
 
 for (const usingAap of [false, true]) {
   test(`operator and chart are chosen independently (${usingAap ? 'Using AAP' : 'Without AAP'})`, async ({ page }) => {
@@ -97,12 +107,12 @@ for (const usingAap of [false, true]) {
     const operator = page.locator('#gitlab-operator-version');
     const info = page.locator('#gitlab-chart-requirements');
     await expect(operator).toHaveValue('latest');
-    await expect(info).toContainText('will be resolved after the operator is ready');
-    await discover(page);
+    await expect(page.locator('#gitlab-operator-help')).toHaveText('Installs the newest available operator in the selected channel.');
     await expect(page.locator('#gitlab-operator-catalog')).toHaveValue('mirror-catalog');
     await expect(operator.locator('option')).toHaveText(['Latest (3.7.0)', '3.7.0 (pinned)', '3.0.0 (pinned)']);
     await expect(info).toContainText('chart 10.7.0 as an example only');
     await operator.selectOption('3.0.0');
+    await expect(page.locator('#gitlab-operator-help')).toHaveText('Installs and pins operator 3.0.0.');
     await expect(page.locator('#gitlab-chart-version')).toHaveValue('auto');
     await page.locator('#gitlab-chart-version').selectOption('manual');
     await page.locator('#gitlab-chart-version-manual').fill('9.11.4');
@@ -114,6 +124,8 @@ for (const usingAap of [false, true]) {
     await expect(page.locator('#gitlab-object-storage')).toHaveCount(0);
     await expect(page.locator('#gitlab-pg-provision')).toHaveCount(0);
     await expect(info).toContainText('Install Operator Only is on');
+    await expect(status(page)).toContainText('Ready for operator install');
+    if (!usingAap) await shot(page, 'operator-only');
 
     await page.keyboard.press('Escape');
     await page.getByRole('button', { name: /^Download JSON$/i }).click();
@@ -129,28 +141,84 @@ for (const usingAap of [false, true]) {
 test('after an operator-only run the same form finishes the install', async ({ page }) => {
   scenario = 'installed';
   await openGitlab(page, { operator_version: '3.7.0', operator_only: true });
-  await discover(page);
   const installed = page.locator('#gitlab-operator-installed');
   await expect(installed).toContainText('Installed: 3.0.0');
+  await expect(installed).toContainText('Preserves the installed operator version.');
   await expect(page.locator('#gitlab-operator-version')).toHaveCount(0);
   await installed.getByRole('button', { name: 'Keep installed operator' }).click();
   await expect(installed).not.toContainText('do not match');
   await page.getByRole('button', { name: 'Continue to GitLab settings' }).click();
   await expect(page.locator('#gitlab-versions')).toContainText('Verified supported chart versions: 10.0.0 · 9.11.4');
   await expect(page.locator('#gitlab-chart-requirements')).toContainText('Chart 10.0.0: requires');
+  await expect(endpoint(page)).toBeVisible();
+  await expect(status(page)).toContainText('Attention Needed');
   await page.locator('#gitlab-chart-version').selectOption('9.11.4');
   await expect(page.locator('#gitlab-chart-requirements')).toContainText('Chart 9.11.4');
-  await expect(page.locator('#gitlab-object-storage')).toBeVisible();
+  await expect(page.locator('#gitlab-object-storage')).toContainText('chart 9.11.4');
+  await shot(page, 'installed-operator');
 });
 
 test('manual operator entry works when discovery fails', async ({ page }) => {
   scenario = 'down';
   await openGitlab(page);
-  await discover(page);
-  await expect(page.locator('#gitlab-versions')).toContainText('Could not read the operator catalogs');
+  await expect(page.locator('#gitlab-versions')).toContainText('token was rejected');
+  await expect(page.locator('#gitlab-versions')).not.toContainText('not installed yet');
   await page.locator('#gitlab-operator-version').selectOption('manual');
+  await expect(page.locator('#gitlab-operator-help')).toContainText('Enter the version to install and pin');
   await page.locator('#gitlab-operator-version-manual').fill('3.0.0');
-  await expect(page.locator('#gitlab-operator')).toContainText('ADO pins this version');
+  await expect(page.locator('#gitlab-operator-help')).toHaveText('Installs and pins operator 3.0.0.');
+  await shot(page, 'discovery-failed');
   await page.getByRole('button', { name: 'Advanced Configuration' }).click();
   await expect(page.locator('[id="component_config.gitlab.operator_catalog_source"]')).toBeVisible();
+});
+
+test('an empty catalog is reported as empty', async ({ page }) => {
+  scenario = 'empty';
+  await openGitlab(page);
+  await expect(page.locator('#gitlab-versions')).toContainText('No operator catalog on this cluster offers');
+});
+
+test('object storage is conditional and keeps entered values', async ({ page }) => {
+  scenario = 'fresh';
+  await openGitlab(page);
+  await expect(page.locator('#gitlab-operator-catalog')).toBeVisible();
+  await expect(page.locator('#gitlab-object-storage')).toContainText('determined after chart discovery');
+  await expect(endpoint(page)).toHaveCount(0);
+  await expect(status(page)).toContainText('Ready for discovery');
+  await shot(page, 'storage-unknown');
+
+  await page.getByRole('button', { name: 'Enter S3 settings now' }).click();
+  await expect(endpoint(page)).toBeVisible();
+  await page.getByRole('button', { name: 'Enter S3 settings now' }).click();
+  await expect(endpoint(page)).toHaveCount(0);
+
+  await page.locator('#gitlab-chart-version').selectOption('manual');
+  await page.locator('#gitlab-chart-version-manual').fill('10.7.0');
+  await expect(endpoint(page)).toBeVisible();
+  await expect(status(page)).toContainText('Attention Needed');
+  await shot(page, 'storage-required');
+
+  await endpoint(page).fill('https://s3.example.test');
+  await page.locator('[id="component_config.gitlab.object_storage_access_key"]').fill('access');
+  await page.locator('[id="component_config.gitlab.object_storage_secret_key"]').fill('secret');
+  await expect(status(page)).toContainText('Ready for GitLab install');
+
+  await page.locator('#gitlab-chart-version').selectOption('auto');
+  await expect(endpoint(page)).toHaveCount(0);
+  await expect(page.locator('#gitlab-object-storage')).toContainText('saved S3 settings');
+  await page.getByRole('button', { name: 'Advanced Configuration' }).click();
+  await page.locator('#gitlab-operator-only').check();
+  await expect(page.locator('#gitlab-object-storage')).toHaveCount(0);
+  await page.locator('#gitlab-operator-only').uncheck();
+  await page.getByRole('button', { name: 'Enter S3 settings now' }).click();
+  await expect(endpoint(page)).toHaveValue('https://s3.example.test');
+});
+
+test('an existing GitLab keeps its storage', async ({ page }) => {
+  scenario = 'existing';
+  await openGitlab(page, { chart_version: '10.0.0' });
+  await expect(page.locator('#gitlab-object-storage')).toContainText('preserves the object storage');
+  await expect(endpoint(page)).toHaveCount(0);
+  await expect(status(page)).toContainText('Ready for GitLab install');
+  await shot(page, 'existing-gitlab');
 });

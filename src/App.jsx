@@ -69,8 +69,10 @@ import {
 import {
   gitlabChartRequirements,
   gitlabOperatorChoices,
+  gitlabOperatorHelp,
+  gitlabOperatorProblem,
+  gitlabStoragePlan,
   isAutoChartVersion,
-  isLatestOperatorVersion,
   newestChartVersion,
   normalizeGitlabOperator
 } from './gitlabChartDiscovery.mjs';
@@ -3494,11 +3496,18 @@ function App() {
     classes: null,
     rwxEvidence: []
   });
-  const [gitlabChartDiscovery, setGitlabChartDiscovery] = useState({
+  const [gitlabDiscoveryState, setGitlabChartDiscovery] = useState({
+    target: '',
     loading: false,
     error: '',
     result: null
   });
+  // Discovery results apply only to the cluster and namespace they came from.
+  const gitlabDiscoveryTarget = `${String(data.openshift?.api_host || '').trim()}|${data.component_config?.gitlab?.namespace || 'gitlab-system'}`;
+  const gitlabChartDiscovery = gitlabDiscoveryState.target === gitlabDiscoveryTarget
+    ? gitlabDiscoveryState
+    : { loading: false, error: '', result: null };
+  const [gitlabS3Open, setGitlabS3Open] = useState(false);
   const [gitlabChartManual, setGitlabChartManual] = useState(false);
   const [gitlabOperatorManual, setGitlabOperatorManual] = useState(false);
   const [gitlabTlsDiscovery, setGitlabTlsDiscovery] = useState({
@@ -3524,8 +3533,10 @@ function App() {
     customChartOk: Boolean(nfsCsiChartCatalog.custom?.ok),
     customChartConsumable: false,
     customMeta: nfsCsiChartCatalog.custom,
-    catalogLoading: nfsCsiChartCatalog.loading === true
+    catalogLoading: nfsCsiChartCatalog.loading === true,
+    gitlabDiscovery: gitlabChartDiscovery.result
   }), [
+    gitlabChartDiscovery.result,
     nfsCsiChartCatalog.versions,
     nfsCsiChartCatalog.custom,
     nfsCsiChartCatalog.loading,
@@ -6892,6 +6903,52 @@ function App() {
     data.component_config?.minio?.namespace,
     data.component_config?.minio?.name_space
   ]);
+
+  const discoverGitlabVersions = async () => {
+    const target = gitlabDiscoveryTarget;
+    const done = (error, result = null) => setGitlabChartDiscovery({ target, loading: false, error, result });
+    const apiHost = String(data.openshift?.api_host || '').trim();
+    const token = usableToken(data.openshift?.token);
+    if (!apiHost || !token) {
+      done('Enter the OpenShift API URL and token first. Discovery reads the cluster with that connection.');
+      return;
+    }
+    setGitlabChartDiscovery({ target, loading: true, error: '', result: gitlabChartDiscovery.result });
+    try {
+      const response = await fetch('/api/openshift/gitlab-chart-versions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_host: apiHost,
+          token,
+          skip_tls_verify: data.openshift?.skip_tls_verify !== false,
+          namespace: data.component_config?.gitlab?.namespace || 'gitlab-system'
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok || body.ok === false) {
+        const message = body.message || body.error || `GitLab discovery failed (HTTP ${response.status}).`;
+        // An installed operator whose charts could not be read is still installed.
+        done(message, body.operatorDetected ? { ...body, message: '' } : null);
+        return;
+      }
+      if (!body.catalogStatus) {
+        done('This Preflight server did not return operator discovery results. Update the Preflight server, then discover again.');
+        return;
+      }
+      done('', body);
+    } catch (err) {
+      done(`GitLab discovery failed: ${err.message}`);
+    }
+  };
+  // Fill the operator dropdown when the GitLab form opens.
+  const gitlabPanelOpen = activeConfigPanel === 'gitlab'
+    && !(data.component_options?.gitlab || []).includes('standalone')
+    && Boolean(String(data.openshift?.api_host || '').trim() && usableToken(data.openshift?.token));
+  useEffect(() => {
+    if (gitlabPanelOpen && gitlabDiscoveryState.target !== gitlabDiscoveryTarget) discoverGitlabVersions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gitlabPanelOpen, gitlabDiscoveryTarget]);
 
   const set = (path, value) => {
     const rhbkField = path.startsWith('component_config.rhbk.') ? path.slice('component_config.rhbk.'.length) : '';
@@ -29158,12 +29215,26 @@ replace: console=tty0`}</pre>
     const gitlabSub = gitlabFound.installedSubscription;
     const gitlabInstalled = Boolean(gitlabFound.operatorDetected || gitlabSub);
     const gitlabInstalledVersion = gitlabFound.operatorVersion || gitlabSub?.version || '';
-    const gitlabRequestedOperator = String(gitlabS3.operator_version || '').trim().replace(/^v(?=\d)/, '').split('.v').pop();
-    const gitlabOperatorConflict = (!isLatestOperatorVersion(gitlabS3.operator_version) && gitlabRequestedOperator !== gitlabInstalledVersion)
-      || Boolean(gitlabSub && gitlabS3.operator_catalog_source && gitlabS3.operator_catalog_source !== gitlabSub.source)
-      || Boolean(gitlabSub && gitlabS3.operator_catalog_channel && gitlabS3.operator_catalog_channel !== gitlabSub.channel);
-    const gitlabOperatorIsManual = gitlabOperatorManual || (!gitlabChoices.latest && !gitlabChoices.selected);
-    const gitlabKnownChart = isAutoChartVersion(gitlabS3.chart_version) ? (gitlabFound.selectedChartVersion || '') : gitlabS3.chart_version;
+    const gitlabOperatorConflict = gitlabOperatorProblem(gitlabChartDiscovery.result, gitlabS3);
+    const gitlabCatalogRead = gitlabFound.catalogStatus === 'available';
+    const gitlabOperatorIsManual = !gitlabCatalogRead && (gitlabOperatorManual || !gitlabChoices.latest);
+    const gitlabPlan = gitlabStoragePlan(gitlabS3, gitlabChartDiscovery.result);
+    const gitlabS3Entered = ['endpoint', 'access_key', 'secret_key'].filter(key => String(gitlabS3Request[key]).trim()).length;
+    const gitlabS3Required = gitlabPlan.state === 'required';
+    const gitlabS3Partial = gitlabPlan.state === 'unknown' && gitlabS3Entered > 0 && gitlabS3Entered < 3;
+    const gitlabS3Visible = gitlabS3Required || (gitlabPlan.state === 'unknown' && (gitlabS3Open || gitlabS3Partial));
+    const gitlabDanger = { color: '#c9190b' };
+    const gitlabKeepExisting = (
+      <Checkbox
+        id="gitlab-s3-keep-existing"
+        label="Keep the object storage of an already installed GitLab"
+        isChecked={gitlabS3Keep}
+        onChange={(_, checked) => {
+          setGitlabS3Open(true);
+          set('component_config.gitlab.object_storage_keep_existing', checked);
+        }}
+      />
+    );
     return (
     <>
       {renderComponentOptions(
@@ -29181,15 +29252,12 @@ replace: console=tty0`}</pre>
           <FormGroup label="Operator version">
             {gitlabInstalled ? (
               <div id="gitlab-operator-installed">
-                <p>Installed: {gitlabInstalledVersion || 'version unknown'}. ADO keeps this operator.</p>
-                {gitlabFound.installedSubscription && (
-                  <p>Catalog {gitlabFound.installedSubscription.source}, channel {gitlabFound.installedSubscription.channel}</p>
-                )}
+                <p>Installed: {gitlabInstalledVersion || 'version unknown'}</p>
+                {gitlabSub && <p>Catalog {gitlabSub.source}, channel {gitlabSub.channel}</p>}
+                <p id="gitlab-operator-help" style={{ color: mutedTextColor }}>{gitlabOperatorHelp(gitlabFound, gitlabS3)}</p>
                 {gitlabOperatorConflict && (
                   <>
-                    <p style={{ color: 'var(--pf-v5-global--danger-color--100)' }}>
-                      The saved operator settings do not match the installed operator, so the install would stop.
-                    </p>
+                    <p style={gitlabDanger}>{gitlabOperatorConflict}</p>
                     <Button variant="link" isInline onClick={() => {
                       set('component_config.gitlab.operator_version', 'latest');
                       set('component_config.gitlab.operator_catalog_source', '');
@@ -29203,7 +29271,7 @@ replace: console=tty0`}</pre>
                 <select
                   id="gitlab-operator-version"
                   aria-label="Operator version"
-                  value={gitlabOperatorIsManual ? 'manual' : (gitlabChoices.latest ? 'latest' : gitlabChoices.selected.version)}
+                  value={gitlabOperatorIsManual ? 'manual' : (gitlabChoices.latest ? 'latest' : (gitlabChoices.selected?.version || gitlabS3.operator_version))}
                   onChange={e => {
                     const next = e.target.value;
                     setGitlabOperatorManual(next === 'manual');
@@ -29215,13 +29283,12 @@ replace: console=tty0`}</pre>
                   {gitlabChoices.versions.map(item => (
                     <option key={item.csv} value={item.version}>{item.version} (pinned)</option>
                   ))}
-                  {gitlabChoices.versions.length === 0 && <option value="manual">Enter a version manually</option>}
+                  {gitlabCatalogRead && !gitlabChoices.latest && !gitlabChoices.selected && (
+                    <option value={gitlabS3.operator_version}>{gitlabS3.operator_version} (unavailable)</option>
+                  )}
+                  {!gitlabCatalogRead && <option value="manual">Enter a version manually</option>}
                 </select>
-                {gitlabOperatorIsManual && (gitlabChoices.versions.length > 0 ? (
-                  <p style={{ color: 'var(--pf-v5-global--danger-color--100)' }}>
-                    {gitlabS3.operator_version} is not available in this catalog and channel. Choose another version.
-                  </p>
-                ) : (
+                {gitlabOperatorIsManual && (
                   <TextInput
                     id="gitlab-operator-version-manual"
                     aria-label="Manual operator version"
@@ -29230,11 +29297,11 @@ replace: console=tty0`}</pre>
                       setGitlabOperatorManual(true);
                       set('component_config.gitlab.operator_version', value);
                     }}
-                    placeholder="3.0.0"
+                    placeholder="Operator version, for example 3.7.0"
                     style={{ marginTop: '8px' }}
                   />
-                ))}
-                {gitlabChoices.catalogs.length > 0 && (
+                )}
+                {gitlabCatalogRead && (
                   <div style={{ display: 'flex', gap: '8px', marginTop: '8px' }}>
                     <select
                       id="gitlab-operator-catalog"
@@ -29265,11 +29332,20 @@ replace: console=tty0`}</pre>
                     </select>
                   </div>
                 )}
-                <p style={{ color: mutedTextColor, marginTop: '4px' }}>
-                  {gitlabChoices.latest
-                    ? 'Installs the newest operator in the channel.'
-                    : 'ADO pins this version and approves only its own install plan.'}
-                </p>
+                {gitlabOperatorConflict && gitlabFound.catalogStatus !== 'empty' && (
+                  <p style={{ ...gitlabDanger, marginTop: '4px' }}>{gitlabOperatorConflict}</p>
+                )}
+                {!gitlabOperatorConflict && (
+                  <p id="gitlab-operator-help" style={{ color: mutedTextColor, marginTop: '4px' }}>
+                    {gitlabOperatorHelp(gitlabFound, gitlabS3, gitlabOperatorIsManual)}
+                  </p>
+                )}
+                {!gitlabCatalogRead && (
+                  <p style={{ color: mutedTextColor }}>
+                    Catalog: {gitlabS3.operator_catalog_source || 'default'}, channel: {gitlabS3.operator_catalog_channel || 'default'}
+                    {gitlabChartDiscovery.loading ? ' (discovering…)' : ' (not discovered)'}
+                  </p>
+                )}
               </>
             )}
           </FormGroup>
@@ -29350,54 +29426,13 @@ replace: console=tty0`}</pre>
               <Button
                 variant="secondary"
                 isDisabled={gitlabChartDiscovery.loading}
-                onClick={async () => {
-                  const apiHost = String(data.openshift?.api_host || '').trim();
-                  const token = String(data.openshift?.token || '').trim();
-                  if (!apiHost || !token) {
-                    setGitlabChartDiscovery({
-                      loading: false,
-                      error: 'Enter the OpenShift API URL and token first. Discovery reads the cluster with that connection.',
-                      result: null
-                    });
-                    return;
-                  }
-                  setGitlabChartDiscovery(prev => ({ ...prev, loading: true, error: '' }));
-                  try {
-                    const response = await fetch('/api/openshift/gitlab-chart-versions', {
-                      method: 'POST',
-                      headers: { 'Content-Type': 'application/json' },
-                      body: JSON.stringify({
-                        api_host: apiHost,
-                        token,
-                        skip_tls_verify: data.openshift?.skip_tls_verify !== false,
-                        namespace: data.component_config?.gitlab?.namespace || 'gitlab-system'
-                      })
-                    });
-                    const body = await response.json().catch(() => ({}));
-                    if (!response.ok || body.ok === false) {
-                      const message = body.message || body.error || `HTTP ${response.status}`;
-                      if (body.operatorDetected) {
-                        setGitlabChartDiscovery({ loading: false, error: message, result: { ...body, message: '' } });
-                        return;
-                      }
-                      throw new Error(message);
-                    }
-                    setGitlabOperatorManual(false);
-                    setGitlabChartDiscovery({ loading: false, error: '', result: body });
-                  } catch (err) {
-                    setGitlabChartDiscovery({
-                      loading: false,
-                      error: err.message || 'GitLab chart discovery failed.',
-                      result: null
-                    });
-                  }
-                }}
+                onClick={discoverGitlabVersions}
               >
                 {gitlabChartDiscovery.loading ? 'Discovering versions…' : 'Discover Versions'}
               </Button>
             </div>
             {gitlabChartDiscovery.error && (
-              <p style={{ color: 'var(--pf-v5-global--danger-color--100)', marginTop: '8px' }}>
+              <p role="alert" style={{ ...gitlabDanger, marginTop: '8px' }}>
                 {gitlabChartDiscovery.error}
               </p>
             )}
@@ -29407,14 +29442,14 @@ replace: console=tty0`}</pre>
             {gitlabChartDiscovery.result && (
               <div style={{ marginTop: '8px' }}>
                 <p>
-                  {gitlabChartDiscovery.result.operatorDetected
+                  {gitlabInstalled
                     ? 'GitLab Operator detected'
                     : 'GitLab Operator not installed yet'}
-                  {gitlabChartDiscovery.result.operatorVersion
-                    ? ` (${gitlabChartDiscovery.result.operatorVersion})`
+                  {gitlabInstalledVersion
+                    ? ` (${gitlabInstalledVersion})`
                     : ''}
                 </p>
-                {gitlabFound.catalogError && !gitlabInstalled && <p>{gitlabFound.catalogError}</p>}
+                {gitlabFound.catalogError && !gitlabInstalled && <p role="alert" style={gitlabDanger}>{gitlabFound.catalogError}</p>}
                 {gitlabChartDiscovery.result.installedChartVersion && (
                   <p>Existing GitLab chart version: {gitlabChartDiscovery.result.installedChartVersion}</p>
                 )}
@@ -29424,7 +29459,7 @@ replace: console=tty0`}</pre>
                     {[...gitlabChartDiscovery.result.supportedChartVersions].reverse().join(' · ')}
                   </p>
                 )}
-                {!gitlabChartManual
+                {!gitlabChartManual && !gitlabOperatorOnly
                   && isAutoChartVersion(data.component_config?.gitlab?.chart_version)
                   && gitlabChartDiscovery.result.selectedChartVersion && (
                   <p>
@@ -29433,13 +29468,10 @@ replace: console=tty0`}</pre>
                       || newestChartVersion(gitlabChartDiscovery.result.supportedChartVersions)}
                   </p>
                 )}
-                {gitlabChartDiscovery.result.message && !gitlabFound.operatorDetected && (
-                  <p>{gitlabChartDiscovery.result.message}</p>
-                )}
               </div>
             )}
           <div id="gitlab-chart-requirements" style={{ marginTop: '8px' }}>
-            {!gitlabFound.operatorDetected && (
+            {!gitlabInstalled && !gitlabOperatorOnly && (
               <p>
                 Supported charts cannot be verified until the operator is installed.
                 {gitlabChoices.selected?.exampleChart
@@ -29455,11 +29487,11 @@ replace: console=tty0`}</pre>
                   Continue to GitLab settings
                 </Button>
               </p>
-            ) : (
+            ) : gitlabPlan.chart && (
               <p>
                 {gitlabFound.installedChartVersion
                   ? `The installed GitLab keeps chart ${gitlabFound.installedChartVersion} and its dependencies.`
-                  : gitlabChartRequirements(gitlabKnownChart)}
+                  : gitlabChartRequirements(gitlabPlan.chart)}
               </p>
             )}
           </div>
@@ -29485,36 +29517,67 @@ replace: console=tty0`}</pre>
           'text',
           'Gitaly persistent volume size. Default: 50Gi. Existing volumes are preserved.'
         )}
-        <GridItem span={12} id="gitlab-object-storage">
-          <FormGroup label="Object storage (existing S3-compatible service)">
-            <p style={{ marginBottom: '8px' }}>
-              GitLab requires object storage from an existing S3-compatible service.
-              A persistent volume StorageClass does not replace S3. Make sure the service
-              is running before GitLab is installed.
-            </p>
-            {isAutoChartVersion(gitlabS3.chart_version) && !gitlabS3Keep && (
+        {gitlabPlan.state !== 'hidden' && (
+        <GridItem span={12} id="gitlab-object-storage" data-state={gitlabPlan.state}>
+          <FormGroup label="Object storage (existing S3-compatible service)" isRequired={gitlabS3Required}>
+            {gitlabS3Required && (
               <p style={{ marginBottom: '8px' }}>
-                If you leave these settings empty, ADO checks them after it resolves the chart
-                and stops before creating GitLab dependencies when they are needed.
+                ADO requires an existing S3-compatible service to install chart {gitlabPlan.chart}.
+                A persistent volume StorageClass does not replace S3. Make sure the service
+                is running before GitLab is installed.
               </p>
             )}
-            <Checkbox
-              id="gitlab-s3-keep-existing"
-              label="Keep the object storage of an already installed GitLab"
-              isChecked={gitlabS3Keep}
-              onChange={(_, checked) => set('component_config.gitlab.object_storage_keep_existing', checked)}
-            />
+            {gitlabPlan.state === 'unsupported' && <p>Choose a supported chart version to see its storage requirements.</p>}
+            {gitlabPlan.state === 'unsupported' && !gitlabChartDiscovery.result && gitlabKeepExisting}
+            {gitlabPlan.state === 'unknown' && (
+              <>
+                <p>
+                  Storage requirements will be determined after chart discovery.
+                  {gitlabS3Entered === 3 && ' Your saved S3 settings will be used.'}
+                </p>
+                <ExpandableSection
+                  toggleText="Enter S3 settings now"
+                  isExpanded={gitlabS3Visible}
+                  onToggle={(_, expanded) => setGitlabS3Open(expanded)}
+                >
+                  <p>
+                    If you leave these empty, ADO stops after resolving the chart and before
+                    creating GitLab when S3 is needed.
+                  </p>
+                </ExpandableSection>
+              </>
+            )}
+            {gitlabPlan.state === 'existing' && (
+              <>
+                <p>ADO preserves the object storage of the installed GitLab.</p>
+                {!gitlabPlan.chart && gitlabChartDiscovery.result && (
+                  <p role="alert" style={gitlabDanger}>No installed GitLab was found. Turn this off and enter S3 settings.</p>
+                )}
+                {gitlabPlan.chart && !gitlabS3Keep && gitlabS3Entered > 0 && (
+                  <p>
+                    Saved S3 settings are still sent, and ADO stops if they differ from the installed storage.{' '}
+                    <Button variant="link" isInline onClick={() => {
+                      ['endpoint', 'access_key', 'secret_key'].forEach(key => set(`component_config.gitlab.object_storage_${key}`, ''));
+                      set('component_config.gitlab.object_storage_buckets', {});
+                    }}>Clear saved S3 settings</Button>
+                  </p>
+                )}
+              </>
+            )}
+            {(!gitlabChartDiscovery.result && (gitlabS3Keep || gitlabS3Visible)) || (gitlabS3Keep && !gitlabPlan.chart)
+              ? gitlabKeepExisting : null}
           </FormGroup>
         </GridItem>
-        {!gitlabS3Keep && (
+        )}
+        {gitlabS3Visible && (
           <>
-            {renderTextField('S3 endpoint URL', 'component_config.gitlab.object_storage_endpoint', 'text', 'Full URL of the existing S3-compatible service, including the port when it is not 80 or 443.', { placeholder: 'https://s3.example.com' })}
+            {renderTextField('S3 endpoint URL', 'component_config.gitlab.object_storage_endpoint', 'text', 'Full URL of the existing S3-compatible service, including the port when it is not 80 or 443.', { placeholder: 'https://s3.example.com', required: gitlabS3Required })}
             {renderTextField('S3 region', 'component_config.gitlab.object_storage_region', 'text')}
-            {renderTextField('S3 access key', 'component_config.gitlab.object_storage_access_key', 'password')}
-            {renderTextField('S3 secret key', 'component_config.gitlab.object_storage_secret_key', 'password')}
+            {renderTextField('S3 access key', 'component_config.gitlab.object_storage_access_key', 'password', '', { required: gitlabS3Required })}
+            {renderTextField('S3 secret key', 'component_config.gitlab.object_storage_secret_key', 'password', '', { required: gitlabS3Required })}
           </>
         )}
-        {!gitlabS3Keep && (
+        {gitlabS3Visible && (
           <GridItem span={12}>
             <Checkbox
               id="gitlab-s3-create-buckets"
@@ -29556,7 +29619,7 @@ replace: console=tty0`}</pre>
             </ExpandableSection>
           </GridItem>
         )}
-        {!gitlabS3Keep && (
+        {gitlabS3Visible && (
           <GridItem span={12}>
             <Button
               id="gitlab-s3-test"
@@ -29753,7 +29816,7 @@ replace: console=tty0`}</pre>
                   onChange={(_, checked) => set('component_config.gitlab.operator_only', checked)}
                 />
               </GridItem>
-              {!gitlabInstalled && gitlabChoices.catalogs.length === 0 && (
+              {!gitlabInstalled && !gitlabCatalogRead && (
                 <>
                   {renderTextField('Operator catalog (optional)', 'component_config.gitlab.operator_catalog_source', 'text', 'CatalogSource name. Empty uses certified-operators, or the only catalog that offers GitLab.')}
                   {renderTextField('Operator channel (optional)', 'component_config.gitlab.operator_catalog_channel', 'text', 'Empty uses stable, or the catalog default channel.')}
@@ -30422,7 +30485,7 @@ ${vaultYaml}
   const configTabLabel = tab => shortDisplayName(tab) || displayName(tab) || '';
 
   const renderWizardRequired = stepId => {
-    const missing = new Set(wizardRequirements(data)[stepId] || []);
+    const missing = new Set(wizardRequirements(data, nfsReadinessHelpers)[stepId] || []);
     const labels = stepId === 'core'
       ? ['Environment name', 'Domain', 'at least one target platform']
       : stepId === 'git'
@@ -30457,7 +30520,7 @@ ${vaultYaml}
   const renderWizardToggle = (stepNumber, title, stepId, summary, helpId = '') => {
     const unlocked = stepNumber === 1 || wizardUnlocked >= stepNumber;
     const open = Boolean(expandedSteps[stepId]) && unlocked;
-    const missing = wizardRequirements(data)[stepId] || [];
+    const missing = wizardRequirements(data, nfsReadinessHelpers)[stepId] || [];
     return (
       <button
         type="button"
@@ -30846,15 +30909,15 @@ ${vaultYaml}
                             </button>
                           )}
                           {readiness.status === 'ready' && (
-                            <span className="ado-step4-status ado-step4-status-ready">
+                            <span className="ado-step4-status ado-step4-status-ready" title={readiness.message || undefined}>
                               <span className="ado-step4-status-icon" aria-hidden="true">✓</span>
-                              Ready
+                              {readiness.label}
                             </span>
                           )}
                           {readiness.status === 'unverified' && (
                             <span className="ado-step4-status ado-step4-status-unverified" title={readiness.message}>
                               <span className="ado-step4-status-icon" aria-hidden="true">?</span>
-                              Not validated
+                              {readiness.label}
                             </span>
                           )}
                           {readiness.status === 'under_construction' && (
@@ -30904,10 +30967,10 @@ ${vaultYaml}
                       {checked && readiness.status === 'unverified' && !editing && (
                         <div className="ado-step4-row-missing ado-step4-row-unverified">
                           <div className="ado-step4-missing-title ado-step4-unverified-title">
-                            Not validated
+                            {readiness.label}
                           </div>
                           <p style={{ margin: '0 0 10px', fontSize: '13px', color: mutedTextColor }}>
-                            {readiness.message} Open the form to review settings, or ask the Assistant about this component.
+                            {readiness.message}{readiness.scoped ? '' : ' Open the form to review settings, or ask the Assistant about this component.'}
                           </p>
                           <div className="ado-step4-missing-actions">
                             <Button variant="primary" onClick={() => openEdit(item)}>Edit Configuration</Button>
@@ -34991,6 +35054,7 @@ ${vaultYaml}
             effectiveReviewData.selected_component_apps = selectedComponentAppsFrom(effectiveReviewData);
             const review = buildReviewModel({
               data: effectiveReviewData,
+              readinessHelpers: nfsReadinessHelpers,
               bootstrapStatus,
               validationIssues: focused
                 ? readinessIssues.reduce((acc, issue) => {
@@ -34999,7 +35063,7 @@ ${vaultYaml}
                   acc[key].push(issue.message);
                   return acc;
                 }, {})
-                : scopeRequirementsToRun(wizardRequirements(effectiveReviewData), { carriesComponents: reviewCarriesComponents })
+                : scopeRequirementsToRun(wizardRequirements(effectiveReviewData, nfsReadinessHelpers), { carriesComponents: reviewCarriesComponents })
             });
             const toggleReviewExpand = id => {
               setReviewExpandedIds(prev => {
@@ -35252,7 +35316,7 @@ ${vaultYaml}
                         acc[key].push(issue.message);
                         return acc;
                       }, {})
-                      : wizardRequirements(effectiveReviewData)
+                      : wizardRequirements(effectiveReviewData, nfsReadinessHelpers)
                   });
                   // A focused scope runs the server's reviewed plan (below), not the saved full
                   // Bootstrap this card describes. Keep the card for reference, but say so.
@@ -35367,7 +35431,10 @@ ${vaultYaml}
                                   <div style={{ color: '#c9190b', fontSize: '12px', marginTop: '4px' }}>{item.validationMessage}</div>
                                 )}
                                 {item.validation === 'unverified' && (
-                                  <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>Not validated — {item.validationMessage}</div>
+                                  <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>{item.validationLabel || 'Not validated'} — {item.validationMessage}</div>
+                                )}
+                                {item.validation === 'ok' && item.validationMessage && (
+                                  <div style={{ color: mutedTextColor, fontSize: '12px', marginTop: '4px' }}>{item.validationMessage}</div>
                                 )}
                                 {item.validation === 'uc' && (
                                   <div style={{ color: '#f0ab00', fontSize: '12px', marginTop: '4px' }}>Under Construction — {item.validationMessage}</div>

@@ -143,7 +143,7 @@ const {
   installAapAdmissionBlockedBody
 } = require('./src/aapInstallAdmission.mjs');
 const { createOpenshiftTransport, safeApiHost } = require('./src/ocpApiTransport.mjs');
-const { discoverGitlabChartVersions, discoverGitlabOperators, normalizeGitlabOperator } = require('./src/gitlabChartDiscovery.mjs');
+const { discoverGitlabChartVersions, discoverGitlabOperators, normalizeGitlabOperator, combineGitlabDiscovery } = require('./src/gitlabChartDiscovery.mjs');
 const { discoverGitlabTlsResources } = require('./src/gitlabInstallDiscovery.mjs');
 const { normalizeGitlabObjectStorage } = require('./src/gitlabObjectStorage.mjs');
 const { testGitlabS3Connection } = require('./src/gitlabS3ConnectionTest.mjs');
@@ -7767,9 +7767,9 @@ app.post('/api/openshift/gitlab-chart-versions', async (req, res) => {
         body: sent.body
       }))
     }), discoverGitlabOperators({ namespace, get })]);
-    const result = { ...charts, ...operators };
+    const result = combineGitlabDiscovery(charts, operators);
     event(
-      result.operatorDetected
+      result.error ? `GitLab discovery failed: ${result.error}` : result.operatorDetected
         ? `GitLab chart discovery found operator ${result.operatorVersion || 'unknown'}`
         : 'GitLab chart discovery: operator is not installed yet'
     );

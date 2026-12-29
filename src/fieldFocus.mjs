@@ -313,6 +313,18 @@ export const COMPONENT_FIELD_META = {
     }
   },
   gitlab: {
+    'Valid operator version': {
+      key: 'gitlab.operator_version', path: 'component_config.gitlab.operator_version',
+      focusId: 'gitlab-operator', error: 'Choose an available operator version.'
+    },
+    'Supported chart version': {
+      key: 'gitlab.chart_version', path: 'component_config.gitlab.chart_version',
+      focusId: 'gitlab-chart-version', error: 'Choose chart 9.x or newer.'
+    },
+    'S3 settings for a new GitLab': {
+      key: 'gitlab.object_storage_keep_existing', path: 'component_config.gitlab.object_storage_keep_existing',
+      focusId: 'gitlab-s3-keep-existing', error: 'No installed GitLab was found. Turn this off and enter S3 settings.'
+    },
     'S3 endpoint URL': {
       key: 'gitlab.object_storage_endpoint',
       path: 'component_config.gitlab.object_storage_endpoint',

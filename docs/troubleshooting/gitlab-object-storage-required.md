@@ -26,7 +26,7 @@ Chart 10.x does not include object storage. Upstream chart 9.x supports bundled 
 ## Resolution
 
 1. Make sure an S3-compatible service is running and reachable from the cluster. GitLab only consumes object storage and does not deploy a service.
-2. Open Step 4 → GitLab → **Object storage**.
+2. Open Step 4 → GitLab → **Object storage**. If the chart is unresolved, expand **Enter S3 settings now**.
 3. Enter the S3 endpoint URL, region, access key, and secret key.
 4. Open **Buckets and connection options** to rename buckets or change TLS verification and path-style addressing.
 5. Select **Test Connection**. This check is read-only.

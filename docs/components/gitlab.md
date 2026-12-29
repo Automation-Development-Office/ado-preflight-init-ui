@@ -23,11 +23,13 @@ Installs GitLab on OpenShift with the GitLab Operator or on a RHEL host.
 
 Select **GitLab** to deploy GitLab through ADO. On OpenShift the `gitlab_install` role installs GitLab with the GitLab Operator. The compact form asks for operator and chart versions, hostname, root password, storage class and capacity, object storage, and TLS. PostgreSQL, Redis, and image overrides stay under **Advanced Configuration**. The standalone target uses `install_gitlab`.
 
-**Operator version** defaults to **Latest**. **Discover Versions** reads the catalogs, channels, and versions configured on your cluster, including mirrored catalogs. Choosing a specific version pins it with manual InstallPlan approval, and ADO approves only the plan for that version. An installed operator is shown read-only and kept. If discovery fails, you can type a version.
+**Operator version** defaults to **Latest**. Opening the form reads the catalogs, channels, and versions configured on your cluster, including mirrored catalogs. **Discover Versions** reads them again. Choosing a specific version pins it with manual InstallPlan approval, and ADO approves only the plan for that version. An installed operator is shown read-only and kept. If discovery fails, Preflight shows the reason and you can type a version. An unreachable or starting catalog is reported separately from a catalog that does not offer GitLab.
 
 **Chart version** is a separate choice. One operator can support both 9.x and 10.x charts. Before the operator is installed, the catalog shows at most one example chart. The verified list comes from the installed operator. Automatic selection uses the newest supported chart and never falls back to an older one.
 
-**Install Operator Only** under **Advanced Configuration** stops after the operator is ready and reports its charts. It needs no application settings. Return to the same form and select **Continue to GitLab settings** to finish.
+**Install Operator Only** under **Advanced Configuration** stops after the operator is ready and reports its charts. It hides application settings and keeps any values you entered. Return to the same form and select **Continue to GitLab settings** to finish.
+
+The readiness badge shows **Ready for discovery** while the chart is unresolved, **Ready for operator install** in operator-only mode, and **Ready for GitLab install** when the chart is known and its settings are complete. **Ready for discovery** does not block the run.
 
 | Chart | Upstream GitLab | ADO-supported configuration for new installs |
 | --- | --- | --- |
@@ -43,12 +45,14 @@ The 9.x path was validated by rendering charts 9.0.0 and 9.11.4 with Helm and ha
 **Object storage** is required for a new install and must come from an existing S3-compatible service. A persistent volume StorageClass does not replace S3. GitLab consumes object storage and does not deploy or manage it.
 
 - Enter the endpoint URL, region, access key, and secret key. Bucket names, TLS verification, and path-style addressing are under **Buckets and connection options**.
-- With an automatic chart you may leave S3 empty. ADO then checks after resolving the chart and stops before creating dependencies if S3 is needed.
+- The S3 fields appear and become required once the chart is known. Until then they are collapsed under **Enter S3 settings now**.
+- With an unresolved automatic chart you may leave S3 empty. ADO then checks after resolving the chart and stops before creating dependencies if S3 is needed.
 - **Test Connection** is a read-only check of the endpoint, keys, and buckets.
 - The S3 TLS verification option covers only Test Connection, the bucket check, and backups. GitLab and its registry always verify certificates at runtime.
 - Buckets must already exist unless you select **Allow ADO to create missing buckets**.
 - GitLab uses any S3-compatible service through the endpoint and keys you enter. The service must be running before GitLab is installed.
-- **Keep the object storage of an already installed GitLab** preserves an existing deployment's endpoint, credentials, buckets, and data, including MinIO resources created by older releases.
+- When discovery finds an installed GitLab, the S3 fields are hidden and its storage is preserved.
+- Without discovery, **Keep the object storage of an already installed GitLab** preserves an existing deployment's endpoint, credentials, buckets, and data, including MinIO resources created by older releases.
 
 **TLS** defaults to the OpenShift ingress certificate. cert-manager, an existing TLS Secret, and a manual certificate are explicit alternatives. **Discover issuers and TLS secrets** lists available issuers. ADO does not select cert-manager just because it is installed.
 
@@ -164,9 +168,12 @@ Values the bundled collection resolves for `gitlab` (`components_defaults` in th
 | `gitlab_install_database_provision` | `true` |
 | `gitlab_install_enable_postgresql` | `false` |
 | `gitlab_install_hostname` | `gitlab.{{ bootstrap_resolve_component_app_domain }}` |
-| `gitlab_install_object_storage_mode` | — |
-| `gitlab_install_object_storage_storage_size` | `20Gi` |
-| `gitlab_install_postgres_image` | `registry.redhat.io/rhel9/postgresql-15:latest` |
+| `gitlab_install_object_storage_create_buckets` | `false` |
+| `gitlab_install_operator_catalog` | — |
+| `gitlab_install_operator_channel` | — |
+| `gitlab_install_operator_only` | `false` |
+| `gitlab_install_operator_requested_version` | `latest` |
+| `gitlab_install_postgres_image` | — |
 | `gitlab_install_postgres_storage_size` | `10Gi` |
 | `gitlab_install_recover_stuck_pods` | `false` |
 | `gitlab_install_redis_provision` | `true` |
@@ -184,11 +191,8 @@ Values the bundled collection resolves for `gitlab` (`components_defaults` in th
 | `install_gitlab_https_port` | `443` |
 | `install_gitlab_skip_packages` | `false` |
 | `name_space` | `gitlab-system` |
-| `operator_channel` | `stable` |
-| `operator_csv_contains` | `gitlab-operator-kubernetes` |
-| `operator_deployment_pattern` | `gitlab-controller-manager` |
 
-8 more scalar defaults are in `components_defaults.yml` in the collection.
+11 more scalar defaults are in `components_defaults.yml` in the collection.
 <!-- generated:end collection-defaults -->
 
 <!-- generated:begin connectivity -->

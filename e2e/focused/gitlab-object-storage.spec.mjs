@@ -42,7 +42,7 @@ async function openGitlab(page, apps, gitlab = {}) {
     components: ['openshift'],
     component_apps: { openshift: apps, rhel: [], patching: [], aws: [], provision: [], satellite: [] },
     component_options: { gitlab: [] },
-    component_config: { gitlab: { hostname: 'gitlab.apps.example.test', root_password: 'gitlab-root', ...gitlab } },
+    component_config: { gitlab: { hostname: 'gitlab.apps.example.test', root_password: 'gitlab-root', chart_version: '10.7.0', ...gitlab } },
     aap: { enabled: false, vault_password: 'CANARY-vault', hostname: 'https://127.0.0.1:9', organization: 'DEV' },
     git: { auto_push: false, vars_only: false, branch: 'main' },
     openshift: { api_host: 'https://api.example.test:6443', token: 'CANARY-ocp', apps_domain: 'apps.example.test', skip_tls_verify: true },

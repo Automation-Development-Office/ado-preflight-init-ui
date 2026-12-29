@@ -77,6 +77,9 @@ function admissionMessage(result) {
   return String(result?.message || '');
 }
 
+const readFailed = result => !result?.ok && result?.status !== 404;
+const reason = result => (result?.message ? ` (${String(result.message).replace(/\.$/, '')})` : '');
+
 /**
  * @param {object} options
  * @param {(path: string) => Promise<object>} options.get
@@ -86,11 +89,25 @@ function admissionMessage(result) {
 export async function discoverGitlabChartVersions({ get, post, namespace }) {
   const ns = String(namespace || 'gitlab-system').trim() || 'gitlab-system';
   const csvResult = await get(csvPath(ns));
+  const crResult = await get(gitlabPath(ns, 'gitlab'));
+  // A failed read is not evidence that the operator or GitLab is absent.
+  const failed = [csvResult, crResult].find(readFailed);
+  if (failed) {
+    return {
+      ok: false,
+      operatorDetected: false,
+      operatorVersion: '',
+      installedChartVersion: '',
+      supportedChartVersions: [],
+      selectedChartVersion: '',
+      message: `Could not check for an installed GitLab Operator in ${ns}${reason(failed)}.`
+    };
+  }
   const csvItems = csvResult?.ok ? (csvResult.body?.items || []) : [];
-  const operator = csvItems.find(item => String(item?.metadata?.name || '').includes('gitlab-operator'));
+  const operator = csvItems.find(item => String(item?.metadata?.name || '').startsWith(`${OPERATOR_PACKAGE}.`)
+    && !item?.metadata?.labels?.['olm.copiedFrom']);
   const operatorVersion = String(operator?.spec?.version || '');
 
-  const crResult = await get(gitlabPath(ns, 'gitlab'));
   const installedChartVersion = crResult?.ok
     ? String(crResult.body?.spec?.chart?.version || '')
     : '';
@@ -142,7 +159,11 @@ const OPERATOR_PACKAGE = 'gitlab-operator-kubernetes';
 const DEFAULT_CATALOG = 'certified-operators';
 const DEFAULT_CHANNEL = 'stable';
 
-const csvVersion = csv => String(csv || '').split('.v').pop();
+const csvVersion = csv => {
+  const text = String(csv || '');
+  const at = text.lastIndexOf('.v');
+  return at < 0 ? text : text.slice(at + 2);
+};
 
 export function isLatestOperatorVersion(value) {
   return ['', 'auto', 'latest'].includes(String(value || '').trim().toLowerCase());
@@ -196,15 +217,37 @@ export async function discoverGitlabOperators({ get, namespace }) {
     }));
   const sub = (subscriptions?.ok ? subscriptions.body?.items || [] : [])
     .find(item => item?.spec?.name === OPERATOR_PACKAGE);
+  // catalogStatus: 'available', 'empty' (catalogs were read), or 'unavailable'.
+  let catalogStatus = 'available';
   let catalogError = '';
-  if (!manifests?.ok) {
-    catalogError = `Could not read the operator catalogs on this cluster${manifests?.message ? ` (${manifests.message})` : ''}. You can enter an operator version manually.`;
+  if (!manifests?.ok || !Array.isArray(manifests.body?.items)) {
+    catalogStatus = 'unavailable';
+    catalogError = `Could not read the operator catalogs on this cluster${reason(manifests)}. You can enter an operator version manually.`;
   } else if (!catalogs.length) {
-    catalogError = 'No operator catalog on this cluster offers the GitLab Operator.';
+    // OLM returns an empty list while its CatalogSources are still starting or broken.
+    const sources = await get('/apis/operators.coreos.com/v1alpha1/namespaces/openshift-marketplace/catalogsources');
+    const items = sources?.ok && Array.isArray(sources.body?.items) ? sources.body.items : null;
+    const notReady = (items || [])
+      .filter(item => item?.status?.connectionState?.lastObservedState !== 'READY')
+      .map(item => item?.metadata?.name);
+    if (!items || notReady.length) {
+      catalogStatus = 'unavailable';
+      catalogError = `Operator catalogs are unavailable${items ? ` (${notReady.join(', ')} not ready)` : reason(sources)}. Discover again later, or enter an operator version manually.`;
+    } else {
+      catalogStatus = 'empty';
+      catalogError = items.length
+        ? 'No operator catalog on this cluster offers the GitLab Operator. Add it to a CatalogSource before installing.'
+        : 'This cluster has no operator catalogs. Add a CatalogSource that offers the GitLab Operator before installing.';
+    }
+  } else if (!catalogs.some(item => item.channels.some(channel => channel.versions.length))) {
+    catalogStatus = 'unavailable';
+    catalogError = 'The operator catalog lists the GitLab Operator without any versions. Discover again, or enter an operator version manually.';
   }
   return {
     operatorCatalogs: catalogs,
+    catalogStatus,
     catalogError,
+    subscriptionError: readFailed(subscriptions) ? `Could not check for an installed GitLab Operator${reason(subscriptions)}.` : '',
     installedSubscription: sub ? {
       name: String(sub.metadata?.name || ''),
       source: String(sub.spec?.source || ''),
@@ -234,11 +277,79 @@ export function gitlabOperatorChoices(result, config = {}) {
   return { catalogs, catalog, channels, channel, versions, selected, latest };
 }
 
+/** Combine chart and catalog discovery. Any failed cluster read fails the whole result. */
+export function combineGitlabDiscovery(charts, operators) {
+  if (operators.subscriptionError) {
+    return { ok: false, error: operators.subscriptionError };
+  }
+  return { ...charts, ...operators };
+}
+
+/** Why the chosen operator would stop the install, or '' when it can proceed. */
+export function gitlabOperatorProblem(result, config = {}) {
+  const requested = csvVersion(String(config.operator_version || '').trim().replace(/^v(?=\d)/, ''));
+  const latest = isLatestOperatorVersion(config.operator_version);
+  const sub = result?.installedSubscription;
+  if (result?.operatorDetected || sub) {
+    const installed = result.operatorVersion || sub?.version || '';
+    const conflict = (!latest && requested !== installed)
+      || (sub && config.operator_catalog_source && config.operator_catalog_source !== sub.source)
+      || (sub && config.operator_catalog_channel && config.operator_catalog_channel !== sub.channel);
+    return conflict ? 'The saved operator settings do not match the installed operator, so the install would stop.' : '';
+  }
+  const choices = gitlabOperatorChoices(result, config);
+  if (result?.catalogStatus === 'empty') return result.catalogError;
+  if (result?.catalogStatus !== 'available') return '';
+  if (!choices.catalog) return 'Choose an operator catalog.';
+  if (!choices.channel) return 'Choose an operator channel.';
+  if (!latest && !choices.selected) return `${config.operator_version} is not available in this catalog and channel. Choose another version.`;
+  return '';
+}
+
+/** Help text under the operator version field. */
+export function gitlabOperatorHelp(result, config = {}, manual = false) {
+  if (result?.operatorDetected || result?.installedSubscription) return 'Preserves the installed operator version.';
+  const version = String(config.operator_version || '').trim();
+  if (isLatestOperatorVersion(version)) {
+    return manual
+      ? 'Enter the version to install and pin. While this is empty, ADO installs the newest available operator.'
+      : 'Installs the newest available operator in the selected channel.';
+  }
+  return `Installs and pins operator ${version}.`;
+}
+
+/**
+ * Object storage that ADO's supported install needs, by chart major version.
+ * 'required' shows and requires S3. 'none' hides S3 and is only for an install
+ * that ado/plugins/filter/gitlab_install.py explicitly supports without it.
+ * This is ADO's install decision, so chart 9 requires S3 although upstream bundles storage.
+ */
+export const GITLAB_S3_BY_CHART = { 9: 'required', 10: 'required' };
+
+/**
+ * How the form treats object storage.
+ * state: 'hidden' | 'unknown' | 'required' | 'unsupported' | 'existing'
+ */
+export function gitlabStoragePlan(config = {}, result = null, support = GITLAB_S3_BY_CHART) {
+  const plan = (state, chart = '') => ({ state, chart });
+  if (config.operator_only === true) return plan('hidden');
+  const installed = result?.installedChartVersion || '';
+  if (installed || config.object_storage_keep_existing === true) return plan('existing', installed);
+  const chart = String((isAutoChartVersion(config.chart_version) ? result?.selectedChartVersion : config.chart_version) || '').trim();
+  const match = chart.match(/^(\d+)\.\d/);
+  if (!match) return plan('unknown');
+  const major = Number(match[1]);
+  if (major < 9) return plan('unsupported', chart);
+  // ADO installs charts newer than 10 with the same external dependencies.
+  const need = support[major] || 'required';
+  return plan(need === 'none' ? 'hidden' : 'required', chart);
+}
+
 /** Dependencies ADO uses for a chart version. */
 export function gitlabChartRequirements(version) {
-  const major = Number.parseInt(String(version || ''), 10);
+  const major = /^\d+\.\d/.test(String(version || '').trim()) ? Number.parseInt(version, 10) : NaN;
   if (!Number.isFinite(major)) {
-    return 'Requirements for this install will be resolved after the operator is ready. ADO uses PostgreSQL, Redis, and existing S3 storage for both chart 9.x and 10.x.';
+    return 'Requirements for this install will be resolved after the operator is ready.';
   }
   if (major < 9) return `ADO does not install chart ${version}. Choose chart 9.x or newer.`;
   if (major === 9) {

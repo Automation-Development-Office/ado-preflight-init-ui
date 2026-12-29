@@ -7,6 +7,7 @@ import { enrichMissingFields } from './fieldFocus.mjs';
 import { SECRET_PLACEHOLDERS } from './preflightSecrets.mjs';
 import { usableToken } from './openshiftConnection.mjs';
 import { missingStig } from './stigConfig.mjs';
+import { gitlabOperatorProblem, gitlabStoragePlan } from './gitlabChartDiscovery.mjs';
 import { gitlabS3Endpoint, invalidGitlabBuckets, normalizeGitlabObjectStorage } from './gitlabObjectStorage.mjs';
 import { sshPublicKeyLabel, sshPublicKeyProblem } from './sshPublicKey.mjs';
 import {
@@ -121,19 +122,25 @@ function missingRhbk(data) {
   return missingRhbkSelectedOperations(data);
 }
 
-function missingGitlab(data) {
+function missingGitlab(data, helpers = {}) {
   const g = normalizeGitlabObjectStorage(cfg(data, 'gitlab'));
   const missing = [];
   const standalone = (data?.component_options?.gitlab || []).includes('standalone');
+  const found = helpers.gitlabDiscovery || null;
+  if (!standalone) pushMissing(missing, 'Valid operator version', !gitlabOperatorProblem(found, g));
   if (!standalone && g.operator_only === true) return missing;
   pushMissing(missing, 'Root password', filled(g.standalone_root_password) || filled(g.root_password) || filled(g.admin_password));
   if (standalone) return missing;
-  // With an automatic chart, S3 may stay empty. ADO then checks it after
+  // With an unresolved chart, S3 may stay empty. ADO then checks it after
   // resolving the chart and before creating dependencies.
-  const chartKnown = /^\d+\./.test(trim(g.chart_version));
+  const plan = gitlabStoragePlan(g, found);
   const s3Started = ['endpoint', 'access_key', 'secret_key'].some(key => filled(g[`object_storage_${key}`]));
-  if (g.object_storage_keep_existing !== true) {
-    if (chartKnown || s3Started) {
+  if (found) {
+    pushMissing(missing, 'Supported chart version', plan.state !== 'unsupported');
+    pushMissing(missing, 'S3 settings for a new GitLab', plan.state !== 'existing' || Boolean(plan.chart));
+  }
+  if (plan.state === 'required' || plan.state === 'unknown') {
+    if (plan.state === 'required' || s3Started) {
       pushMissing(missing, 'S3 endpoint URL', Boolean(gitlabS3Endpoint(g.object_storage_endpoint)));
       pushMissing(missing, 'S3 access key', filled(g.object_storage_access_key));
       pushMissing(missing, 'S3 secret key', filled(g.object_storage_secret_key));
@@ -159,6 +166,29 @@ function missingGitlab(data) {
     pushMissing(missing, 'Redis host', filled(g.redis_host));
   }
   return missing;
+}
+
+/** GitLab readiness when nothing is missing. An unresolved chart never blocks the run. */
+function gitlabReadiness(data, helpers) {
+  if ((data?.component_options?.gitlab || []).includes('standalone')) return null;
+  const g = normalizeGitlabObjectStorage(cfg(data, 'gitlab'));
+  const base = { status: 'ready', missing: [], missingFields: [], message: '', validated: true, scoped: true };
+  if (g.operator_only === true) {
+    return { ...base, label: 'Ready for operator install', message: 'This run installs only the GitLab Operator.' };
+  }
+  const plan = gitlabStoragePlan(g, helpers.gitlabDiscovery || null);
+  if (plan.state === 'unknown' || plan.state === 'unsupported') {
+    return {
+      ...base,
+      status: 'unverified',
+      validated: false,
+      label: 'Ready for discovery',
+      message: plan.state === 'unknown'
+        ? 'Chart requirements are unresolved. The run can start: ADO installs the operator and resolves the chart, then stops before creating GitLab if required S3 settings are missing.'
+        : `ADO does not install chart ${plan.chart} for a new GitLab. Discover versions to check for an existing install.`
+    };
+  }
+  return { ...base, label: 'Ready for GitLab install' };
 }
 
 function missingBookstack(data) {
@@ -520,6 +550,8 @@ export function componentReadiness(id, data, { selected = false, helpers = {} } 
       validated: true
     };
   }
+  const scoped = id === 'gitlab' ? gitlabReadiness(data, helpers) : null;
+  if (scoped) return scoped;
   return {
     status: 'ready',
     missing: [],

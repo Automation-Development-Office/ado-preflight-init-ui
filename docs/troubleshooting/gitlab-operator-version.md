@@ -16,7 +16,7 @@ You want a specific GitLab Operator version, want to install only the operator, 
 - The job fails with `is not available in catalog` and lists the available versions.
 - The job fails with `ADO does not upgrade or downgrade an existing operator.`
 - The job fails with `ADO did not approve it.` for an InstallPlan.
-- Preflight reports `Could not read the operator catalogs on this cluster`.
+- Preflight reports `Could not read the operator catalogs on this cluster`, `Could not check for an installed GitLab Operator`, or `Operator catalogs are unavailable`.
 
 ## Root cause
 
