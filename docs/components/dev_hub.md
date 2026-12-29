@@ -77,10 +77,10 @@ Values the bundled collection resolves for `dev_hub` (`components_defaults` in t
 | `all_namespaces_install` | `true` |
 | `dev_hub_catalog_url` | — |
 | `dev_hub_gitlab_host` | `gitlab-git.{{ bootstrap_resolve_component_app_domain }}` |
-| `dev_hub_hostname` | — (empty in Preflight; set for your environment) |
-| `dev_hub_instance_name` | — (empty in Preflight; set for your environment) |
+| `dev_hub_hostname` | `backstage-devhub-rhdh.{{ bootstrap_resolve_component_app_domain }}` |
+| `dev_hub_instance_name` | `devhub` |
 | `dev_hub_keycloak_client_id` | `rhdh` |
-| `dev_hub_keycloak_realm` | — (empty in Preflight; set for your environment) |
+| `dev_hub_keycloak_realm` | `{{ rhbk_realm | default(ocp_rhbk_realm, true) | default('', true) }}` |
 | `name_space` | `rhdh` |
 | `operator_channel` | `fast` |
 | `operator_csv_contains` | `rhdh-operator` |

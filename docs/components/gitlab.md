@@ -21,9 +21,34 @@ Installs GitLab on OpenShift with the GitLab Operator or on a RHEL host.
 
 ## Purpose
 
-Select **GitLab** to deploy GitLab through ADO. On OpenShift the `gitlab_install` role installs GitLab with the GitLab Operator. The compact form asks for hostname, root password, storage class and capacity, object storage, TLS, and chart version. PostgreSQL, Redis, image overrides, and bucket details stay under **Advanced Configuration**. The standalone target uses `install_gitlab`.
+Select **GitLab** to deploy GitLab through ADO. On OpenShift the `gitlab_install` role installs GitLab with the GitLab Operator. The compact form asks for operator and chart versions, hostname, root password, storage class and capacity, object storage, and TLS. PostgreSQL, Redis, and image overrides stay under **Advanced Configuration**. The standalone target uses `install_gitlab`.
 
-**Object storage** is required for a new chart 10 install. Choose **Deploy dedicated object storage** or **Use existing S3-compatible storage**. An existing MinIO service is existing S3 storage. Dedicated storage creates the GitLab buckets. Existing S3 creates buckets only when you authorize it.
+**Operator version** defaults to **Latest**. **Discover Versions** reads the catalogs, channels, and versions configured on your cluster, including mirrored catalogs. Choosing a specific version pins it with manual InstallPlan approval, and ADO approves only the plan for that version. An installed operator is shown read-only and kept. If discovery fails, you can type a version.
+
+**Chart version** is a separate choice. One operator can support both 9.x and 10.x charts. Before the operator is installed, the catalog shows at most one example chart. The verified list comes from the installed operator. Automatic selection uses the newest supported chart and never falls back to an older one.
+
+**Install Operator Only** under **Advanced Configuration** stops after the operator is ready and reports its charts. It needs no application settings. Return to the same form and select **Continue to GitLab settings** to finish.
+
+| Chart | Upstream GitLab | ADO-supported configuration for new installs |
+| --- | --- | --- |
+| 10.x (GitLab 19) | Requires external dependencies. PostgreSQL 17.x–18.x. | Managed PostgreSQL 18, Redis, and existing S3 storage |
+| 9.x (GitLab 18) | Supports bundled PostgreSQL, Redis, and MinIO, or external services. PostgreSQL 16.5–17.x. | External dependencies only: managed PostgreSQL 16, Redis, and existing S3 storage. ADO disables the bundled services because their images are outdated or no longer published. |
+
+PostgreSQL ranges come from the [GitLab installation requirements](https://docs.gitlab.com/install/requirements/#postgresql). For an external database, create database `gitlabhq_production` and user `gitlab` first. ADO checks the server version before creating dependencies. Existing databases, volumes, and credentials are kept and never upgraded automatically.
+
+The root password applies only to a new install. Reruns keep the existing credentials.
+
+The 9.x path was validated by rendering charts 9.0.0 and 9.11.4 with Helm and has not been run on a live cluster. Older 9.x installs keep their bundled dependencies. GitLab describes OLM installation as experimental and does not support issues with instances deployed that way.
+
+**Object storage** is required for a new install and must come from an existing S3-compatible service. A persistent volume StorageClass does not replace S3. GitLab consumes object storage and does not deploy or manage it.
+
+- Enter the endpoint URL, region, access key, and secret key. Bucket names, TLS verification, and path-style addressing are under **Buckets and connection options**.
+- With an automatic chart you may leave S3 empty. ADO then checks after resolving the chart and stops before creating dependencies if S3 is needed.
+- **Test Connection** is a read-only check of the endpoint, keys, and buckets.
+- The S3 TLS verification option covers only Test Connection, the bucket check, and backups. GitLab and its registry always verify certificates at runtime.
+- Buckets must already exist unless you select **Allow ADO to create missing buckets**.
+- GitLab uses any S3-compatible service through the endpoint and keys you enter. The service must be running before GitLab is installed.
+- **Keep the object storage of an already installed GitLab** preserves an existing deployment's endpoint, credentials, buckets, and data, including MinIO resources created by older releases.
 
 **TLS** defaults to the OpenShift ingress certificate. cert-manager, an existing TLS Secret, and a manual certificate are explicit alternatives. **Discover issuers and TLS secrets** lists available issuers. ADO does not select cert-manager just because it is installed.
 
@@ -31,10 +56,10 @@ Managed PostgreSQL and Redis are the defaults. **Chart version** defaults to aut
 
 ## Prerequisites
 
-- OpenShift API URL and token (Step 3 OpenShift tab), and the GitLab Operator installed with its CRDs available.
+- OpenShift API URL and token (Step 3 OpenShift tab), and a cluster catalog that offers the GitLab Operator.
 - A root password.
 - A StorageClass suitable for Gitaly (see [storage_class](storage_class.md)). NFS classes are rejected for Gitaly.
-- An object storage choice for new chart 10 installs.
+- An existing S3-compatible object storage service for new installs.
 - For disconnected clusters, mirrored GitLab Operator, chart, and workload images. Configurable image fields do not by themselves provide disconnected support.
 - Secrets are encrypted with the vault password from Step 1.
 
@@ -45,7 +70,6 @@ With the default form values the Step 4 validator reports these fields as missin
 Enabling options can add more; the badge always lists the current gaps.
 
 - Root password
-- Object storage
 <!-- generated:end required-fields -->
 
 <!-- generated:begin field-reference -->
@@ -57,25 +81,31 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | --- | --- | --- | --- | --- |
 | Root password | `component_config.gitlab.root_password` | — (secret; never shown) | No | Initial GitLab root (web UI) password written to the gitlab-root-password-secret and vault_gitlab.yml. |
 | Storage capacity | `component_config.gitlab.storage_size` | `50Gi` | No | Gitaly persistent volume size. Default: 50Gi. Existing volumes are preserved. |
-| S3 endpoint | `component_config.gitlab.object_storage_endpoint` | — | No | Host or URL of the existing S3-compatible service. |
+| S3 endpoint URL | `component_config.gitlab.object_storage_endpoint` | — | No | Full URL of the existing S3-compatible service, including the port when it is not 80 or 443. |
+| S3 region | `component_config.gitlab.object_storage_region` | `us-east-1` | No | — |
 | S3 access key | `component_config.gitlab.object_storage_access_key` | — (secret; never shown) | No | — |
 | S3 secret key | `component_config.gitlab.object_storage_secret_key` | — (secret; never shown) | No | — |
+| Artifacts bucket | `component_config.gitlab.object_storage_buckets.artifacts` | — | No | — |
+| LFS bucket | `component_config.gitlab.object_storage_buckets.lfs` | — | No | — |
+| Uploads bucket | `component_config.gitlab.object_storage_buckets.uploads` | — | No | — |
+| Packages bucket | `component_config.gitlab.object_storage_buckets.packages` | — | No | — |
+| Registry bucket | `component_config.gitlab.object_storage_buckets.registry` | — | No | — |
+| Backups bucket | `component_config.gitlab.object_storage_buckets.backups` | — | No | — |
+| Temporary backup bucket | `component_config.gitlab.object_storage_buckets.tmp` | — | No | — |
 | Issuer kind | `component_config.gitlab.tls_issuer_kind` | `ClusterIssuer` | No | Issuer or ClusterIssuer. |
 | Issuer name | `component_config.gitlab.tls_issuer_name` | — | No | Discover issuers, or type the Issuer or ClusterIssuer name. |
 | TLS secret name | `component_config.gitlab.tls_secret_name` | — (secret; never shown) | No | Discover TLS secrets, or type the Secret name. |
+| Operator catalog (optional) | `component_config.gitlab.operator_catalog_source` | — | No | CatalogSource name. Empty uses certified-operators, or the only catalog that offers GitLab. |
+| Operator channel (optional) | `component_config.gitlab.operator_catalog_channel` | — | No | Empty uses stable, or the catalog default channel. |
 | Replicas | `component_config.gitlab.replicas` | `1` | No | — |
 | PostgreSQL PVC size | `component_config.gitlab.postgres_storage_size` | `10Gi` | No | — |
-| PostgreSQL image (optional) | `component_config.gitlab.postgres_image` | — | No | — |
+| PostgreSQL image (optional) | `component_config.gitlab.postgres_image` | — | No | Empty selects PostgreSQL 16 for chart 9.x or PostgreSQL 18 for chart 10.x. |
 | PostgreSQL host:port | `component_config.gitlab.postgres_host` | — | No | — |
 | PostgreSQL password | `component_config.gitlab.postgres_password` | — (secret; never shown) | No | — |
 | Redis host | `component_config.gitlab.redis_host` | — | No | — |
 | Redis password (optional) | `component_config.gitlab.redis_password` | — (secret; never shown) | No | — |
 | Redis PVC size | `component_config.gitlab.redis_storage_size` | `8Gi` | No | — |
 | Redis image (optional) | `component_config.gitlab.redis_image` | — | No | — |
-| Object storage PVC size | `component_config.gitlab.object_storage_storage_size` | `20Gi` | No | — |
-| Object storage image (optional) | `component_config.gitlab.object_storage_image` | — | No | Override the pinned default when using a mirrored image. |
-| S3 port | `component_config.gitlab.object_storage_port` | `9000` | No | — |
-| S3 region | `component_config.gitlab.object_storage_region` | `us-east-1` | No | — |
 | VM hostname | `component_config.gitlab.standalone_hostname` | — | No | — |
 | External URL | `component_config.gitlab.standalone_external_url` | — | No | — |
 | IP note (inventory) | `component_config.gitlab.standalone_ip_note` | — | No | — |
@@ -92,9 +122,12 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.gitlab.hostname` | — |
 | `component_config.gitlab.storage` | — |
 | `component_config.gitlab.chart_version` | `auto` |
-| `component_config.gitlab.object_storage_mode` | — |
-| `component_config.gitlab.object_storage_tls` | `false` |
+| `component_config.gitlab.operator_version` | `latest` |
+| `component_config.gitlab.operator_only` | `false` |
+| `component_config.gitlab.object_storage_tls_verify` | `true` |
+| `component_config.gitlab.object_storage_path_style` | `true` |
 | `component_config.gitlab.object_storage_create_buckets` | `false` |
+| `component_config.gitlab.object_storage_keep_existing` | `false` |
 | `component_config.gitlab.tls_mode` | `edge` |
 | `component_config.gitlab.tls_crt` | — (secret; never shown) |
 | `component_config.gitlab.tls_key` | — (secret; never shown) |
@@ -131,9 +164,16 @@ Values the bundled collection resolves for `gitlab` (`components_defaults` in th
 | `gitlab_install_database_provision` | `true` |
 | `gitlab_install_enable_postgresql` | `false` |
 | `gitlab_install_hostname` | `gitlab.{{ bootstrap_resolve_component_app_domain }}` |
+| `gitlab_install_object_storage_mode` | — |
+| `gitlab_install_object_storage_storage_size` | `20Gi` |
 | `gitlab_install_postgres_image` | `registry.redhat.io/rhel9/postgresql-15:latest` |
+| `gitlab_install_postgres_storage_size` | `10Gi` |
+| `gitlab_install_recover_stuck_pods` | `false` |
+| `gitlab_install_redis_provision` | `true` |
+| `gitlab_install_redis_storage_size` | `8Gi` |
 | `gitlab_install_storage_class` | — |
-| `gitlab_install_storage_size` | `20Gi` |
+| `gitlab_install_storage_size` | `50Gi` |
+| `gitlab_install_tls_mode` | `edge` |
 | `host_suffix` | `gitlab` |
 | `hostname` | `gitlab.{{ bootstrap_resolve_component_app_domain }}` |
 | `ingress_class` | `openshift-default` |
@@ -147,15 +187,8 @@ Values the bundled collection resolves for `gitlab` (`components_defaults` in th
 | `operator_channel` | `stable` |
 | `operator_csv_contains` | `gitlab-operator-kubernetes` |
 | `operator_deployment_pattern` | `gitlab-controller-manager` |
-| `operator_name` | `gitlab-operator-kubernetes` |
-| `operator_name_substring` | `gitlab-operator-kubernetes` |
-| `operator_namespace` | `gitlab-system` |
-| `operator_source` | `certified-operators` |
-| `operator_source_namespace` | `openshift-marketplace` |
-| `operator_subscription_namespace` | `gitlab-system` |
-| `operatorgroup` | `gitlab-operators` |
 
-1 more scalar defaults are in `components_defaults.yml` in the collection.
+8 more scalar defaults are in `components_defaults.yml` in the collection.
 <!-- generated:end collection-defaults -->
 
 <!-- generated:begin connectivity -->
@@ -195,16 +228,18 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 
 ## Verify
 
-- Step 4 badge reads **Ready** after the root password and object storage choice are present.
+- Step 4 badge reads **Ready** after the root password is present, along with S3 settings when a chart is chosen explicitly.
 - After the job runs: the GitLab Route answers with TLS termination and the root user can sign in.
 
 ## Troubleshooting
 
 - **Attention Needed** — root password or object storage missing.
-- Object storage not chosen, or required buckets missing — [GitLab object storage required](../troubleshooting/gitlab-object-storage-required.md).
+- S3 settings incomplete, or required buckets missing — [GitLab object storage required](../troubleshooting/gitlab-object-storage-required.md).
 - Route TLS does not match the selected certificate mode — [GitLab Route TLS](../troubleshooting/gitlab-route-tls.md).
 - Pods stuck terminating on unreachable nodes — recovery is off by default. Authorize **Recover stuck pods** in Advanced Configuration only when you intend to force-delete those pods.
 - SAML username problems — [GitLab SAML username](../troubleshooting/gitlab-saml-username.md); unused Keycloak client — [GitLab unused Keycloak client](../troubleshooting/gitlab-unused-keycloak-client.md).
+- PostgreSQL version rejected or root password unknown — [GitLab installation checks](../troubleshooting/gitlab-install-checks.md).
+- Operator version unavailable or InstallPlan refused — [GitLab Operator version](../troubleshooting/gitlab-operator-version.md).
 - Chart version rejected by the operator — [GitLab chart version unsupported](../troubleshooting/gitlab-chart-version-unsupported.md).
 
 <!-- generated:begin status -->

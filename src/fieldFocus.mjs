@@ -313,6 +313,24 @@ export const COMPONENT_FIELD_META = {
     }
   },
   gitlab: {
+    'S3 endpoint URL': {
+      key: 'gitlab.object_storage_endpoint',
+      path: 'component_config.gitlab.object_storage_endpoint',
+      focusId: 'component_config.gitlab.object_storage_endpoint',
+      error: err('S3 endpoint URL')
+    },
+    'S3 access key': {
+      key: 'gitlab.object_storage_access_key',
+      path: 'component_config.gitlab.object_storage_access_key',
+      focusId: 'component_config.gitlab.object_storage_access_key',
+      error: err('S3 access key')
+    },
+    'S3 secret key': {
+      key: 'gitlab.object_storage_secret_key',
+      path: 'component_config.gitlab.object_storage_secret_key',
+      focusId: 'component_config.gitlab.object_storage_secret_key',
+      error: err('S3 secret key')
+    },
     'Root password': {
       key: 'gitlab.root_password',
       path: 'component_config.gitlab.standalone_root_password',

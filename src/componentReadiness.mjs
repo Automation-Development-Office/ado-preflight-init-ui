@@ -7,6 +7,7 @@ import { enrichMissingFields } from './fieldFocus.mjs';
 import { SECRET_PLACEHOLDERS } from './preflightSecrets.mjs';
 import { usableToken } from './openshiftConnection.mjs';
 import { missingStig } from './stigConfig.mjs';
+import { gitlabS3Endpoint, invalidGitlabBuckets, normalizeGitlabObjectStorage } from './gitlabObjectStorage.mjs';
 import { sshPublicKeyLabel, sshPublicKeyProblem } from './sshPublicKey.mjs';
 import {
   aapInstallStorageMissing,
@@ -121,17 +122,23 @@ function missingRhbk(data) {
 }
 
 function missingGitlab(data) {
-  const g = cfg(data, 'gitlab');
+  const g = normalizeGitlabObjectStorage(cfg(data, 'gitlab'));
   const missing = [];
   const standalone = (data?.component_options?.gitlab || []).includes('standalone');
+  if (!standalone && g.operator_only === true) return missing;
   pushMissing(missing, 'Root password', filled(g.standalone_root_password) || filled(g.root_password) || filled(g.admin_password));
   if (standalone) return missing;
-  const mode = String(g.object_storage_mode || '').trim().toLowerCase();
-  pushMissing(missing, 'Object storage', mode === 'dedicated' || mode === 'external');
-  if (mode === 'external') {
-    pushMissing(missing, 'Object storage endpoint', filled(g.object_storage_endpoint));
-    pushMissing(missing, 'Object storage access key', filled(g.object_storage_access_key));
-    pushMissing(missing, 'Object storage secret key', filled(g.object_storage_secret_key));
+  // With an automatic chart, S3 may stay empty. ADO then checks it after
+  // resolving the chart and before creating dependencies.
+  const chartKnown = /^\d+\./.test(trim(g.chart_version));
+  const s3Started = ['endpoint', 'access_key', 'secret_key'].some(key => filled(g[`object_storage_${key}`]));
+  if (g.object_storage_keep_existing !== true) {
+    if (chartKnown || s3Started) {
+      pushMissing(missing, 'S3 endpoint URL', Boolean(gitlabS3Endpoint(g.object_storage_endpoint)));
+      pushMissing(missing, 'S3 access key', filled(g.object_storage_access_key));
+      pushMissing(missing, 'S3 secret key', filled(g.object_storage_secret_key));
+    }
+    pushMissing(missing, 'Valid S3 bucket names', invalidGitlabBuckets(g.object_storage_buckets).length === 0);
   }
   const tlsMode = String(g.tls_mode || 'edge').trim().toLowerCase();
   if (tlsMode === 'cert_manager') {

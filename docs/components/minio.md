@@ -92,7 +92,7 @@ Values the bundled collection resolves for `minio` (`components_defaults` in the
 | `minio_console_hostname` | `minio-console-{{ name_space | default('minio') }}.{{ bootstrap_resolv…` |
 | `minio_deployment_name` | `minio` |
 | `minio_keycloak_namespace` | `keycloak` |
-| `minio_keycloak_realm` | — (empty in Preflight; set for your environment) |
+| `minio_keycloak_realm` | `{{ rhbk_realm | default(ocp_rhbk_realm, true) | default('', true) }}` |
 | `minio_oidc_claim_name` | `policy` |
 | `minio_oidc_client_id` | `minio` |
 | `minio_oidc_display_name` | `Keycloak` |

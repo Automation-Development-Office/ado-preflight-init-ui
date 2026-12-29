@@ -2,52 +2,57 @@
 id: gitlab-object-storage-required
 component: infra.automation_development_office.gitlab_install
 status: source-fixed
-keywords: gitlab, object storage, s3, minio, dedicated, external, bucket, chart 10, gitlab-artifacts, gitlab_install_object_storage_mode, needs object storage, dedicated or external
+keywords: gitlab, object storage, s3, minio, bucket, chart 10, chart 9, stopped before creating gitlab dependencies, gitlab-artifacts, gitlab_install_object_storage_mode, gitlab_install_object_storage_endpoint, needs object storage, dedicated or external, does not replace s3, gitlab object storage bucket check failed, storage class
 ---
 
-# GitLab install stopped because object storage was not chosen
+# GitLab install needs existing S3-compatible object storage
 
 ## Problem
 
-A new OpenShift GitLab install using chart 10 needs S3-compatible object storage. The run stopped before GitLab became ready, or Step 4 showed **Attention Needed**.
+A new OpenShift GitLab install needs object storage from an existing S3-compatible service. The run stopped before GitLab was installed, or Step 4 showed **Attention Needed**.
 
 ## Symptoms
 
-- Step 4 → GitLab lists **Object storage** as missing.
-- The job fails with a message that chart 10 needs `gitlab_install_object_storage_mode` set to `dedicated` or `external`.
-- GitLab later reports missing buckets such as `gitlab-artifacts`, `git-lfs`, or `gitlab-uploads`.
+- Step 4 → GitLab lists **S3 endpoint URL**, **S3 access key**, or **S3 secret key** as missing.
+- The job fails with `GitLab chart 10.x needs object storage from an existing S3-compatible service.`
+- The job fails with `ADO stopped before creating GitLab dependencies.`
+- The job fails with `GitLab object storage bucket check failed`.
+- Older releases failed with `Set gitlab_install_object_storage_mode to dedicated or external.`
 
 ## Root cause
 
-Chart 10 does not include in-chart MinIO. ADO previously created ephemeral object storage and did not create the buckets GitLab requires. A new install now requires an explicit choice:
-
-- **Deploy dedicated object storage** creates a persistent MinIO-compatible service in the GitLab namespace and creates the required buckets.
-- **Use existing S3-compatible storage** uses the endpoint and keys you provide. An existing MinIO service is this option, not a third install mode. Bucket creation on existing storage happens only when **Create missing buckets** is selected.
+Chart 10.x does not include object storage. Upstream chart 9.x supports bundled MinIO. ADO supports only external S3 storage for new installs and disables the bundled MinIO because its images are no longer published. A persistent volume StorageClass, such as NFS or block storage, does not replace S3. The GitLab component only consumes object storage. It no longer deploys a dedicated MinIO service.
 
 ## Resolution
 
-1. Open Step 4 → GitLab → Install GitLab.
-2. Choose object storage.
-3. For existing S3, enter the endpoint, access key, and secret key. Use **Fill from selected MinIO component** only to copy values from a MinIO component already selected in this run.
-4. Re-run bootstrap. Using AAP and Without AAP use the same `gitlab_install` role.
+1. Make sure an S3-compatible service is running and reachable from the cluster. GitLab only consumes object storage and does not deploy a service.
+2. Open Step 4 → GitLab → **Object storage**.
+3. Enter the S3 endpoint URL, region, access key, and secret key.
+4. Open **Buckets and connection options** to rename buckets or change TLS verification and path-style addressing.
+5. Select **Test Connection**. This check is read-only.
+6. Create any missing buckets, or select **Allow ADO to create missing buckets**.
+7. Re-run bootstrap. Using AAP and Without AAP run the same `gitlab_install` role. The operator installed by the failed run is kept.
 
-Existing GitLab installs keep their current object storage. ADO does not migrate object storage automatically.
+For a GitLab that is already installed, select **Keep the object storage of an already installed GitLab**. ADO keeps its endpoint, credentials, buckets, and data. MinIO resources created by older GitLab installs are left running. Changing the endpoint or bucket names of an installed GitLab requires a manual migration.
+
+Turning off TLS verification affects only Test Connection, the bucket check, and backups. GitLab and its registry always verify S3 certificates at runtime, so a passing test with verification off does not prove GitLab can connect.
 
 ## Discovery
 
-```text
-Chart 10.7.0 needs object storage.
-Set gitlab_install_object_storage_mode to dedicated or external.
+```bash
+oc logs job/gitlab-bucket-ensure -n gitlab-system
 ```
-
-In Preflight, the compact GitLab form shows **Object storage** above Advanced Configuration.
 
 ## Verification
 
-Source tests cover dedicated and external overlay mapping, generated chart values that require buckets, and bucket-helper behavior. Runtime verification needs a collection rebuild and an operator restart of Preflight Init.
+**Test Connection** reports that all buckets are accessible, and the GitLab job reports the S3 endpoint it will use.
+
+Source tests cover generation, validation, and the read-only connection test. Runtime verification needs a collection rebuild and an operator restart of Preflight Init.
 
 ## Sources
 
-- `ado/roles/gitlab_install/tasks/provision-gitlab-object-storage.yml`
+- `ado/plugins/filter/gitlab_install.py`
+- `ado/roles/gitlab_install/tasks/resolve-gitlab-object-storage.yml`
+- `ado/roles/gitlab_install/tasks/configure-gitlab-object-storage.yml`
 - `ado/roles/gitlab_install/tasks/ensure-gitlab-buckets.yml`
-- `ado-preflight-redesign/src/App.jsx`
+- `ado-preflight-redesign/src/gitlabS3ConnectionTest.mjs`

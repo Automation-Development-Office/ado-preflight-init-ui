@@ -143,8 +143,10 @@ const {
   installAapAdmissionBlockedBody
 } = require('./src/aapInstallAdmission.mjs');
 const { createOpenshiftTransport, safeApiHost } = require('./src/ocpApiTransport.mjs');
-const { discoverGitlabChartVersions } = require('./src/gitlabChartDiscovery.mjs');
+const { discoverGitlabChartVersions, discoverGitlabOperators, normalizeGitlabOperator } = require('./src/gitlabChartDiscovery.mjs');
 const { discoverGitlabTlsResources } = require('./src/gitlabInstallDiscovery.mjs');
+const { normalizeGitlabObjectStorage } = require('./src/gitlabObjectStorage.mjs');
+const { testGitlabS3Connection } = require('./src/gitlabS3ConnectionTest.mjs');
 const { runVirtDiscovery, runVirtualizationCheck } = require('./src/ocpVirtApi.mjs');
 const { detectIngressDomain } = require('./src/ocpIngressDomain.mjs');
 const { runOpenShiftConnectionTest } = require('./src/openshiftConnectionTest.mjs');
@@ -3762,9 +3764,7 @@ function normalizePreflightPayload(input) {
     if (!data.component_config.gitlab.redis_storage_size) {
       data.component_config.gitlab.redis_storage_size = '8Gi';
     }
-    if (!data.component_config.gitlab.object_storage_storage_size) {
-      data.component_config.gitlab.object_storage_storage_size = '20Gi';
-    }
+    data.component_config.gitlab = normalizeGitlabOperator(normalizeGitlabObjectStorage(data.component_config.gitlab));
     const chartVersion = String(data.component_config.gitlab.chart_version || '').trim();
     if (!chartVersion || ['auto', 'detect', 'latest'].includes(chartVersion.toLowerCase())) {
       data.component_config.gitlab.chart_version = 'auto';
@@ -7742,9 +7742,7 @@ app.post('/api/openshift/gitlab-chart-versions', async (req, res) => {
   }
 
   try {
-    const result = await discoverGitlabChartVersions({
-      namespace,
-      get: async apiPath => {
+    const get = async apiPath => {
         try {
           const body = await openshiftApiGetJson(apiHost, token, apiPath, skipTls);
           return { ok: true, status: 200, body };
@@ -7753,7 +7751,10 @@ app.post('/api/openshift/gitlab-chart-versions', async (req, res) => {
           const status = /HTTP 404/.test(message) ? 404 : 0;
           return { ok: false, status, message };
         }
-      },
+    };
+    const [charts, operators] = await Promise.all([discoverGitlabChartVersions({
+      namespace,
+      get,
       post: async (apiPath, body) => openshiftApiSendJson(
         apiHost,
         token,
@@ -7765,7 +7766,8 @@ app.post('/api/openshift/gitlab-chart-versions', async (req, res) => {
         status: sent.statusCode,
         body: sent.body
       }))
-    });
+    }), discoverGitlabOperators({ namespace, get })]);
+    const result = { ...charts, ...operators };
     event(
       result.operatorDetected
         ? `GitLab chart discovery found operator ${result.operatorVersion || 'unknown'}`
@@ -7812,6 +7814,15 @@ app.post('/api/openshift/gitlab-tls-resources', async (req, res) => {
     const message = String(err?.message || 'GitLab TLS discovery failed.')
       .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
     res.status(502).json({ ok: false, error: message });
+  }
+});
+
+app.post('/api/gitlab/s3-test-connection', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  try {
+    res.status(200).json(await testGitlabS3Connection(req.body || {}));
+  } catch {
+    res.status(502).json({ ok: false, status: 'error', message: 'S3 connection test failed.', buckets: [] });
   }
 });
 

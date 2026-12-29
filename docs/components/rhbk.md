@@ -160,12 +160,12 @@ Values the bundled collection resolves for `rhbk` (`components_defaults` in the 
 | `install_rhbk_servicemonitor_enabled` | `true` |
 | `keycloak_login_events_exporter_enabled` | `false` |
 | `keycloak_login_events_exporter_namespace` | `grafana` |
-| `keycloak_login_events_realms` | — (empty in Preflight; set for your environment) |
+| `keycloak_login_events_realms` | — |
 | `name_space` | `keycloak` |
 | `ocp_rhbk_admin_user` | `admin` |
 | `ocp_rhbk_hostname` | `keycloak.{{ bootstrap_resolve_component_app_domain }}` |
 | `ocp_rhbk_http_edge` | `true` |
-| `ocp_rhbk_realm` | — (empty in Preflight; set for your environment) |
+| `ocp_rhbk_realm` | — |
 | `ocp_rhbk_use_default_ingress_cert` | `false` |
 | `operator_channel` | `stable-v26.2` |
 | `operator_csv_contains` | `rhbk-operator` |
