@@ -33,7 +33,7 @@ export const SECRET_KEY_ALLOWLIST = new Set([
 /** Object-valued fields that scrub/import must restore to {} when a placeholder string appears. */
 export const SECRET_OBJECT_KEYS = new Set(['oauth_rhbk']);
 
-const SECRET_KEY_RE = /password|token|secret|credential|private_key|ssh_key|pull_secret|kubeconfig|oauth|activation_key|vault|api_key|manifest_content|^content$|_base64$/i;
+const SECRET_KEY_RE = /password|token|secret|credential|private_key|ssh_key|pull_secret|kubeconfig|oauth|activation_key|vault|api_key|access_key|manifest_content|^content$|_base64$/i;
 
 function isPlainObject(value) {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);

@@ -27,7 +27,7 @@ Installation trees default under `/workspace/installations` and tools under `/wo
 1. Keep the current container running.
 2. Migrate once:
    ```bash
-   cd /home/chelliot/openshift/git/github-ado/ado-preflight-redesign
+   cd <preflight-checkout>
    ./scripts/migrate-install-workspace.sh
    ```
 3. Git checkpoint when you choose, then `./restart_pod.sh`.

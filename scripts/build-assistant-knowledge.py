@@ -39,9 +39,21 @@ _LAB_REPLACEMENTS = (
     ('dev.rhlab', 'dev.example.com'),
     ('aap-chad', 'aap'),
     ('rhev-vms', 'virt-vms'),
+    ('chad-lab', 'devhub'),
+    ('adwindows.ad.lab', 'dc.ad.example.com'),
+    ('server.lab', 'example.com'),
+    ('SERVER.LAB', 'EXAMPLE.COM'),
+    ('dc=server,dc=lab', 'dc=example,dc=com'),
+    ('netbox-lab-ca', 'netbox-oidc-ca'),
+    ('synology-nfs-pv', 'existing-nfs-pv'),
+    ('redhat-lab', 'example-org'),
 )
 
 _LAB_REALM_RE = re.compile(r'\brhlab\b', re.IGNORECASE)
+_LAB_AD_RE = re.compile(r'(?<![\w-])ad\.lab\b', re.IGNORECASE)
+_LAB_IP_RE = re.compile(r'\b192\.168\.0\.(\d+)\b')
+# Local developer notes; never shipped in the Assistant bundle.
+_EXCLUDED_COLLECTION_DOCS = ('docs/ADO-LAB-RESET.md',)
 
 
 def sanitize_lab_infra(text: str) -> str:
@@ -51,6 +63,8 @@ def sanitize_lab_infra(text: str) -> str:
         if old in out:
             out = out.replace(old, new)
     out = _LAB_REALM_RE.sub('myrealm', out)
+    out = _LAB_AD_RE.sub(lambda m: 'AD.EXAMPLE.COM' if m.group(0).isupper() else 'ad.example.com', out)
+    out = _LAB_IP_RE.sub(r'192.0.2.\1', out)
     # Product JT titles / banners that still name the personal lab.
     out = out.replace('Keycloak RHLAB', 'Keycloak')
     out = out.replace('Hello! RHLAB OpenShift', 'Hello! Example OpenShift')
@@ -110,6 +124,8 @@ def collection_members(archive, documents, seen):
                 continue
             name = member.name.replace('\\', '/')
             lower = name.lower()
+            if name in _EXCLUDED_COLLECTION_DOCS:
+                continue
             if '/molecule/' in lower or lower.startswith('extensions/molecule/'):
                 continue
             is_readme = Path(name).name.lower().startswith('readme')

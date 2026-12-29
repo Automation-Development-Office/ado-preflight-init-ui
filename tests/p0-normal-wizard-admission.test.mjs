@@ -193,7 +193,7 @@ test('DISPATCH: live-shaped leftover registry (host+name+oauth match) does not b
       container_registry_credential: {
         enabled: true,
         name: 'DEV-EE',
-        host: 'aap-chad-aap-chad.apps.ocp.prod.rhlab',
+        host: 'aap-test-aap-test.apps.ocp.prod.example.com',
         username: 'admin',
         password: token,
         verify_ssl: false,

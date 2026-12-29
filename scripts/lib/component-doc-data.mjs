@@ -278,7 +278,7 @@ export function loadFormFields() {
 // ---------------------------------------------------------------------------
 // Per-component model
 // ---------------------------------------------------------------------------
-const SECRET_KEY_RE = /password|token|secret|credential|private_key|ssh_key|pull_secret|kubeconfig|api_key|passphrase|_key$|^key$|_crt$|_pem$|^tls_/i;
+const SECRET_KEY_RE = /password|token|secret|credential|private_key|ssh_key|pull_secret|kubeconfig|api_key|passphrase|_key$|^key$|_crt$|_pem$|tls_crt|tls_key/i;
 export const isSecretKey = (key) => {
   const name = String(key || '');
   if (name === 'application_token_mappers') return false;

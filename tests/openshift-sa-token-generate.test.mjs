@@ -43,7 +43,7 @@ contexts:
 clusters:
 - name: lab
   cluster:
-    server: https://api.ocp-dev.dev.rhlab:6443
+    server: https://api.ocp-dev.dev.example.com:6443
     insecure-skip-tls-verify: true
 users:
 - name: admin
@@ -62,7 +62,7 @@ function sampleWithCa() {
 
 function reviewedFor(overrides = {}) {
   return buildReviewedTarget({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     contextName: 'admin',
     namespace: DEFAULT_SA_NAMESPACE,
     serviceAccount: DEFAULT_SA_NAME,
@@ -122,7 +122,7 @@ test('inspectKubeconfig accepts embedded token and lists context', () => {
 
 test('OpenShift installer-style kubeconfig (name sibling after nested maps) inspects cleanly', () => {
   // Matches oc/installer layout: "- cluster:" / "- context:" then sibling "name:".
-  assert.doesNotMatch(OPENSHIFT_INSTALLER_FIXTURE, /rhlab|ocp-dev/);
+  assert.doesNotMatch(OPENSHIFT_INSTALLER_FIXTURE, /ocp-dev/);
   const result = inspectKubeconfig(OPENSHIFT_INSTALLER_FIXTURE);
   assert.equal(result.ok, true, result.error || result.code);
   assert.equal(result.contextName, 'admin');
@@ -178,8 +178,8 @@ test('kubeconfigMatchesApiHost normalizes hosts', () => {
   const normalize = (h) => String(h || '').replace(/\/+$/, '').toLowerCase();
   assert.equal(
     kubeconfigMatchesApiHost(
-      'https://api.ocp-dev.dev.rhlab:6443/',
-      'https://api.ocp-dev.dev.rhlab:6443',
+      'https://api.ocp-dev.dev.example.com:6443/',
+      'https://api.ocp-dev.dev.example.com:6443',
       normalize
     ).ok,
     true
@@ -189,7 +189,7 @@ test('kubeconfigMatchesApiHost normalizes hosts', () => {
 test('generate requires confirmations, reviewed target, and insecure TLS approval', async () => {
   const noMutations = await generateOpenShiftSaToken({
     kubeconfig: SAMPLE_KUBECONFIG,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     confirmMutations: false,
     confirmClusterRole: true,
     confirmInsecureTls: true,
@@ -201,7 +201,7 @@ test('generate requires confirmations, reviewed target, and insecure TLS approva
 
   const noRole = await generateOpenShiftSaToken({
     kubeconfig: SAMPLE_KUBECONFIG,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     confirmMutations: true,
     confirmClusterRole: false,
     confirmInsecureTls: true,
@@ -213,7 +213,7 @@ test('generate requires confirmations, reviewed target, and insecure TLS approva
 
   const noInsecure = await generateOpenShiftSaToken({
     kubeconfig: SAMPLE_KUBECONFIG,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     confirmMutations: true,
     confirmClusterRole: true,
     confirmInsecureTls: false,
@@ -225,7 +225,7 @@ test('generate requires confirmations, reviewed target, and insecure TLS approva
 
   const mismatch = await generateOpenShiftSaToken({
     kubeconfig: SAMPLE_KUBECONFIG,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     confirmMutations: true,
     confirmClusterRole: true,
     confirmInsecureTls: true,
@@ -241,7 +241,7 @@ test('generateOpenShiftSaToken creates SA + binding + TokenRequest via transport
   const posts = [];
   const result = await generateOpenShiftSaToken({
     kubeconfig: SAMPLE_KUBECONFIG,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     confirmMutations: true,
     confirmClusterRole: true,
     confirmInsecureTls: true,
@@ -272,7 +272,7 @@ test('partial token failure reports resources already created', async () => {
   };
   const result = await generateOpenShiftSaToken({
     kubeconfig: SAMPLE_KUBECONFIG,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     confirmMutations: true,
     confirmClusterRole: true,
     confirmInsecureTls: true,
@@ -314,7 +314,7 @@ test('divergent existing ClusterRoleBinding stops before mutation', async () => 
   };
   const result = await generateOpenShiftSaToken({
     kubeconfig: SAMPLE_KUBECONFIG,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     confirmMutations: true,
     confirmClusterRole: true,
     confirmInsecureTls: true,
@@ -353,7 +353,7 @@ test('invalid CA data is rejected when TLS verification is required', async () =
   );
   const result = await generateOpenShiftSaToken({
     kubeconfig: raw,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     confirmMutations: true,
     confirmClusterRole: true,
     confirmInsecureTls: false,
@@ -369,7 +369,7 @@ test('preview plans create actions without posting', async () => {
   const posts = [];
   const result = await previewOpenShiftSaTokenPlan({
     kubeconfig: SAMPLE_KUBECONFIG,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     confirmClusterRole: true,
     confirmInsecureTls: true,
     skipTls: true,
@@ -379,7 +379,7 @@ test('preview plans create actions without posting', async () => {
   assert.equal(result.plan.serviceAccount, 'create');
   assert.equal(result.plan.clusterRoleBinding, 'create');
   assert.equal(posts.length, 0);
-  assert.equal(result.reviewed.apiHost, 'https://api.ocp-dev.dev.rhlab:6443');
+  assert.equal(result.reviewed.apiHost, 'https://api.ocp-dev.dev.example.com:6443');
 });
 
 test('token help uses 8h; App keeps generated token masked', () => {

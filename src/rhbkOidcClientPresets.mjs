@@ -312,7 +312,7 @@ export function buildRhbkOidcClientPresets(source) {
   }
 
   if (isOidcConsumerSelected(source, 'dev_hub')) {
-    const instance = text(source?.component_config?.dev_hub?.instance_name) || 'chad-lab';
+    const instance = text(source?.component_config?.dev_hub?.instance_name) || 'devhub';
     const hubHost = resolveComponentHostname(source, 'dev_hub')
       || (apps ? `backstage-${instance}-rhdh.${apps}` : '');
     const origin = httpsOriginFromHost(hubHost);

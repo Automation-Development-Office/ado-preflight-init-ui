@@ -23,7 +23,7 @@ function liveShapedRegistry(oauth, overrides = {}) {
   return {
     enabled: true,
     name: 'DEV-EE',
-    host: 'aap-chad-aap-chad.apps.ocp.prod.rhlab',
+    host: 'aap-test-aap-test.apps.ocp.prod.example.com',
     username: 'admin',
     password: oauth,
     verify_ssl: false,
@@ -82,7 +82,7 @@ test('Hub EE execution resolves admin password over OAuth leftover', () => {
   const oauth = 'oauth-token';
   const data = {
     aap: {
-      hostname: 'https://aap-chad-aap-chad.apps.ocp.prod.rhlab',
+      hostname: 'https://aap-test-aap-test.apps.ocp.prod.example.com',
       hub_push_ee: true,
       oauth_token: oauth,
       admin_username: 'admin',
@@ -121,7 +121,7 @@ test('registry password never falls back to OAuth', () => {
 test('admission uses administrator credentials for same-instance Hub EE; ignores leftover OAuth', () => {
   const oauth = 'oauth-token-KEEP';
   const aap = {
-    hostname: 'https://aap-chad-aap-chad.apps.ocp.prod.rhlab',
+    hostname: 'https://aap-test-aap-test.apps.ocp.prod.example.com',
     hub_push_ee: true,
     oauth_token: oauth,
     admin_password: 'admin-pass',

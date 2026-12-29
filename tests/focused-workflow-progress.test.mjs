@@ -20,13 +20,13 @@ import { bootstrapWorkflowRows, markWorkflowRows } from '../src/controllerWorkfl
 
 const authData = {
   aap: {
-    hostname: 'https://aap-aap.apps.ocp-dev.dev.rhlab',
+    hostname: 'https://aap-aap.apps.ocp-dev.dev.example.com',
     auth: {
       keycloak_oidc: {
         enabled: true,
         name: 'Keycloak OIDC',
         key: 'aap-gateway',
-        authorization_url: 'https://keycloak.apps.ocp-dev.dev.rhlab/realms/rhdev/protocol/openid-connect/auth',
+        authorization_url: 'https://keycloak.apps.ocp-dev.dev.example.com/realms/rhdev/protocol/openid-connect/auth',
         verify_ssl: true,
         superuser_groups: '',
         organization_maps: []

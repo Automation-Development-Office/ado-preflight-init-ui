@@ -47,7 +47,7 @@ function hostOnly(urlOrHost) {
 
 /**
  * Cluster identity suffix from an API host (strip leading api. and port).
- * api.ocp-dev.dev.rhlab:6443 → ocp-dev.dev.rhlab
+ * api.cluster.example.com:6443 → cluster.example.com
  */
 export function clusterIdentityFromApiHost(apiHost) {
   const host = hostOnly(apiHost);

@@ -14,7 +14,7 @@ import { buildAapInstallDiscoveryInventory } from '../src/aapInstallDiscovery.mj
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
 const emptyDiscovery = buildAapInstallDiscoveryInventory({
-  apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+  apiHost: 'https://api.ocp-dev.dev.example.com:6443',
   namespace: 'aap',
   platformList: { items: [] },
   pvcList: { items: [] },
@@ -26,7 +26,7 @@ const emptyDiscovery = buildAapInstallDiscoveryInventory({
 function baseInstallAapPayload(aapOverrides = {}) {
   return {
     environment: 'dev',
-    domain: 'dev.rhlab',
+    domain: 'dev.example.com',
     pre_installs: { install_aap: true, aap: { install_target: 'openshift', license_mode: 'none' } },
     aap: {
       admin_username: 'admin',
@@ -37,7 +37,7 @@ function baseInstallAapPayload(aapOverrides = {}) {
       ...aapOverrides
     },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.ocp-dev.dev.example.com:6443',
       token: 'sha256~test-token',
       skip_tls_verify: true
     },

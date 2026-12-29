@@ -60,7 +60,7 @@ function baseForm(patch = {}) {
         admin_password: 'Chosen-admin-1',
         db_user: 'keycloak',
         db_password: '',
-        realm: 'rhlab',
+        realm: 'myrealm',
         ...(cfgPatch?.rhbk || {})
       },
       ...(cfgPatch || {})
@@ -184,7 +184,7 @@ test('Advanced custom database password updates status to Custom', async ({ page
 test('Install + Realm readiness requires admin only; Realm-only skips DB requirement', async ({ page }) => {
   await importFile(page, writeForm('install-realm.json', {
     component_options: { rhbk: ['install', 'realm'] },
-    component_config: { rhbk: { admin_password: 'Chosen-admin-1', realm: 'rhlab', db_password: '' } }
+    component_config: { rhbk: { admin_password: 'Chosen-admin-1', realm: 'myrealm', db_password: '' } }
   }));
   await openRhbkConfig(page);
   await expect(page.getByTestId('rhbk-db-password-status')).toContainText(/Automatically managed/i);
@@ -192,7 +192,7 @@ test('Install + Realm readiness requires admin only; Realm-only skips DB require
 
   await importFile(page, writeForm('realm-only.json', {
     component_options: { rhbk: ['realm'] },
-    component_config: { rhbk: { admin_password: 'Chosen-admin-1', realm: 'rhlab', db_password: '' } }
+    component_config: { rhbk: { admin_password: 'Chosen-admin-1', realm: 'myrealm', db_password: '' } }
   }));
   await ensureRhbkSelected(page);
   // Realm-only: install form (and Automatically managed DB block) must not mount.

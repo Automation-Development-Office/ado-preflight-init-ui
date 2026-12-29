@@ -123,7 +123,34 @@ function missingRhbk(data) {
 function missingGitlab(data) {
   const g = cfg(data, 'gitlab');
   const missing = [];
+  const standalone = (data?.component_options?.gitlab || []).includes('standalone');
   pushMissing(missing, 'Root password', filled(g.standalone_root_password) || filled(g.root_password) || filled(g.admin_password));
+  if (standalone) return missing;
+  const mode = String(g.object_storage_mode || '').trim().toLowerCase();
+  pushMissing(missing, 'Object storage', mode === 'dedicated' || mode === 'external');
+  if (mode === 'external') {
+    pushMissing(missing, 'Object storage endpoint', filled(g.object_storage_endpoint));
+    pushMissing(missing, 'Object storage access key', filled(g.object_storage_access_key));
+    pushMissing(missing, 'Object storage secret key', filled(g.object_storage_secret_key));
+  }
+  const tlsMode = String(g.tls_mode || 'edge').trim().toLowerCase();
+  if (tlsMode === 'cert_manager') {
+    pushMissing(missing, 'cert-manager issuer', filled(g.tls_issuer_name));
+  }
+  if (tlsMode === 'existing_secret') {
+    pushMissing(missing, 'Existing TLS secret', filled(g.tls_secret_name));
+  }
+  if (tlsMode === 'manual') {
+    pushMissing(missing, 'TLS certificate', filled(g.tls_crt));
+    pushMissing(missing, 'TLS private key', filled(g.tls_key));
+  }
+  if (g.database_provision === false) {
+    pushMissing(missing, 'PostgreSQL host', filled(g.postgres_host));
+    pushMissing(missing, 'PostgreSQL password', filled(g.postgres_password));
+  }
+  if (g.redis_provision === false) {
+    pushMissing(missing, 'Redis host', filled(g.redis_host));
+  }
   return missing;
 }
 

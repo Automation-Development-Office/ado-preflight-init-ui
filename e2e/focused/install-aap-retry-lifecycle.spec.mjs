@@ -41,9 +41,9 @@ test.beforeAll(async () => {
     },
     git: { auto_push: false, vars_only: false, branch: 'main' },
     openshift: {
-      api_host: 'https://api.ocp-dev.dev.rhlab:6443',
+      api_host: 'https://api.ocp-dev.dev.example.com:6443',
       token: 'sha256~SYNTHETIC-retry-ocp-token',
-      apps_domain: 'apps.ocp-dev.dev.rhlab',
+      apps_domain: 'apps.ocp-dev.dev.example.com',
       skip_tls_verify: true
     },
     pre_installs: {

@@ -14,7 +14,7 @@ const SHOT_DIR = path.join(ROOT, 'docs/design/p0-screenshots');
 const FAKE_KUBECONFIG = `apiVersion: v1
 clusters:
 - cluster:
-    server: https://api.ocp-dev.dev.rhlab:6443
+    server: https://api.ocp-dev.dev.example.com:6443
     insecure-skip-tls-verify: true
   name: ocp-dev
 contexts:
@@ -55,10 +55,10 @@ async function openSharedOpenShiftForm(page) {
   }
   const apiHost = page.locator('#field-openshift-api-host');
   await expect(apiHost).toBeVisible({ timeout: 20_000 });
-  await apiHost.fill('https://api.ocp-dev.dev.rhlab:6443');
+  await apiHost.fill('https://api.ocp-dev.dev.example.com:6443');
   const apps = page.locator('#field-openshift-apps-domain');
   if (await apps.isVisible().catch(() => false)) {
-    await apps.fill('apps.ocp-dev.dev.rhlab');
+    await apps.fill('apps.ocp-dev.dev.example.com');
   }
   // Ensure skip TLS is checked so generate flow discloses insecure confirmation.
   const skipTls = page.getByLabel(/Skip TLS certificate verification/i);
@@ -77,7 +77,7 @@ function mockGenerateApis(page, { failPartial = false } = {}) {
           ok: true,
           contexts: ['admin'],
           contextName: 'admin',
-          server: 'https://api.ocp-dev.dev.rhlab:6443',
+          server: 'https://api.ocp-dev.dev.example.com:6443',
           clusterName: 'lab',
           userName: 'admin',
           insecureSkipTlsSuggested: true,
@@ -93,7 +93,7 @@ function mockGenerateApis(page, { failPartial = false } = {}) {
         contentType: 'application/json',
         body: JSON.stringify({
           ok: true,
-          apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+          apiHost: 'https://api.ocp-dev.dev.example.com:6443',
           contextName: password ? 'preflight-password-auth' : 'admin',
           serviceAccount: 'ansible-sa',
           namespace: 'kube-system',
@@ -104,7 +104,7 @@ function mockGenerateApis(page, { failPartial = false } = {}) {
           hasCertificateAuthorityData: false,
           authMethod: password ? 'password' : 'kubeconfig',
           reviewed: {
-            apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+            apiHost: 'https://api.ocp-dev.dev.example.com:6443',
             contextName: password ? 'preflight-password-auth' : 'admin',
             namespace: 'kube-system',
             serviceAccount: 'ansible-sa',
@@ -145,7 +145,7 @@ function mockGenerateApis(page, { failPartial = false } = {}) {
           ok: true,
           token: 'sha256~GENERATEDFAKETOKENFORUITESTONLY888',
           expirationTimestamp: '2099-06-01T12:00:00Z',
-          apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+          apiHost: 'https://api.ocp-dev.dev.example.com:6443',
           populatedApiHost: false,
           serviceAccount: 'ansible-sa',
           namespace: 'kube-system',
@@ -262,7 +262,7 @@ test('rendered file input has no accept; upload and review screenshots', async (
   });
   await page.getByTestId('ocp-generate-token-confirm-role').check();
   await page.getByTestId('ocp-generate-token-confirm-insecure').check();
-  await expect(page.getByTestId('ocp-generate-token-kube-server')).toContainText('api.ocp-dev.dev.rhlab');
+  await expect(page.getByTestId('ocp-generate-token-kube-server')).toContainText('api.ocp-dev.dev.example.com');
   await page.getByTestId('ocp-generate-token-upload').scrollIntoViewIfNeeded();
   await modal.screenshot({
     path: path.join(SHOT_DIR, 'ocp-generate-token-upload-modal.png')
@@ -270,7 +270,7 @@ test('rendered file input has no accept; upload and review screenshots', async (
 
   await page.getByTestId('ocp-generate-token-continue').click();
   await expect(page.getByTestId('ocp-generate-token-review')).toBeVisible({ timeout: 10_000 });
-  await expect(page.getByTestId('ocp-review-api-host')).toContainText('api.ocp-dev.dev.rhlab');
+  await expect(page.getByTestId('ocp-review-api-host')).toContainText('api.ocp-dev.dev.example.com');
   await expect(page.getByTestId('ocp-review-sa')).toContainText('ansible-sa');
   await expect(page.getByTestId('ocp-review-role')).toContainText('cluster-admin');
   await expect(page.getByTestId('ocp-review-sa-action')).toContainText('create');
@@ -557,7 +557,7 @@ test('compact modal layout screenshots at common viewports', async ({ page }) =>
           mimeType: 'text/plain',
           buffer: Buffer.from(FAKE_KUBECONFIG)
         });
-        await expect(page.getByTestId('ocp-generate-token-kube-server')).toContainText('api.ocp-dev.dev.rhlab');
+        await expect(page.getByTestId('ocp-generate-token-kube-server')).toContainText('api.ocp-dev.dev.example.com');
       }
       await expect(page.getByText('Service account configuration')).toBeVisible();
       await assertGenerateTokenLayout(page, vp, { allowBodyScroll: vp.allowBodyScroll });

@@ -1032,7 +1032,7 @@ const APP_ROUTE_PREFIXES = {
   grafana: 'grafana',
   zabbix: 'zabbix',
   rhbk: 'keycloak',
-  gitlab: 'gitlab-git',
+  gitlab: 'gitlab',
   bookstack: 'bookstack',
   netbox: 'netbox-netbox',
   quay: 'quay',
@@ -1116,7 +1116,7 @@ function applyDerivedRouteHostnames(copy) {
     if (!copy.component_config.dev_hub) copy.component_config.dev_hub = {};
     const hub = copy.component_config.dev_hub;
     if (hub.hostname_manual !== true) {
-      const instance = String(hub.instance_name || 'chad-lab').trim() || 'chad-lab';
+      const instance = String(hub.instance_name || 'devhub').trim() || 'devhub';
       const derived = `backstage-${instance}-rhdh.${apps}`;
       if (hub.hostname !== derived) {
         hub.hostname = derived;
@@ -1140,8 +1140,8 @@ function derivedHostsForComponent(copy, component, apps) {
   if (!domain) return out;
   if (component === 'dev_hub') {
     const instance = String(
-      copy?.component_config?.dev_hub?.instance_name || 'chad-lab'
-    ).trim() || 'chad-lab';
+      copy?.component_config?.dev_hub?.instance_name || 'devhub'
+    ).trim() || 'devhub';
     out.hostname = `backstage-${instance}-rhdh.${domain}`;
     return out;
   }
@@ -2586,7 +2586,7 @@ const defaults = {
       hostname: '',
       storage: '',
       replicas: 1,
-      instance_name: 'chad-lab',
+      instance_name: 'devhub',
       gitlab_host: '',
       catalog_url: '',
       keycloak_realm: '',
@@ -2600,15 +2600,38 @@ const defaults = {
     gitlab: {
       hostname: '',
       storage: '',
+      storage_size: '50Gi',
       replicas: 1,
       chart_version: 'auto',
       root_password: '',
+      object_storage_mode: '',
+      object_storage_endpoint: '',
+      object_storage_port: 9000,
+      object_storage_region: 'us-east-1',
+      object_storage_access_key: '',
+      object_storage_secret_key: '',
+      object_storage_tls: false,
+      object_storage_create_buckets: false,
+      tls_mode: 'edge',
+      tls_issuer_kind: 'ClusterIssuer',
+      tls_issuer_name: '',
+      tls_secret_name: '',
+      tls_crt: '',
+      tls_key: '',
       database_provision: true,
       postgres_storage: '',
       postgres_storage_size: '10Gi',
       postgres_image: '',
       postgres_host: '',
       postgres_password: '',
+      redis_provision: true,
+      redis_host: '',
+      redis_password: '',
+      redis_storage_size: '8Gi',
+      redis_image: '',
+      object_storage_storage_size: '20Gi',
+      object_storage_image: '',
+      recover_stuck_pods: false,
       standalone_hostname: '',
       standalone_external_url: '',
       standalone_root_password: '',
@@ -3466,6 +3489,12 @@ function App() {
     result: null
   });
   const [gitlabChartManual, setGitlabChartManual] = useState(false);
+  const [gitlabTlsDiscovery, setGitlabTlsDiscovery] = useState({
+    loading: false,
+    error: '',
+    result: null
+  });
+  const [gitlabAdvancedOpen, setGitlabAdvancedOpen] = useState(false);
   const [nfsVersionSelectOpen, setNfsVersionSelectOpen] = useState(false);
   const [nfsCsiChartCatalog, setNfsCsiChartCatalog] = useState({
     // Empty until /api/nfs-csi/charts returns — do not invent readiness from a placeholder.
@@ -14791,15 +14820,15 @@ function App() {
     customCertChainFile: 'Path to the certificate chain file for the custom IdM certificate.',
     adminPassword: 'IdM admin password. Stored in generated vault files.',
     directoryManagerPassword: 'Directory Manager password. Stored in generated vault files.',
-    adDomain: 'Active Directory DNS domain / forest. Example: ad.lab.',
-    adDcHostname: 'AD domain controller FQDN. Example: adwindows.ad.lab.',
+    adDomain: 'Active Directory DNS domain / forest. Example: ad.example.com.',
+    adDcHostname: 'AD domain controller FQDN. Example: dc.ad.example.com.',
     adDcIp: 'AD domain controller IP used for IdM DNS forward zone.',
     adAdmin: 'AD Domain Admin used by ipa trust-add. Example: Administrator.',
     adAdminPassword: 'AD Domain Admin password. Stored in vault_ad_trust_admin_password.',
     adTwoWay: 'Two-way trust requires AD DNS to resolve the IdM domain (conditional forwarder to the IdM IP). One-way still lets AD users access IdM/Linux.',
     adConfigureGroups: 'Create IdM POSIX/external groups and sudo rule so AD users can SSH/sudo.',
-    adMapGroup: 'Optional AD group to map into IdM (for example Domain Users@AD.LAB). Leave blank for role default.',
-    adMapAdminsGroup: 'Optional AD admins group for sudo mapping (for example Domain Admins@AD.LAB).'
+    adMapGroup: 'Optional AD group to map into IdM (for example Domain Users@AD.EXAMPLE.COM). Leave blank for role default.',
+    adMapAdminsGroup: 'Optional AD admins group for sudo mapping (for example Domain Admins@AD.EXAMPLE.COM).'
   };
 
   const rhelHelp = {
@@ -24528,7 +24557,7 @@ replace: console=tty0`}</pre>
             'Users DN',
             'openshift.ldap_auth.users_dn',
             'text',
-            'Search base for users. Example: cn=users,cn=accounts,dc=server,dc=lab'
+            'Search base for users. Example: cn=users,cn=accounts,dc=example,dc=com'
           )}
           {renderTextField(
             'Username LDAP attribute',
@@ -28909,7 +28938,7 @@ replace: console=tty0`}</pre>
   const renderDevHubConfig = () => {
     const devHub = data.component_config?.dev_hub || {};
     const appsDomain = String(data.openshift?.apps_domain || '').trim();
-    const instanceName = String(devHub.instance_name || 'chad-lab').trim() || 'chad-lab';
+    const instanceName = String(devHub.instance_name || 'devhub').trim() || 'devhub';
     const defaultHostname = appsDomain
       ? `backstage-${instanceName}-rhdh.${appsDomain}`
       : '';
@@ -28925,7 +28954,7 @@ replace: console=tty0`}</pre>
           'Instance name',
           'component_config.dev_hub.instance_name',
           'text',
-          'Backstage CR name. Example: chad-lab'
+          'Backstage CR name. Example: devhub'
         )}
         {renderTextField(
           'GitLab host',
@@ -29107,8 +29136,206 @@ replace: console=tty0`}</pre>
           'password',
           'Initial GitLab root (web UI) password written to the gitlab-root-password-secret and vault_gitlab.yml.'
         )}
-        {renderStorageClassField('Storage Class', 'component_config.gitlab.storage', defaultComponentHelp.storage)}
-        {renderTextField('Replicas', 'component_config.gitlab.replicas', 'number')}
+        {renderStorageClassField(
+          'Storage Class',
+          'component_config.gitlab.storage',
+          'Discover storage classes, then keep the cluster default or choose another class. Gitaly needs a StorageClass that supports POSIX file locking.',
+          { prefer: 'block' }
+        )}
+        {renderTextField(
+          'Storage capacity',
+          'component_config.gitlab.storage_size',
+          'text',
+          'Gitaly persistent volume size. Default: 50Gi. Existing volumes are preserved.'
+        )}
+        <GridItem span={12}>
+          <FormGroup
+            label="Object storage"
+            helperText="Chart 10 needs S3-compatible object storage. Choose dedicated storage in the GitLab namespace, or an existing S3 endpoint. An existing MinIO service is an existing S3 endpoint."
+          >
+            <select
+              id="gitlab-object-storage-mode"
+              value={data.component_config?.gitlab?.object_storage_mode || ''}
+              onChange={e => set('component_config.gitlab.object_storage_mode', e.target.value)}
+              style={selectStyle}
+            >
+              <option value="">Select object storage</option>
+              <option value="dedicated">Deploy dedicated object storage</option>
+              <option value="external">Use existing S3-compatible storage</option>
+            </select>
+          </FormGroup>
+        </GridItem>
+        {data.component_config?.gitlab?.object_storage_mode === 'external' && (
+          <>
+            {renderTextField('S3 endpoint', 'component_config.gitlab.object_storage_endpoint', 'text', 'Host or URL of the existing S3-compatible service.')}
+            {renderTextField('S3 access key', 'component_config.gitlab.object_storage_access_key', 'text')}
+            {renderTextField('S3 secret key', 'component_config.gitlab.object_storage_secret_key', 'password')}
+            <GridItem span={12}>
+              <Checkbox
+                id="gitlab-s3-create-buckets"
+                label="Create missing buckets on the existing S3 service"
+                isChecked={data.component_config?.gitlab?.object_storage_create_buckets === true}
+                onChange={(_, checked) => set('component_config.gitlab.object_storage_create_buckets', checked)}
+              />
+            </GridItem>
+            {(data.components || []).includes('minio') || (data.component_apps?.openshift || []).includes('minio') ? (
+              <GridItem span={12}>
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    const minio = data.component_config?.minio || {};
+                    const ns = String(minio.namespace || minio.name_space || 'minio').trim() || 'minio';
+                    set('component_config.gitlab.object_storage_endpoint', `minio.${ns}.svc`);
+                    set('component_config.gitlab.object_storage_port', minio.api_port || 9000);
+                    if (String(minio.root_user || '').trim()) {
+                      set('component_config.gitlab.object_storage_access_key', String(minio.root_user).trim());
+                    }
+                    if (String(minio.root_password || '').trim()) {
+                      set('component_config.gitlab.object_storage_secret_key', String(minio.root_password).trim());
+                    }
+                  }}
+                >
+                  Fill from selected MinIO component
+                </Button>
+              </GridItem>
+            ) : null}
+          </>
+        )}
+        <GridItem span={12}>
+          <FormGroup
+            label="TLS"
+            helperText="OpenShift ingress certificate is the default. cert-manager is used only when you select it. ADO does not install a second cert-manager."
+          >
+            <select
+              id="gitlab-tls-mode"
+              value={data.component_config?.gitlab?.tls_mode || 'edge'}
+              onChange={e => set('component_config.gitlab.tls_mode', e.target.value)}
+              style={selectStyle}
+            >
+              <option value="edge">OpenShift ingress certificate</option>
+              <option value="cert_manager">cert-manager</option>
+              <option value="existing_secret">Existing TLS secret</option>
+              <option value="manual">Upload certificate</option>
+            </select>
+          </FormGroup>
+        </GridItem>
+        {(data.component_config?.gitlab?.tls_mode || 'edge') !== 'edge' && (
+          <GridItem span={12}>
+            <Button
+              variant="secondary"
+              isDisabled={gitlabTlsDiscovery.loading}
+              onClick={async () => {
+                const apiHost = String(data.openshift?.api_host || '').trim();
+                const token = String(data.openshift?.token || '').trim();
+                if (!apiHost || !token) {
+                  setGitlabTlsDiscovery({
+                    loading: false,
+                    error: 'Enter the OpenShift API URL and token first.',
+                    result: null
+                  });
+                  return;
+                }
+                setGitlabTlsDiscovery(prev => ({ ...prev, loading: true, error: '' }));
+                try {
+                  const response = await fetch('/api/openshift/gitlab-tls-resources', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                      api_host: apiHost,
+                      token,
+                      skip_tls_verify: data.openshift?.skip_tls_verify !== false,
+                      namespace: data.component_config?.gitlab?.namespace || 'gitlab-system'
+                    })
+                  });
+                  const body = await response.json().catch(() => ({}));
+                  if (!response.ok || body.ok === false) {
+                    throw new Error(body.message || body.error || `HTTP ${response.status}`);
+                  }
+                  setGitlabTlsDiscovery({ loading: false, error: '', result: body });
+                } catch (err) {
+                  setGitlabTlsDiscovery({
+                    loading: false,
+                    error: err.message || 'GitLab TLS discovery failed.',
+                    result: null
+                  });
+                }
+              }}
+            >
+              {gitlabTlsDiscovery.loading ? 'Discovering TLS resources…' : 'Discover issuers and TLS secrets'}
+            </Button>
+            {gitlabTlsDiscovery.error && (
+              <p style={{ color: 'var(--pf-v5-global--danger-color--100)', marginTop: '8px' }}>
+                {gitlabTlsDiscovery.error}
+              </p>
+            )}
+            {gitlabTlsDiscovery.result?.message && (
+              <p style={{ marginTop: '8px' }}>{gitlabTlsDiscovery.result.message}</p>
+            )}
+          </GridItem>
+        )}
+        {data.component_config?.gitlab?.tls_mode === 'cert_manager' && (
+          <>
+            {renderTextField('Issuer kind', 'component_config.gitlab.tls_issuer_kind', 'text', 'Issuer or ClusterIssuer.')}
+            {renderTextField('Issuer name', 'component_config.gitlab.tls_issuer_name', 'text', 'Discover issuers, or type the Issuer or ClusterIssuer name.')}
+            <GridItem span={12}>
+              <FormGroup label="Discovered issuer">
+                <select
+                  id="gitlab-tls-issuer"
+                  value={
+                    data.component_config?.gitlab?.tls_issuer_name
+                      ? `${data.component_config?.gitlab?.tls_issuer_kind || 'ClusterIssuer'}/${data.component_config.gitlab.tls_issuer_name}`
+                      : ''
+                  }
+                  onChange={e => {
+                    const selected = (gitlabTlsDiscovery.result?.issuers || []).find(
+                      item => `${item.kind}/${item.name}` === e.target.value
+                    );
+                    if (selected) {
+                      set('component_config.gitlab.tls_issuer_kind', selected.kind);
+                      set('component_config.gitlab.tls_issuer_name', selected.name);
+                    } else {
+                      set('component_config.gitlab.tls_issuer_name', e.target.value);
+                    }
+                  }}
+                  style={selectStyle}
+                >
+                  <option value="">Select a discovered issuer</option>
+                  {(gitlabTlsDiscovery.result?.issuers || []).map(item => (
+                    <option key={`${item.kind}/${item.name}`} value={`${item.kind}/${item.name}`}>
+                      {item.kind} {item.name}
+                    </option>
+                  ))}
+                </select>
+              </FormGroup>
+            </GridItem>
+          </>
+        )}
+        {data.component_config?.gitlab?.tls_mode === 'existing_secret' && (
+          <>
+            {renderTextField('TLS secret name', 'component_config.gitlab.tls_secret_name', 'text', 'Discover TLS secrets, or type the Secret name.')}
+          <GridItem span={12}>
+            <FormGroup label="Discovered TLS secret">
+              <select
+                id="gitlab-tls-secret"
+                value={data.component_config?.gitlab?.tls_secret_name || ''}
+                onChange={e => set('component_config.gitlab.tls_secret_name', e.target.value)}
+                style={selectStyle}
+              >
+                <option value="">Select a discovered TLS secret</option>
+                {(gitlabTlsDiscovery.result?.tlsSecrets || []).map(item => (
+                  <option key={item.name} value={item.name}>{item.name}</option>
+                ))}
+              </select>
+            </FormGroup>
+          </GridItem>
+          </>
+        )}
+        {data.component_config?.gitlab?.tls_mode === 'manual' && (
+          <>
+            {renderPemFileField('TLS Certificate (tls.crt)', 'component_config.gitlab.tls_crt', 'PEM certificate for GitLab. Stored in vault_gitlab.yml.')}
+            {renderPemFileField('TLS Private Key (tls.key)', 'component_config.gitlab.tls_key', 'PEM private key paired with tls.crt. Stored in vault_gitlab.yml.')}
+          </>
+        )}
         <GridItem span={12}>
           <FormGroup
             label="Chart version"
@@ -29260,56 +29487,102 @@ replace: console=tty0`}</pre>
           </FormGroup>
         </GridItem>
         <GridItem span={12}>
-          <FormGroup
-            label="PostgreSQL"
-            helperText="GitLab 10+ always uses a dedicated database. ADO can provision RHEL PostgreSQL 15 in-cluster (same pattern as Grafana) or use an external host."
+          <ExpandableSection
+            toggleText="Advanced Configuration"
+            isExpanded={gitlabAdvancedOpen}
+            onToggle={(_, expanded) => setGitlabAdvancedOpen(expanded)}
           >
-            <Checkbox
-              id="gitlab-pg-provision"
-              label="ADO-managed PostgreSQL in the GitLab namespace (default)"
-              isChecked={data.component_config?.gitlab?.database_provision !== false}
-              onChange={(_, checked) => set('component_config.gitlab.database_provision', checked)}
-            />
-            <Checkbox
-              id="gitlab-pg-external"
-              label="External PostgreSQL (provide host and password)"
-              isChecked={data.component_config?.gitlab?.database_provision === false}
-              onChange={(_, checked) => set('component_config.gitlab.database_provision', !checked)}
-            />
-          </FormGroup>
+            <Grid hasGutter>
+              {renderTextField('Replicas', 'component_config.gitlab.replicas', 'number')}
+              <GridItem span={12}>
+                <FormGroup
+                  label="PostgreSQL"
+                  helperText="Managed PostgreSQL is the default. External PostgreSQL is optional."
+                >
+                  <Checkbox
+                    id="gitlab-pg-provision"
+                    label="ADO-managed PostgreSQL in the GitLab namespace (default)"
+                    isChecked={data.component_config?.gitlab?.database_provision !== false}
+                    onChange={(_, checked) => set('component_config.gitlab.database_provision', checked)}
+                  />
+                  <Checkbox
+                    id="gitlab-pg-external"
+                    label="External PostgreSQL (provide host and password)"
+                    isChecked={data.component_config?.gitlab?.database_provision === false}
+                    onChange={(_, checked) => set('component_config.gitlab.database_provision', !checked)}
+                  />
+                </FormGroup>
+              </GridItem>
+              {data.component_config?.gitlab?.database_provision !== false ? (
+                <>
+                  {renderStorageClassField(
+                    'PostgreSQL storage class',
+                    'component_config.gitlab.postgres_storage',
+                    'Storage class for the ADO-managed gitlab-postgresql PVC. Defaults to the GitLab storage class when empty.'
+                  )}
+                  {renderTextField('PostgreSQL PVC size', 'component_config.gitlab.postgres_storage_size', 'text')}
+                  {renderTextField('PostgreSQL image (optional)', 'component_config.gitlab.postgres_image', 'text')}
+                </>
+              ) : (
+                <>
+                  {renderTextField('PostgreSQL host:port', 'component_config.gitlab.postgres_host', 'text')}
+                  {renderTextField('PostgreSQL password', 'component_config.gitlab.postgres_password', 'password')}
+                </>
+              )}
+              <GridItem span={12}>
+                <FormGroup label="Redis" helperText="Managed Redis is the default. External Redis is optional.">
+                  <Checkbox
+                    id="gitlab-redis-provision"
+                    label="ADO-managed Redis in the GitLab namespace (default)"
+                    isChecked={data.component_config?.gitlab?.redis_provision !== false}
+                    onChange={(_, checked) => set('component_config.gitlab.redis_provision', checked)}
+                  />
+                  <Checkbox
+                    id="gitlab-redis-external"
+                    label="External Redis (provide host)"
+                    isChecked={data.component_config?.gitlab?.redis_provision === false}
+                    onChange={(_, checked) => set('component_config.gitlab.redis_provision', !checked)}
+                  />
+                </FormGroup>
+              </GridItem>
+              {data.component_config?.gitlab?.redis_provision === false ? (
+                <>
+                  {renderTextField('Redis host', 'component_config.gitlab.redis_host', 'text')}
+                  {renderTextField('Redis password (optional)', 'component_config.gitlab.redis_password', 'password')}
+                </>
+              ) : renderTextField('Redis PVC size', 'component_config.gitlab.redis_storage_size', 'text')}
+              {renderTextField('Redis image (optional)', 'component_config.gitlab.redis_image', 'text')}
+              {data.component_config?.gitlab?.object_storage_mode === 'dedicated' && (
+                <>
+                  {renderTextField('Object storage PVC size', 'component_config.gitlab.object_storage_storage_size', 'text')}
+                  {renderTextField('Object storage image (optional)', 'component_config.gitlab.object_storage_image', 'text', 'Override the pinned default when using a mirrored image.')}
+                </>
+              )}
+              {data.component_config?.gitlab?.object_storage_mode === 'external' && (
+                <>
+                  {renderTextField('S3 port', 'component_config.gitlab.object_storage_port', 'number')}
+                  {renderTextField('S3 region', 'component_config.gitlab.object_storage_region', 'text')}
+                  <GridItem span={12}>
+                    <Checkbox
+                      id="gitlab-s3-tls"
+                      label="Use TLS for the existing S3 endpoint"
+                      isChecked={data.component_config?.gitlab?.object_storage_tls === true}
+                      onChange={(_, checked) => set('component_config.gitlab.object_storage_tls', checked)}
+                    />
+                  </GridItem>
+                </>
+              )}
+              <GridItem span={12}>
+                <Checkbox
+                  id="gitlab-recover-stuck-pods"
+                  label="Authorize recovery of GitLab pods stuck Terminating on NotReady nodes"
+                  isChecked={data.component_config?.gitlab?.recover_stuck_pods === true}
+                  onChange={(_, checked) => set('component_config.gitlab.recover_stuck_pods', checked)}
+                />
+              </GridItem>
+            </Grid>
+          </ExpandableSection>
         </GridItem>
-        {data.component_config?.gitlab?.database_provision !== false ? (
-          <>
-            {renderStorageClassField(
-              'PostgreSQL storage class',
-              'component_config.gitlab.postgres_storage',
-              'Storage class for the ADO-managed gitlab-postgresql PVC. Defaults to the GitLab storage class when empty.'
-            )}
-            {renderTextField(
-              'PostgreSQL PVC size',
-              'component_config.gitlab.postgres_storage_size',
-              'text'
-            )}
-            {renderTextField(
-              'PostgreSQL image (optional)',
-              'component_config.gitlab.postgres_image',
-              'text'
-            )}
-          </>
-        ) : (
-          <>
-            {renderTextField(
-              'PostgreSQL host:port',
-              'component_config.gitlab.postgres_host',
-              'text'
-            )}
-            {renderTextField(
-              'PostgreSQL password',
-              'component_config.gitlab.postgres_password',
-              'password'
-            )}
-          </>
-        )}
       </Grid>
       )}
       {showStandalone && (

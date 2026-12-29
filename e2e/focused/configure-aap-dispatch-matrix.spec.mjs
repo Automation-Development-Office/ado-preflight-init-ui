@@ -241,7 +241,7 @@ test('Authentication only: Run dispatches gateway_auth', async ({ page }) => {
           enabled: true,
           client_id: 'preflight',
           client_secret: 'CANARY-oidc',
-          realm: 'rhlab',
+          realm: 'myrealm',
           keycloak_url: 'https://keycloak.example.test'
         }
       }

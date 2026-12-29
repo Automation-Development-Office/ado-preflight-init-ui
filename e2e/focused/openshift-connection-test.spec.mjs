@@ -39,8 +39,8 @@ test('shared OpenShift form shows Test OpenShift Connection under the API token'
         openshiftVersion: '4.21.8',
         gitVersion: 'v1.29.0+abc',
         identity: 'kube:admin',
-        detectedAppsDomain: 'apps.ocp-dev.dev.rhlab',
-        configuredAppsDomain: 'apps.ocp-dev.dev.rhlab',
+        detectedAppsDomain: 'apps.ocp-dev.dev.example.com',
+        configuredAppsDomain: 'apps.ocp-dev.dev.example.com',
         appsDomainMatch: 'match',
         skipTls: true,
         rows: [
@@ -70,11 +70,11 @@ test('shared OpenShift form shows Test OpenShift Connection under the API token'
 
   const apiHost = page.locator('#field-openshift-api-host');
   await expect(apiHost).toBeVisible({ timeout: 20_000 });
-  await apiHost.fill('https://api.ocp-dev.dev.rhlab:6443');
+  await apiHost.fill('https://api.ocp-dev.dev.example.com:6443');
 
   const apps = page.locator('#field-openshift-apps-domain');
   if (await apps.isVisible().catch(() => false)) {
-    await apps.fill('apps.ocp-dev.dev.rhlab');
+    await apps.fill('apps.ocp-dev.dev.example.com');
   }
 
   const token = page.locator('#field-openshift-api-token');

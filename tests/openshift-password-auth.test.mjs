@@ -52,27 +52,27 @@ test('isOpenShiftTokenExpired and password auth scopes', () => {
 
 test('cluster identity and trusted OAuth endpoint policy', () => {
   assert.equal(
-    clusterIdentityFromApiHost('https://api.ocp-dev.dev.rhlab:6443'),
-    'ocp-dev.dev.rhlab'
+    clusterIdentityFromApiHost('https://api.ocp-dev.dev.example.com:6443'),
+    'ocp-dev.dev.example.com'
   );
   assert.equal(
     isTrustedAuthorizationEndpoint(
-      'https://api.ocp-dev.dev.rhlab:6443',
-      'https://oauth-openshift.apps.ocp-dev.dev.rhlab/oauth/authorize'
+      'https://api.ocp-dev.dev.example.com:6443',
+      'https://oauth-openshift.apps.ocp-dev.dev.example.com/oauth/authorize'
     ).ok,
     true
   );
   assert.equal(
     isTrustedAuthorizationEndpoint(
-      'https://api.ocp-dev.dev.rhlab:6443',
+      'https://api.ocp-dev.dev.example.com:6443',
       'https://evil.example/oauth/authorize'
     ).ok,
     false
   );
   assert.equal(
     isTrustedAuthorizationEndpoint(
-      'https://api.ocp-dev.dev.rhlab:6443',
-      'http://oauth-openshift.apps.ocp-dev.dev.rhlab/oauth/authorize'
+      'https://api.ocp-dev.dev.example.com:6443',
+      'http://oauth-openshift.apps.ocp-dev.dev.example.com/oauth/authorize'
     ).ok,
     false
   );
@@ -104,11 +104,11 @@ test('redirect safety and access_token extraction', () => {
 
 test('buildEphemeralKubeconfigFromToken never writes disk paths', () => {
   const yaml = buildEphemeralKubeconfigFromToken({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     token: 'sha256~TEMP',
     skipTls: true
   });
-  assert.match(yaml, /server: https:\/\/api\.ocp-dev\.dev\.rhlab:6443/);
+  assert.match(yaml, /server: https:\/\/api\.ocp-dev\.dev\.example\.com:6443/);
   assert.match(yaml, /token: sha256~TEMP/);
   assert.match(yaml, /insecure-skip-tls-verify: true/);
   assert.doesNotMatch(yaml, /\/home\//);
@@ -238,8 +238,8 @@ test('untrusted OAuth redirect without access_token is refused', async () => {
 
 test('isTrustedAuthorizationEndpoint accepts https oauth apps route', () => {
   const trust = isTrustedAuthorizationEndpoint(
-    'https://api.ocp.prod.rhlab:6443',
-    'https://oauth-openshift.apps.ocp.prod.rhlab/oauth/authorize'
+    'https://api.ocp.prod.example.com:6443',
+    'https://oauth-openshift.apps.ocp.prod.example.com/oauth/authorize'
   );
   assert.equal(trust.ok, true);
 });
@@ -309,12 +309,12 @@ test('generateOpenShiftSaToken password mode uses ephemeral kubeconfig transport
   // Inject password auth by stubbing authenticate via ephemeral kubeconfig path:
   // call generate with kubeconfig built from temp token (password path unit-tested via material).
   const kubeconfig = buildEphemeralKubeconfigFromToken({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     token: 'temp-user',
     skipTls: true
   });
   const reviewed = buildReviewedTarget({
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     contextName: 'preflight-password-auth',
     namespace: DEFAULT_SA_NAMESPACE,
     serviceAccount: DEFAULT_SA_NAME,
@@ -326,7 +326,7 @@ test('generateOpenShiftSaToken password mode uses ephemeral kubeconfig transport
   });
   const result = await generateOpenShiftSaToken({
     kubeconfig,
-    apiHost: 'https://api.ocp-dev.dev.rhlab:6443',
+    apiHost: 'https://api.ocp-dev.dev.example.com:6443',
     skipTls: true,
     confirmInsecureTls: true,
     confirmClusterRole: true,

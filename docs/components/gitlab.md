@@ -21,15 +21,21 @@ Installs GitLab on OpenShift with the GitLab Operator or on a RHEL host.
 
 ## Purpose
 
-Select **GitLab** to deploy GitLab through ADO. On OpenShift the `gitlab_install` role creates the TLS, root-password, and Postgres secrets, provisions a dedicated in-cluster PostgreSQL, and deploys the GitLab Operator custom resource. The standalone target uses `install_gitlab`.
+Select **GitLab** to deploy GitLab through ADO. On OpenShift the `gitlab_install` role installs GitLab with the GitLab Operator. The compact form asks for hostname, root password, storage class and capacity, object storage, TLS, and chart version. PostgreSQL, Redis, image overrides, and bucket details stay under **Advanced Configuration**. The standalone target uses `install_gitlab`.
 
-**Chart version** on the OpenShift install form defaults to automatic discovery. After the GitLab Operator is ready, ADO asks that operator which chart versions it supports and uses the newest one for a new installation. An existing GitLab keeps its installed chart version. **Discover Versions** uses the configured OpenShift connection and does not require public internet access. You can also select a discovered version or enter one manually.
+**Object storage** is required for a new chart 10 install. Choose **Deploy dedicated object storage** or **Use existing S3-compatible storage**. An existing MinIO service is existing S3 storage. Dedicated storage creates the GitLab buckets. Existing S3 creates buckets only when you authorize it.
+
+**TLS** defaults to the OpenShift ingress certificate. cert-manager, an existing TLS Secret, and a manual certificate are explicit alternatives. **Discover issuers and TLS secrets** lists available issuers. ADO does not select cert-manager just because it is installed.
+
+Managed PostgreSQL and Redis are the defaults. **Chart version** defaults to automatic discovery. An existing GitLab keeps its installed chart version, PVCs, Secrets, and endpoints.
 
 ## Prerequisites
 
 - OpenShift API URL and token (Step 3 OpenShift tab), and the GitLab Operator installed with its CRDs available.
-- A root / admin password.
-- A StorageClass for the GitLab persistent volumes (see [storage_class](storage_class.md)).
+- A root password.
+- A StorageClass suitable for Gitaly (see [storage_class](storage_class.md)). NFS classes are rejected for Gitaly.
+- An object storage choice for new chart 10 installs.
+- For disconnected clusters, mirrored GitLab Operator, chart, and workload images. Configurable image fields do not by themselves provide disconnected support.
 - Secrets are encrypted with the vault password from Step 1.
 
 <!-- generated:begin required-fields -->
@@ -39,6 +45,7 @@ With the default form values the Step 4 validator reports these fields as missin
 Enabling options can add more; the badge always lists the current gaps.
 
 - Root password
+- Object storage
 <!-- generated:end required-fields -->
 
 <!-- generated:begin field-reference -->
@@ -49,11 +56,26 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Field | Preflight JSON path | Default | Required now | Help shown in the UI |
 | --- | --- | --- | --- | --- |
 | Root password | `component_config.gitlab.root_password` | — (secret; never shown) | No | Initial GitLab root (web UI) password written to the gitlab-root-password-secret and vault_gitlab.yml. |
+| Storage capacity | `component_config.gitlab.storage_size` | `50Gi` | No | Gitaly persistent volume size. Default: 50Gi. Existing volumes are preserved. |
+| S3 endpoint | `component_config.gitlab.object_storage_endpoint` | — | No | Host or URL of the existing S3-compatible service. |
+| S3 access key | `component_config.gitlab.object_storage_access_key` | — (secret; never shown) | No | — |
+| S3 secret key | `component_config.gitlab.object_storage_secret_key` | — (secret; never shown) | No | — |
+| Issuer kind | `component_config.gitlab.tls_issuer_kind` | `ClusterIssuer` | No | Issuer or ClusterIssuer. |
+| Issuer name | `component_config.gitlab.tls_issuer_name` | — | No | Discover issuers, or type the Issuer or ClusterIssuer name. |
+| TLS secret name | `component_config.gitlab.tls_secret_name` | — (secret; never shown) | No | Discover TLS secrets, or type the Secret name. |
 | Replicas | `component_config.gitlab.replicas` | `1` | No | — |
 | PostgreSQL PVC size | `component_config.gitlab.postgres_storage_size` | `10Gi` | No | — |
 | PostgreSQL image (optional) | `component_config.gitlab.postgres_image` | — | No | — |
 | PostgreSQL host:port | `component_config.gitlab.postgres_host` | — | No | — |
 | PostgreSQL password | `component_config.gitlab.postgres_password` | — (secret; never shown) | No | — |
+| Redis host | `component_config.gitlab.redis_host` | — | No | — |
+| Redis password (optional) | `component_config.gitlab.redis_password` | — (secret; never shown) | No | — |
+| Redis PVC size | `component_config.gitlab.redis_storage_size` | `8Gi` | No | — |
+| Redis image (optional) | `component_config.gitlab.redis_image` | — | No | — |
+| Object storage PVC size | `component_config.gitlab.object_storage_storage_size` | `20Gi` | No | — |
+| Object storage image (optional) | `component_config.gitlab.object_storage_image` | — | No | Override the pinned default when using a mirrored image. |
+| S3 port | `component_config.gitlab.object_storage_port` | `9000` | No | — |
+| S3 region | `component_config.gitlab.object_storage_region` | `us-east-1` | No | — |
 | VM hostname | `component_config.gitlab.standalone_hostname` | — | No | — |
 | External URL | `component_config.gitlab.standalone_external_url` | — | No | — |
 | IP note (inventory) | `component_config.gitlab.standalone_ip_note` | — | No | — |
@@ -70,8 +92,16 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.gitlab.hostname` | — |
 | `component_config.gitlab.storage` | — |
 | `component_config.gitlab.chart_version` | `auto` |
+| `component_config.gitlab.object_storage_mode` | — |
+| `component_config.gitlab.object_storage_tls` | `false` |
+| `component_config.gitlab.object_storage_create_buckets` | `false` |
+| `component_config.gitlab.tls_mode` | `edge` |
+| `component_config.gitlab.tls_crt` | — (secret; never shown) |
+| `component_config.gitlab.tls_key` | — (secret; never shown) |
 | `component_config.gitlab.database_provision` | `true` |
 | `component_config.gitlab.postgres_storage` | — |
+| `component_config.gitlab.redis_provision` | `true` |
+| `component_config.gitlab.recover_stuck_pods` | `false` |
 | `component_config.gitlab.standalone_edition` | `ce` |
 | `component_config.gitlab.standalone_tls_crt` | — (secret; never shown) |
 | `component_config.gitlab.standalone_tls_key` | — (secret; never shown) |
@@ -94,9 +124,9 @@ Values the bundled collection resolves for `gitlab` (`components_defaults` in th
 
 | Variable | Default |
 | --- | --- |
-| `chart_version` | `10.3.2` |
+| `chart_version` | `auto` |
 | `gitlab_install_admin_user` | `gitlab` |
-| `gitlab_install_chart_version` | `10.3.2` |
+| `gitlab_install_chart_version` | `auto` |
 | `gitlab_install_create_route` | `true` |
 | `gitlab_install_database_provision` | `true` |
 | `gitlab_install_enable_postgresql` | `false` |
@@ -165,13 +195,15 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 
 ## Verify
 
-- Step 4 badge reads **Ready** (root password present).
-- After the job runs: the GitLab route answers and the root user can sign in.
+- Step 4 badge reads **Ready** after the root password and object storage choice are present.
+- After the job runs: the GitLab Route answers with TLS termination and the root user can sign in.
 
 ## Troubleshooting
 
-- **Attention Needed** — root password missing.
-- Pods stuck terminating on unreachable nodes — the role force-deletes those pods on `state=present` so PostgreSQL and the web service can reschedule.
+- **Attention Needed** — root password or object storage missing.
+- Object storage not chosen, or required buckets missing — [GitLab object storage required](../troubleshooting/gitlab-object-storage-required.md).
+- Route TLS does not match the selected certificate mode — [GitLab Route TLS](../troubleshooting/gitlab-route-tls.md).
+- Pods stuck terminating on unreachable nodes — recovery is off by default. Authorize **Recover stuck pods** in Advanced Configuration only when you intend to force-delete those pods.
 - SAML username problems — [GitLab SAML username](../troubleshooting/gitlab-saml-username.md); unused Keycloak client — [GitLab unused Keycloak client](../troubleshooting/gitlab-unused-keycloak-client.md).
 - Chart version rejected by the operator — [GitLab chart version unsupported](../troubleshooting/gitlab-chart-version-unsupported.md).
 

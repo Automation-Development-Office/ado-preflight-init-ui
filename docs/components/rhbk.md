@@ -102,7 +102,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.rhbk.storage` | — |
 | `component_config.rhbk.client` | — |
 | `component_config.rhbk.clients` | — |
-| `component_config.rhbk.tls_mode` | — (secret; never shown) |
+| `component_config.rhbk.tls_mode` | — |
 | `component_config.rhbk.cert_manager` | `false` |
 | `component_config.rhbk.tls_crt` | — (secret; never shown) |
 | `component_config.rhbk.tls_key` | — (secret; never shown) |

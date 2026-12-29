@@ -58,7 +58,7 @@ function baseForm(patch = {}) {
         realm: 'rhdev',
         federation_ldap_url: 'ldap://stale.example.lab',
         federation_bind_dn: 'cn=Directory Manager',
-        federation_users_dn: 'cn=users,dc=lab',
+        federation_users_dn: 'cn=users,dc=example,dc=com',
         ...(cfgPatch?.rhbk || {})
       },
       ...(cfgPatch || {})

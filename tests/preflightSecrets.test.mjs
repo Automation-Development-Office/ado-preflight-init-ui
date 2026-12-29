@@ -21,7 +21,8 @@ import {
   summarizeSecretImport
 } from '../src/preflightSecrets.mjs';
 
-const SAMPLE = '/home/chelliot/Downloads/ado-preflight-prod-bootstrap-20261112-204100.json';
+// Optional: set ADO_PREFLIGHT_SAMPLE_JSON to a redacted export to run this check.
+const SAMPLE = process.env.ADO_PREFLIGHT_SAMPLE_JSON || '';
 
 test('isSecretKey allowlists credential *names* and oauth_rhbk container', () => {
   assert.equal(isSecretKey('vault_credential_name'), false);
@@ -168,7 +169,7 @@ test('preparePayloadForExecution never forwards placeholders', () => {
   assert.equal(out.aap.admin_password, 'real');
 });
 
-test('sample redacted export from Downloads is safe to import fresh', () => {
+test('sample redacted export is safe to import fresh', () => {
   if (!fs.existsSync(SAMPLE)) {
     // Lab file may be absent in CI — skip without failing.
     return;

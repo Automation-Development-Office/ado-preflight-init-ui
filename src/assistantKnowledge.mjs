@@ -433,7 +433,13 @@ function scoreDoc(doc, question, needles, sessionNeedles = new Set()) {
     'insecureregistries',
     'skopeo pushed successfully but my aap job',
     'aap cannot pull my execution environment',
-    'how do i trust my internal automation hub certificate'
+    'how do i trust my internal automation hub certificate',
+    'needs object storage',
+    'gitlab_install_object_storage_mode',
+    'dedicated or external',
+    'does not terminate tls',
+    'does not contain the selected tls certificate',
+    'certificate secret alone does not configure the route'
   ].forEach(phrase => {
     if (q.includes(phrase) && (keywords.includes(phrase) || body.includes(phrase))) extra += 90;
   });

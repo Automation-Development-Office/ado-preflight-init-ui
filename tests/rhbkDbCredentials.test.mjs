@@ -48,7 +48,7 @@ test('custom database password is marked Custom in Review, never plaintext', () 
 test('Install + Realm still requires admin password only', () => {
   const data = installPayload();
   data.component_options.rhbk = ['install', 'realm'];
-  data.component_config.rhbk.realm = 'rhlab';
+  data.component_config.rhbk.realm = 'myrealm';
   assert.equal(rhbkIsInstalling(data), true);
   assert.equal(componentReadiness('rhbk', data, { selected: true }).status, 'ready');
 
@@ -62,7 +62,7 @@ test('realm-only does not require database password', () => {
     component_apps: { openshift: ['rhbk'] },
     component_options: { rhbk: ['realm'] },
     component_config: {
-      rhbk: { admin_password: 'Chosen-admin-1', realm: 'rhlab', db_password: '' }
+      rhbk: { admin_password: 'Chosen-admin-1', realm: 'myrealm', db_password: '' }
     }
   };
   assert.equal(rhbkIsInstalling(data), false);

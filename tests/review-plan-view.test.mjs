@@ -216,7 +216,7 @@ describe('review plan view (presentation only)', () => {
         hostname: 'https://aap.example/',
         organization: 'DEV',
         vault_password: 'vault-test',
-        git_url: 'https://oauth2:glpat-SECRET@gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git',
+        git_url: 'https://oauth2:glpat-SECRET@gitlab-git.apps.ocp.prod.example.com/example-org/bootstrap-sample.git',
         git_branch: 'summit-connect'
       },
       git: {
@@ -244,7 +244,7 @@ describe('review plan view (presentation only)', () => {
     assert.equal(view.git.refreshControllerDependencies, undefined);
     assert.equal(
       view.git.url,
-      'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git'
+      'https://gitlab-git.apps.ocp.prod.example.com/example-org/bootstrap-sample.git'
     );
     assert.ok(!JSON.stringify(view.git).includes('glpat-SECRET'));
     assert.ok(!JSON.stringify(view.git).includes('oauth2:'));
@@ -296,7 +296,7 @@ describe('review Git provider detection', () => {
     assert.equal(
       resolveReviewGitProvider(
         { scm_tool: 'gitlab' },
-        'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git'
+        'https://gitlab-git.apps.ocp.prod.example.com/example-org/bootstrap-sample.git'
       ).label,
       'GitLab'
     );
@@ -309,7 +309,7 @@ describe('review Git provider detection', () => {
 
   it('detects provider from hostname and falls back to Generic Git', () => {
     assert.equal(
-      resolveReviewGitProvider({}, 'https://gitlab-git.apps.ocp.prod.rhlab/group/repo.git').label,
+      resolveReviewGitProvider({}, 'https://gitlab-git.apps.ocp.prod.example.com/group/repo.git').label,
       'GitLab'
     );
     assert.equal(resolveReviewGitProvider({}, 'https://github.com/org/repo.git').label, 'GitHub');

@@ -182,7 +182,7 @@ test('stale LDAP config does not authorize Federation playbook', () => {
         realm: 'rhdev',
         federation_ldap_url: 'ldap://stale.lab',
         federation_bind_dn: 'cn=Directory Manager',
-        federation_users_dn: 'cn=users,dc=lab'
+        federation_users_dn: 'cn=users,dc=example,dc=com'
       }
     }
   });

@@ -85,7 +85,6 @@ test('Grafana OIDC configured mode does not invent a realm', () => {
   const errors = validateGrafanaOidcConnection(state);
   assert.equal(errors.some((row) => row.kind === 'missing-realm'), true);
   assert.equal(JSON.stringify(errors).includes('Dev'), false);
-  assert.equal(JSON.stringify(errors).includes('rhlab'), false);
   assert.equal(resolveGrafanaOidcSettings(state).realm, '');
   assert.equal(resolveGrafanaOidcSettings(state).hostname, 'keycloak.apps.example.test');
 });
@@ -148,15 +147,15 @@ test('live Grafana JSON inherits leftover issuer host and leaves realm editable'
       client_secret: SECRET,
       client_secret_manual: false,
       fetch_secret_from_rhbk: true,
-      issuer: 'https://keycloak.apps.ocp-dev.dev.rhlab/',
+      issuer: 'https://keycloak.apps.ocp-dev.dev.example.com/',
       issuer_manual: true
     },
     state: {
-      openshift: { apps_domain: 'apps.ocp-dev.dev.rhlab', skip_tls_verify: true }
+      openshift: { apps_domain: 'apps.ocp-dev.dev.example.com', skip_tls_verify: true }
     }
   });
   const settings = resolveGrafanaOidcSettings(state);
-  assert.equal(settings.hostname, 'keycloak.apps.ocp-dev.dev.rhlab');
+  assert.equal(settings.hostname, 'keycloak.apps.ocp-dev.dev.example.com');
   assert.equal(settings.realm, '');
   assert.equal(settings.issuer, '');
   assert.equal(grafanaOidcNeedsSupportingRhbk(state), false);

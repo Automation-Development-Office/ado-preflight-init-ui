@@ -14,7 +14,7 @@ import {
 } from '../src/keycloakDiscoveryCredentials.mjs';
 
 const rhbk = {
-  hostname: 'keycloak.apps.ocp-dev.dev.rhlab',
+  hostname: 'keycloak.apps.ocp-dev.dev.example.com',
   realm: 'rhdev',
   admin_user: 'admin',
   admin_password: 'rhbk-admin-password'
@@ -28,7 +28,7 @@ test('host keys ignore scheme and default https port', () => {
 
 test('matching RHBK host reuses administrator credentials', () => {
   const resolved = resolveDiscoveryCredentials({
-    discoveryUrl: 'https://keycloak.apps.ocp-dev.dev.rhlab',
+    discoveryUrl: 'https://keycloak.apps.ocp-dev.dev.example.com',
     rhbk,
     readSecret: false
   });
@@ -43,12 +43,12 @@ test('matching RHBK host reuses administrator credentials', () => {
 
 test('secret retrieval stays off until asked', () => {
   const off = resolveDiscoveryCredentials({
-    discoveryUrl: 'https://keycloak.apps.ocp-dev.dev.rhlab',
+    discoveryUrl: 'https://keycloak.apps.ocp-dev.dev.example.com',
     rhbk,
     readSecret: false
   });
   const on = resolveDiscoveryCredentials({
-    discoveryUrl: 'https://keycloak.apps.ocp-dev.dev.rhlab',
+    discoveryUrl: 'https://keycloak.apps.ocp-dev.dev.example.com',
     rhbk,
     readSecret: true
   });
@@ -78,7 +78,7 @@ test('a different Keycloak host never receives inherited credentials', () => {
 
 test('manual override uses the typed credentials even on the matching host', () => {
   const resolved = resolveDiscoveryCredentials({
-    discoveryUrl: 'https://keycloak.apps.ocp-dev.dev.rhlab',
+    discoveryUrl: 'https://keycloak.apps.ocp-dev.dev.example.com',
     rhbk,
     useManual: true,
     manualUser: 'other-admin',
@@ -95,21 +95,21 @@ test('manual override uses the typed credentials even on the matching host', () 
 test('server isolation refuses inherited credentials on a mismatched host', () => {
   const ok = assertInheritedCredentialIsolation({
     credentialSource: 'rhbk',
-    discoveryHost: 'keycloak.apps.ocp-dev.dev.rhlab',
-    inheritedHost: 'keycloak.apps.ocp-dev.dev.rhlab'
+    discoveryHost: 'keycloak.apps.ocp-dev.dev.example.com',
+    inheritedHost: 'keycloak.apps.ocp-dev.dev.example.com'
   });
   assert.equal(ok.ok, true);
   const denied = assertInheritedCredentialIsolation({
     credentialSource: 'rhbk',
     discoveryHost: 'other-keycloak.example.com',
-    inheritedHost: 'keycloak.apps.ocp-dev.dev.rhlab'
+    inheritedHost: 'keycloak.apps.ocp-dev.dev.example.com'
   });
   assert.equal(denied.ok, false);
   assert.match(denied.error, /not sent to a different Keycloak host/);
   const manual = assertInheritedCredentialIsolation({
     credentialSource: 'manual',
     discoveryHost: 'other-keycloak.example.com',
-    inheritedHost: 'keycloak.apps.ocp-dev.dev.rhlab'
+    inheritedHost: 'keycloak.apps.ocp-dev.dev.example.com'
   });
   assert.equal(manual.ok, true);
 });

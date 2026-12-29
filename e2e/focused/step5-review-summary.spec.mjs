@@ -75,7 +75,7 @@ function baseForm(patch = {}) {
       oauth_token: 'CANARY-token',
       admin_username: 'admin',
       admin_password: '',
-      git_url: 'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git',
+      git_url: 'https://gitlab-git.apps.ocp.prod.example.com/example-org/bootstrap-sample.git',
       git_branch: 'summit-connect',
       skip_tls_verify: false,
       ...(aapPatch || {})
@@ -86,7 +86,7 @@ function baseForm(patch = {}) {
       branch: 'summit-connect',
       skip_tls_verify: false,
       controller_skip_tls_verify: false,
-      url: 'https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git',
+      url: 'https://gitlab-git.apps.ocp.prod.example.com/example-org/bootstrap-sample.git',
       token: 'glpat-E2E-REVIEW',
       overrides: {
         all: false,
@@ -159,7 +159,7 @@ test('Using AAP connected Review shows environment, Git, and single RHBK numberi
   await expect(git).toContainText('Controller-wide Git TLS bypass');
   await expect(git).toContainText('Replace environment variables');
   await expect(git).toContainText('Replace job templates and workflows');
-  await expect(git).toContainText('https://gitlab-git.apps.ocp.prod.rhlab/redhat-lab/bootstrap-sample.git');
+  await expect(git).toContainText('https://gitlab-git.apps.ocp.prod.example.com/example-org/bootstrap-sample.git');
   await expect(git).not.toContainText('glpat-E2E-REVIEW');
   await expect(git).not.toContainText('CANARY-token');
 

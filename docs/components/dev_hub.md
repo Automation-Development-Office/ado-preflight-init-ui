@@ -43,7 +43,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | Field | Preflight JSON path | Default | Required now | Help shown in the UI |
 | --- | --- | --- | --- | --- |
 | Replicas | `component_config.dev_hub.replicas` | `1` | No | — |
-| Instance name | `component_config.dev_hub.instance_name` | `chad-lab` | No | Backstage CR name. Example: chad-lab |
+| Instance name | `component_config.dev_hub.instance_name` | `devhub` | No | Backstage CR name. Example: devhub |
 | GitLab host | `component_config.dev_hub.gitlab_host` | — | No | — |
 | Catalog location URL | `component_config.dev_hub.catalog_url` | — | No | Optional catalog-info.yaml URL in GitLab. |
 | Keycloak realm | `component_config.dev_hub.keycloak_realm` | — | No | Example: myrealm |
@@ -77,8 +77,8 @@ Values the bundled collection resolves for `dev_hub` (`components_defaults` in t
 | `all_namespaces_install` | `true` |
 | `dev_hub_catalog_url` | — |
 | `dev_hub_gitlab_host` | `gitlab-git.{{ bootstrap_resolve_component_app_domain }}` |
-| `dev_hub_hostname` | `backstage-chad-lab-rhdh.{{ bootstrap_resolve_component_app_domain }}` |
-| `dev_hub_instance_name` | `chad-lab` |
+| `dev_hub_hostname` | — (empty in Preflight; set for your environment) |
+| `dev_hub_instance_name` | — (empty in Preflight; set for your environment) |
 | `dev_hub_keycloak_client_id` | `rhdh` |
 | `dev_hub_keycloak_realm` | — (empty in Preflight; set for your environment) |
 | `name_space` | `rhdh` |

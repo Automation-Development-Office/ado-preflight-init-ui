@@ -75,7 +75,7 @@ function configureOpenShiftSaved() {
       install_htpasswd_during_bootstrap: true,
       install_image_registry_during_bootstrap: false,
       install_iscsi_during_bootstrap: false,
-      nfs_server: '192.168.0.6',
+      nfs_server: '192.0.2.6',
       nfs_share: '/volume1/ocp',
       nfs_storage_class_name: 'nfs-csi',
       htpasswd_admin_user: 'admin',
@@ -210,7 +210,7 @@ test('Switch Install AAP → Configure OpenShift: clears install intent; keeps O
   assert.equal(back.pre_installs.install_aap, false);
   assert.equal(back.component_config.aap?.install_during_bootstrap, false);
   assert.deepEqual(back.component_options.openshift, OCP_OPTIONS);
-  assert.equal(back.openshift.nfs_server, '192.168.0.6');
+  assert.equal(back.openshift.nfs_server, '192.0.2.6');
   assert.equal(back.openshift.banner_text, 'Hello lab');
   assert.equal(back.openshift.htpasswd_admin_user, 'admin');
 });

@@ -22,7 +22,7 @@ const CHECK = process.argv.includes('--check');
  * Preflight must ship environment-agnostic docs. Collection/UI defaults that still
  * look like personal lab infrastructure are never printed — show an empty placeholder.
  */
-const LAB_SAMPLE_RE = /(rhlab|\.lab\b|\b192\.168\.\d+\.\d+|\b10\.\d+\.\d+\.\d+|aap-chad|ocp\.(prod|dev)|gitlab-git\.apps|synology-)/i;
+const LAB_SAMPLE_RE = /(rhlab|\.lab\b|\b192\.168\.\d+\.\d+|\b10\.\d+\.\d+\.\d+|aap-chad|ocp\.(prod|dev)|gitlab-git\.apps|synology-|chad-lab)/i;
 const defaultCell = value => (
   LAB_SAMPLE_RE.test(String(value))
     ? '— (empty in Preflight; set for your environment)'

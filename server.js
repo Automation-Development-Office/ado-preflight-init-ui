@@ -144,6 +144,7 @@ const {
 } = require('./src/aapInstallAdmission.mjs');
 const { createOpenshiftTransport, safeApiHost } = require('./src/ocpApiTransport.mjs');
 const { discoverGitlabChartVersions } = require('./src/gitlabChartDiscovery.mjs');
+const { discoverGitlabTlsResources } = require('./src/gitlabInstallDiscovery.mjs');
 const { runVirtDiscovery, runVirtualizationCheck } = require('./src/ocpVirtApi.mjs');
 const { detectIngressDomain } = require('./src/ocpIngressDomain.mjs');
 const { runOpenShiftConnectionTest } = require('./src/openshiftConnectionTest.mjs');
@@ -411,7 +412,7 @@ const APP_ROUTE_PREFIXES = {
   grafana: 'grafana',
   zabbix: 'zabbix',
   rhbk: 'keycloak',
-  gitlab: 'gitlab-git',
+  gitlab: 'gitlab',
   bookstack: 'bookstack',
   netbox: 'netbox-netbox',
   quay: 'quay',
@@ -469,7 +470,7 @@ function derivedHostsForComponent(data, component, apps) {
   const domain = String(apps || '').trim().replace(/^\.+|\.+$/g, '');
   if (!domain) return out;
   if (component === 'dev_hub') {
-    const instance = String(data?.component_config?.dev_hub?.instance_name || 'chad-lab').trim() || 'chad-lab';
+    const instance = String(data?.component_config?.dev_hub?.instance_name || 'devhub').trim() || 'devhub';
     out.hostname = `backstage-${instance}-rhdh.${domain}`;
     return out;
   }
@@ -3510,7 +3511,7 @@ function normalizePreflightPayload(input) {
     data.openshift.ldap_auth.bind_credential = '';
   }
   if (data.openshift.ldap_auth.users_dn === undefined) {
-    data.openshift.ldap_auth.users_dn = 'cn=users,cn=accounts,dc=server,dc=lab';
+    data.openshift.ldap_auth.users_dn = '';
   }
   if (data.openshift.ldap_auth.username_ldap_attribute === undefined) {
     data.openshift.ldap_auth.username_ldap_attribute = 'uid';
@@ -3748,6 +3749,21 @@ function normalizePreflightPayload(input) {
     }
     if (!data.component_config.gitlab.postgres_storage_size) {
       data.component_config.gitlab.postgres_storage_size = '10Gi';
+    }
+    if (!data.component_config.gitlab.storage_size) {
+      data.component_config.gitlab.storage_size = '50Gi';
+    }
+    if (!data.component_config.gitlab.tls_mode) {
+      data.component_config.gitlab.tls_mode = 'edge';
+    }
+    if (data.component_config.gitlab.redis_provision === undefined) {
+      data.component_config.gitlab.redis_provision = true;
+    }
+    if (!data.component_config.gitlab.redis_storage_size) {
+      data.component_config.gitlab.redis_storage_size = '8Gi';
+    }
+    if (!data.component_config.gitlab.object_storage_storage_size) {
+      data.component_config.gitlab.object_storage_storage_size = '20Gi';
     }
     const chartVersion = String(data.component_config.gitlab.chart_version || '').trim();
     if (!chartVersion || ['auto', 'detect', 'latest'].includes(chartVersion.toLowerCase())) {
@@ -7760,6 +7776,41 @@ app.post('/api/openshift/gitlab-chart-versions', async (req, res) => {
     const message = String(err?.message || 'GitLab chart discovery failed.')
       .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
     event(`GitLab chart discovery failed: ${message}`);
+    res.status(502).json({ ok: false, error: message });
+  }
+});
+
+app.post('/api/openshift/gitlab-tls-resources', async (req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  const namespace = String(req.body?.namespace || 'gitlab-system').trim() || 'gitlab-system';
+  if (!apiHost || !token) {
+    res.status(400).json({
+      ok: false,
+      error: 'OpenShift API host and token are required to discover GitLab TLS resources.'
+    });
+    return;
+  }
+  try {
+    const result = await discoverGitlabTlsResources({
+      namespace,
+      get: async apiPath => {
+        try {
+          const body = await openshiftApiGetJson(apiHost, token, apiPath, skipTls);
+          return { ok: true, status: 200, body };
+        } catch (err) {
+          const message = String(err?.message || '');
+          const status = /HTTP 404/.test(message) ? 404 : 0;
+          return { ok: false, status, message, body: {} };
+        }
+      }
+    });
+    res.status(200).json(result);
+  } catch (err) {
+    const message = String(err?.message || 'GitLab TLS discovery failed.')
+      .replace(/Bearer\s+\S+/gi, 'Bearer [redacted]');
     res.status(502).json({ ok: false, error: message });
   }
 });

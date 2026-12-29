@@ -49,7 +49,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | LDAP connection URL | `openshift.ldap_auth.connection_url` | — | Yes | Example: ldap://idm.example.com or ldaps://idm.example.com |
 | Bind DN | `openshift.ldap_auth.bind_dn` | `cn=Directory Manager` | No | Service bind DN. Example: cn=Directory Manager |
 | Bind password | `openshift.ldap_auth.bind_credential` | — (secret; never shown) | Yes | Bind credential stored in vault ldap_config.bindCredential |
-| Users DN | `openshift.ldap_auth.users_dn` | — | No | Search base for users. Example: cn=users,cn=accounts,dc=server,dc=lab |
+| Users DN | `openshift.ldap_auth.users_dn` | — | No | Search base for users. Example: cn=users,cn=accounts,dc=example,dc=com |
 | Username LDAP attribute | `openshift.ldap_auth.username_ldap_attribute` | `uid` | No | Attribute used as preferredUsername. Default: uid |
 
 **Other form-state keys** (set by checkboxes, selects, lists, or filled in automatically). They are saved in the preflight JSON under the paths shown.
