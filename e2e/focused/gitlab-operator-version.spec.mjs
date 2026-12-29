@@ -22,7 +22,7 @@ let s3;
 let s3Up = true;
 let classes = null;
 const secret = (key, body) => [200, { data: { [key]: Buffer.from(body).toString('base64') } }];
-const EXISTING = ['existing', 'incomplete', 'no-secret'];
+const EXISTING = ['existing', 'incomplete', 'no-secret', 'leftover', 'unknown'];
 
 function respond(url) {
   if (scenario === 'down') return [401, {}];
@@ -30,6 +30,14 @@ function respond(url) {
   if (classes && scenario === 'existing' && url.endsWith('/repo-data-gitlab-gitaly-0')) return [200, { spec: { storageClassName: 'block' } }];
   const existing = EXISTING.includes(scenario);
   const installed = scenario === 'installed' || existing;
+  if (scenario === 'leftover' || scenario === 'unknown') {
+    if (url.endsWith('/gitlabs/gitlab')) {
+      const appConfig = { object_store: { enabled: true, connection: { secret: 'gitlab-object-storage', key: 'connection' } } };
+      return [200, { metadata: { creationTimestamp: '2026-01-01T10:05:00Z' }, spec: { chart: { version: '10.0.0', values: { global: { appConfig, psql: { host: 'gitlab-postgresql' } } } } }, status: { phase: 'Preparing' } }];
+    }
+    if (url.endsWith('/secrets/gitlab-object-storage')) return secret('connection', 'endpoint: http://gitlab-minio:9000\naws_access_key_id: a\naws_secret_access_key: b\n');
+    if (/\/(deployments|statefulsets|jobs|pods|persistentvolumeclaims)$/.test(url)) return scenario === 'unknown' ? [403, {}] : [200, { items: [] }];
+  }
   if (existing && url.endsWith('/gitlabs/gitlab')) {
     if (scenario === 'incomplete') return [200, { spec: { chart: { version: '10.0.0' } }, status: { phase: 'Preparing' } }];
     const appConfig = { object_store: { enabled: true, connection: { secret: 'gitlab-object-storage', key: 'connection' } } };
@@ -346,7 +354,7 @@ test('an existing Gitaly volume keeps its class', async ({ page }) => {
   classes = [storageClass('shared', 'nfs.csi.k8s.io', true), storageClass('block', 'rbd.csi.ceph.com', false)];
   await openGitlab(page, { chart_version: '10.0.0' });
   await expect(page.locator('#gitlab-gitaly-storage')).toContainText('uses block and is preserved');
-  await expect(status(page)).toContainText('Ready for discovery');
+  await expect(status(page)).toContainText('Ready for GitLab install');
   await pick(page, 'storage', 'shared');
   await expect(page.locator('#gitlab-gitaly-storage')).toContainText('does not move existing volumes');
 });
@@ -367,5 +375,66 @@ for (const usingAap of [false, true]) {
     ]);
     expect(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).component_config.gitlab)
       .toMatchObject({ object_storage_tls_verify: false, object_storage_ca_cert: pem, object_storage_endpoint: 'https://s3.example.test' });
+  });
+}
+
+async function enterNewStorage(page) {
+  const url = `http://localhost:${s3.address().port}`;
+  await page.locator('#gitlab-s3-replace').check();
+  await endpoint(page).fill(url);
+  await page.locator('[id="component_config.gitlab.object_storage_access_key"]').fill('access');
+  await page.locator('[id="component_config.gitlab.object_storage_secret_key"]').fill('secret');
+  const [sent] = await Promise.all([page.waitForRequest('**/api/gitlab/s3-test-connection'), page.locator('#gitlab-s3-test').click()]);
+  expect(sent.postDataJSON().endpoint).toBe(url);
+  await expect(page.locator('#gitlab-s3-test-result')).toContainText('All 7 buckets are accessible');
+  return url;
+}
+
+async function savedGitlab(page) {
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: /^Download JSON$/i }).click();
+  const [download] = await Promise.all([page.waitForEvent('download'), page.getByRole('menuitem', { name: /Download JSON — Without Secrets/i }).click()]);
+  return JSON.parse(fs.readFileSync(await download.path(), 'utf8')).component_config.gitlab;
+}
+
+for (const usingAap of [false, true]) {
+  test(`an unused leftover GitLab can switch object storage (${usingAap ? 'Using AAP' : 'Without AAP'})`, async ({ page }) => {
+    scenario = 'leftover';
+    classes = [storageClass('shared', 'nfs.csi.k8s.io', true)];
+    await openGitlab(page, { storage: 'shared', object_storage_keep_existing: true }, usingAap);
+    const storage = page.locator('#gitlab-object-storage');
+    await expect(storage).toContainText('http://gitlab-minio:9000 is unavailable');
+    await expect(page.locator('#gitlab-s3-replace')).not.toBeChecked();
+    await expect(endpoint(page)).toHaveCount(0);
+    const url = await enterNewStorage(page);
+    await expect(page.locator('#gitlab-existing-storage-test')).toHaveCount(0);
+    await expect(page.locator('#gitlab-s3-skip-tls')).toHaveCount(1);
+    await expect(page.locator('#gitlab-s3-ca')).toBeVisible();
+    await page.getByRole('button', { name: 'Buckets and connection options' }).click();
+    await expect(page.locator('#gitlab-s3-path-style')).toBeChecked();
+    await expect(page.locator('#gitlab-s3-replace-check')).toContainText('Verified unused installation');
+    await expect(status(page)).toContainText('S3 replacement not authorized');
+    await page.locator('#gitlab-s3-replace-authorize').check();
+    await expect(status(page)).toContainText('Gitaly storage unsupported');
+    if (!usingAap) await shot(page, 'replace-storage');
+    await page.locator('#gitlab-s3-replace').uncheck();
+    await expect(endpoint(page)).toHaveCount(0);
+    await page.locator('#gitlab-s3-replace').check();
+    await expect(endpoint(page)).toHaveValue(url);
+    await expect(page.locator('#gitlab-s3-replace-authorize')).not.toBeChecked();
+    await page.locator('#gitlab-s3-replace-authorize').check();
+    expect(await savedGitlab(page)).toMatchObject({ object_storage_replacement: 'replace', object_storage_endpoint: url, object_storage_keep_existing: false });
+  });
+}
+
+for (const [name, message] of [['existing', 'Installation may contain data'], ['unknown', 'Data state unknown']]) {
+  test(`replacement storage can be drafted but needs migration (${name})`, async ({ page }) => {
+    scenario = name;
+    await openGitlab(page);
+    const url = await enterNewStorage(page);
+    await expect(page.locator('#gitlab-s3-replace-check')).toContainText(message);
+    await expect(page.locator('#gitlab-s3-replace-authorize')).toHaveCount(0);
+    await expect(status(page)).toContainText('S3 migration required');
+    expect(await savedGitlab(page)).toMatchObject({ object_storage_replacement: 'review', object_storage_endpoint: url });
   });
 }

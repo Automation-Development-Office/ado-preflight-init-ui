@@ -141,7 +141,7 @@ function missingGitlab(data, helpers = {}) {
     pushMissing(missing, 'S3 settings for a new GitLab', plan.state !== 'existing' || Boolean(plan.chart));
     pushMissing(missing, 'S3 settings for the installed GitLab', !(plan.storage && plan.state === 'required' && g.object_storage_keep_existing === true));
   }
-  const previous = plan.state === 'required' ? plan.storage?.endpoint : '';
+  const previous = plan.state === 'required' && !plan.replacing ? plan.storage?.endpoint : '';
   if (previous && filled(g.object_storage_endpoint)) {
     pushMissing(missing, 'Original S3 endpoint', gitlabS3Endpoint(g.object_storage_endpoint) === previous);
   }
@@ -183,6 +183,14 @@ function gitlabReadiness(data, helpers) {
   if (g.operator_only === true) {
     return { ...base, label: 'Ready for operator install', message: 'This run installs only the GitLab Operator.' };
   }
+  const replacement = gitlabStoragePlan(g, helpers.gitlabDiscovery || null);
+  // Settings can be saved and reviewed either way. ADO decides again during the run.
+  if (replacement.replacing && gitlabS3Endpoint(g.object_storage_endpoint) !== replacement.storage.endpoint) {
+    const usage = replacement.storage.usage || { state: 'unknown', reason: 'Preflight could not check whether GitLab holds data.' };
+    const held = (label, message) => ({ ...base, status: 'unverified', validated: false, label, message });
+    if (usage.state !== 'unused') return held('S3 migration required', `${usage.reason} An administrator must migrate object storage outside ADO. The run stops without changing it.`);
+    if (g.object_storage_replacement !== 'replace') return held('S3 replacement not authorized', 'Authorize the replacement under Object storage, or the run stops without changing storage.');
+  }
   const gitaly = gitalyStorageCheck(g, helpers.gitlabDiscovery?.gitalyStorage);
   if (gitaly.warning) {
     return { ...base, status: 'unverified', validated: false, label: 'Gitaly storage unsupported', message: gitaly.warning };
@@ -203,7 +211,7 @@ function gitlabReadiness(data, helpers) {
   if (plan.state === 'existing' && !plan.storage) {
     return pending('Storage not verified', 'Discover versions so Preflight can check the storage of the installed GitLab.');
   }
-  if (plan.storage) {
+  if (plan.storage && !plan.replacing) {
     const { state, message, health } = plan.storage;
     // ADO repeats this check from where it runs and stops before changing dependencies.
     if (state === 'unavailable' || state === 'invalid') {

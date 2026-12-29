@@ -63,10 +63,69 @@ async function checkService(get, service, endpoint) {
     : { state: 'unavailable', message: `${endpoint} is unavailable: ${label} has no ready backend. Restore the S3 service, then test again.` };
 }
 
+const USAGE_LISTS = {
+  deployments: 'apis/apps/v1', statefulsets: 'apis/apps/v1', jobs: 'apis/batch/v1',
+  pods: 'api/v1', persistentvolumeclaims: 'api/v1'
+};
+// Resources that can exist before any GitLab application component is created.
+const PRE_APP_WORKLOADS = ['gitlab-postgresql', 'gitlab-controller-manager', 'gitlab-redis', 'gitlab-minio',
+  'gitlab-bucket-ensure', 'gitlab-postgres-check', 'gitlab-shared-secrets', 'gitlab-selfsigned-cert', 'gitlab-nginx-ingress'];
+const PRE_APP_VOLUMES = ['gitlab-postgresql', 'gitlab-redis', 'gitlab-object-storage', 'gitlab-minio'];
+
+/**
+ * Whether an installed GitLab can hold data: 'unused' | 'used' | 'unknown'.
+ * Mirrors gitlab_usage in ADO, which checks again during the run.
+ */
+export async function inspectGitlabUsage({ get, namespace, cr }) {
+  const verdict = (state, reason) => ({ state, reason });
+  const { healthy, phase } = gitlabHealth(cr);
+  const available = (cr?.status?.conditions || []).find(item => item?.type === 'Available');
+  if (healthy || ['running', 'ready'].includes(phase.toLowerCase()) || available?.status === 'True') {
+    return verdict('used', `GitLab is running (phase ${phase}) and may hold data.`);
+  }
+  if (text(cr?.status?.version)) return verdict('used', `GitLab ${text(cr.status.version)} was already deployed and may hold data.`);
+  if (phase.toLowerCase() !== 'preparing') return verdict('unknown', `Cannot tell whether GitLab holds data in phase ${phase}.`);
+
+  const lists = await Promise.all(Object.entries(USAGE_LISTS).map(async ([kind, api]) => {
+    const found = await get(`/${api}/namespaces/${encodeURIComponent(namespace)}/${kind}`);
+    return [kind, found.ok && Array.isArray(found.body?.items) ? found.body.items : null];
+  }));
+  const unreadable = lists.filter(([, items]) => !items).map(([kind]) => kind);
+  if (unreadable.length) return verdict('unknown', `Could not list ${unreadable.join(', ')} to check whether GitLab holds data.`);
+
+  const evidence = new Set();
+  for (const [kind, items] of lists) {
+    for (const item of items) {
+      const name = text(item?.metadata?.name);
+      const known = kind === 'persistentvolumeclaims'
+        ? PRE_APP_VOLUMES.includes(name)
+        : PRE_APP_WORKLOADS.some(prefix => name === prefix || name.startsWith(`${prefix}-`));
+      if (!known) evidence.add(name);
+    }
+  }
+  if (evidence.size) return verdict('used', `The namespace has resources that may hold or use GitLab data: ${[...evidence].sort().slice(0, 3).join(', ')}.`);
+
+  const host = text(cr?.spec?.chart?.values?.global?.psql?.host);
+  if (host !== 'gitlab-postgresql') return verdict('unknown', `Cannot check whether database ${host || '(unset)'} holds GitLab data.`);
+  const volume = Object.fromEntries(lists).persistentvolumeclaims.find(item => item?.metadata?.name === host);
+  if (volume) {
+    const age = Date.parse(cr?.metadata?.creationTimestamp) - Date.parse(volume.metadata.creationTimestamp);
+    if (Number.isNaN(age)) return verdict('unknown', `Cannot tell when database volume ${host} was created.`);
+    if (age > 3600_000) return verdict('unknown', `Database volume ${host} is older than this GitLab and may hold data.`);
+  }
+  return verdict('unused', 'GitLab stopped before creating any application workloads or repository volumes.');
+}
+
+export async function inspectGitlabStorage(args) {
+  const storage = await inspectConnection(args);
+  if (storage.state === 'legacy') return storage;
+  return { ...storage, usage: await inspectGitlabUsage({ get: args.get, namespace: text(args.namespace) || 'gitlab-system', cr: args.cr }) };
+}
+
 /**
  * state: 'valid' | 'missing' | 'invalid' | 'unavailable' | 'unverified' | 'legacy'
  */
-export async function inspectGitlabStorage({ get, namespace, cr, options = {}, check = testGitlabS3Connection }) {
+async function inspectConnection({ get, namespace, cr, options = {}, check = testGitlabS3Connection }) {
   const ns = text(namespace) || 'gitlab-system';
   const chart = cr?.spec?.chart || {};
   const values = chart.values || {};
@@ -136,7 +195,7 @@ export async function inspectGitlabStorage({ get, namespace, cr, options = {}, c
   }
   let caCert = text(options.ca_cert);
   if (!caCert && endpoint.startsWith('https://')) {
-    const installedCa = await get(`/api/v1/namespaces/${encodeURIComponent(ns)}/configmaps/gitlab-s3-ca`);
+    const installedCa = await get(`/api/v1/namespaces/${encodeURIComponent(ns)}/configmaps/${encodeURIComponent((global.certificates?.customCAs || []).map(ca => text(ca?.configMap)).find(name => /^gitlab-s3-ca(-|$)/.test(name)) || 'gitlab-s3-ca')}`);
     caCert = installedCa.ok ? text(installedCa.body?.data?.['s3-ca.crt']) : '';
   }
   const outcome = await check({

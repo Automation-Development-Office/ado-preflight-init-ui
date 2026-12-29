@@ -113,3 +113,49 @@ test('operator-only hides storage and legacy charts keep theirs', async () => {
 test('saved pod recovery and database reset settings are dropped', () => {
   assert.deepEqual(normalizeGitlabObjectStorage({ recover_stuck_pods: true, postgres_reset_data: true, gitlab_install_postgres_reset_data: true }), {});
 });
+
+const STUCK = { phase: 'Preparing', conditions: [{ type: 'Available', status: 'False' }] };
+const obj = (name, creationTimestamp = '2026-01-01T10:00:00Z') => ({ metadata: { name, creationTimestamp } });
+const stuck = (status = STUCK, host = 'gitlab-postgresql') => {
+  const gitlab = cr(status);
+  gitlab.metadata = { creationTimestamp: '2026-01-01T10:05:00Z' };
+  gitlab.spec.chart.values.global.psql = { host };
+  return gitlab;
+};
+const inventory = (more = {}) => Object.fromEntries(Object.entries({
+  deployments: [obj('gitlab-controller-manager'), obj('gitlab-minio')], statefulsets: [], jobs: [],
+  pods: [obj('gitlab-redis-abc-def')], persistentvolumeclaims: [obj('gitlab-postgresql')], ...more
+}).map(([kind, items]) => {
+  const api = { deployments: 'apis/apps/v1', statefulsets: 'apis/apps/v1', jobs: 'apis/batch/v1' }[kind] || 'api/v1';
+  return [`/${api}/namespaces/gitlab-system/${kind}`, items === 403 ? 403 : { items }];
+}));
+const NEW = { object_storage_endpoint: 'https://new.example.test', object_storage_access_key: 'a', object_storage_secret_key: 's', object_storage_replacement: 'review' };
+
+test('an unused installation with unavailable storage can be replaced with authorization', async () => {
+  const found = await inspect({ gitlab: stuck(), request: down, extra: inventory() });
+  assert.equal(found.state, 'unavailable');
+  assert.equal(found.usage.state, 'unused');
+  assert.equal(gitlabStoragePlan({}, discovery(found)).state, 'existing');
+  assert.equal(gitlabStoragePlan(NEW, discovery(found)).replacing, true);
+  assert.equal(gitlabStoragePlan({ ...NEW, operator_only: true }, discovery(found)).state, 'hidden');
+  assert.equal(readiness(found, { object_storage_replacement: 'review' }).missing.includes('S3 endpoint URL'), true);
+  assert.equal(readiness(found, NEW).label, 'S3 replacement not authorized');
+  assert.equal(readiness(found, { ...NEW, object_storage_replacement: 'replace' }).label, 'Ready for GitLab install');
+});
+
+test('used or unknown installations require migration', async () => {
+  for (const [gitlab, extra, state] of [
+    [cr(), inventory(), 'used'],
+    [stuck({ ...STUCK, version: '19.7.0' }), inventory(), 'used'],
+    [stuck(), inventory({ statefulsets: [obj('gitlab-gitaly')] }), 'used'],
+    [stuck(), inventory({ persistentvolumeclaims: [obj('repo-data-gitlab-gitaly-0')] }), 'used'],
+    [stuck({}), inventory(), 'unknown'],
+    [stuck(), inventory({ jobs: 403 }), 'unknown'],
+    [stuck(STUCK, 'db.example.test'), inventory(), 'unknown'],
+    [stuck(), inventory({ persistentvolumeclaims: [obj('gitlab-postgresql', '2025-01-01T00:00:00Z')] }), 'unknown']
+  ]) {
+    const found = await inspect({ gitlab, extra });
+    assert.equal(found.usage.state, state, found.usage.reason);
+    assert.equal(readiness(found, { ...NEW, object_storage_replacement: 'replace' }).label, 'S3 migration required');
+  }
+});

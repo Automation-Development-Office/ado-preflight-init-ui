@@ -2631,6 +2631,7 @@ const defaults = {
       object_storage_buckets: {},
       object_storage_create_buckets: false,
       object_storage_keep_existing: false,
+      object_storage_replacement: '',
       tls_mode: 'edge',
       tls_issuer_kind: 'ClusterIssuer',
       tls_issuer_name: '',
@@ -6915,7 +6916,8 @@ function App() {
     skip_tls_verify: data.openshift?.skip_tls_verify !== false,
     namespace: data.component_config?.gitlab?.namespace || 'gitlab-system',
     operator_only: data.component_config?.gitlab?.operator_only === true,
-    storage_options: {
+    // Options entered for replacement storage do not describe the installed connection.
+    storage_options: data.component_config?.gitlab?.object_storage_replacement ? {} : {
       tls_verify: data.component_config?.gitlab?.object_storage_tls_verify !== false,
       ca_cert: data.component_config?.gitlab?.object_storage_ca_cert || '',
       create_buckets: data.component_config?.gitlab?.object_storage_create_buckets === true
@@ -29277,7 +29279,46 @@ replace: console=tty0`}</pre>
     const gitlabS3Entered = ['endpoint', 'access_key', 'secret_key'].filter(key => String(gitlabS3Request[key]).trim()).length;
     const gitlabS3Required = gitlabPlan.state === 'required';
     const gitlabS3Partial = gitlabPlan.state === 'unknown' && gitlabS3Entered > 0 && gitlabS3Entered < 3;
-    const gitlabS3Visible = (gitlabS3Required && !gitlabS3Keep) || (gitlabPlan.state === 'unknown' && (gitlabS3Open || gitlabS3Partial));
+    const gitlabS3Optional = gitlabPlan.state === 'unknown' || gitlabPlan.state === 'unsupported';
+    const gitlabS3Visible = (gitlabS3Required && !gitlabS3Keep) || (gitlabS3Optional && (gitlabS3Open || gitlabS3Partial));
+    const gitlabS3Replacing = gitlabPlan.replacing === true;
+    const gitlabUsage = gitlabPlan.storage?.usage || { state: 'unknown', reason: 'Preflight could not check whether GitLab holds data.' };
+    const gitlabS3ReplaceChoice = gitlabPlan.storage && gitlabPlan.storage.state !== 'legacy' && (
+      <div style={{ margin: '8px 0' }}>
+        <Checkbox
+          id="gitlab-s3-replace"
+          label="Configure different object storage"
+          description="Off keeps the installed storage. Turn on to enter and test another S3 service."
+          isChecked={gitlabS3Replacing}
+          onChange={(_, checked) => {
+            set('component_config.gitlab.object_storage_replacement', checked ? 'review' : '');
+            // Going back to the installed storage must not send the drafted settings.
+            set('component_config.gitlab.object_storage_keep_existing', !checked && gitlabS3Entered > 0);
+          }}
+        />
+        {gitlabS3Replacing && (
+          <div id="gitlab-s3-replace-check" style={{ marginTop: '8px' }}>
+            {gitlabUsage.state === 'unused' ? (
+              <>
+                <p style={{ marginBottom: '8px' }}><strong>Verified unused installation.</strong> {gitlabUsage.reason}</p>
+                <Checkbox
+                  id="gitlab-s3-replace-authorize"
+                  label="Authorize replacing the installed object storage"
+                  description="After the new storage passes validation, ADO writes new connection Secrets and switches GitLab to them. Previous Secrets, buckets, and data are kept."
+                  isChecked={gitlabS3.object_storage_replacement === 'replace'}
+                  onChange={(_, checked) => set('component_config.gitlab.object_storage_replacement', checked ? 'replace' : 'review')}
+                />
+              </>
+            ) : (
+              <p role="alert" style={{ color: '#8a4b00' }}>
+                <strong>{gitlabUsage.state === 'used' ? 'Installation may contain data.' : 'Data state unknown.'}</strong> {gitlabUsage.reason}{' '}
+                You can test and save these settings, but ADO will not apply them. An administrator must migrate object storage outside ADO.
+              </p>
+            )}
+          </div>
+        )}
+      </div>
+    );
     const gitlabDanger = { color: '#c9190b' };
     const gitlabGitalyFound = gitlabFound.gitalyStorage
       || (storageClassLookup.classes ? { classes: storageClassLookup.classes, existing: '' } : null);
@@ -29636,7 +29677,7 @@ replace: console=tty0`}</pre>
                   : `Installed GitLab is incomplete or unhealthy (${gitlabStorage.health.phase}). ${gitlabStorage.health.message || ''}`}
               </p>
             )}
-            {gitlabStorage && gitlabS3Required && (
+            {gitlabStorage && gitlabS3Required && !gitlabS3Replacing && (
               <div id="gitlab-existing-storage" style={{ marginBottom: '8px' }}>
                 <p role="alert" style={gitlabDanger}>{gitlabStorage.message}</p>
                 <p>Use the same S3 service, keys, and buckets GitLab used before. ADO creates only the missing Secrets and keeps the others.</p>
@@ -29646,6 +29687,7 @@ replace: console=tty0`}</pre>
                   </Button>
                 )}
                 <Button variant="link" isInline isDisabled={gitlabStorageCheck.loading} onClick={checkGitlabStorage}>Check again</Button>
+                {gitlabS3ReplaceChoice}
               </div>
             )}
             {gitlabS3Required && !gitlabStorage && (
@@ -29657,12 +29699,14 @@ replace: console=tty0`}</pre>
             )}
             {gitlabPlan.state === 'unsupported' && <p>Choose a supported chart version to see its storage requirements.</p>}
             {gitlabPlan.state === 'unsupported' && !gitlabChartDiscovery.result && gitlabKeepExisting}
-            {gitlabPlan.state === 'unknown' && (
+            {gitlabS3Optional && (
               <>
-                <p>
-                  Storage requirements will be determined after chart discovery.
-                  {gitlabS3Entered === 3 && ' Your saved S3 settings will be used.'}
-                </p>
+                {gitlabPlan.state === 'unknown' && (
+                  <p>
+                    Storage requirements will be determined after chart discovery.
+                    {gitlabS3Entered === 3 && ' Your saved S3 settings will be used.'}
+                  </p>
+                )}
                 <ExpandableSection
                   toggleText="Enter S3 settings now"
                   isExpanded={gitlabS3Visible}
@@ -29675,7 +29719,7 @@ replace: console=tty0`}</pre>
                 </ExpandableSection>
               </>
             )}
-            {gitlabPlan.state === 'existing' && (
+            {(gitlabPlan.state === 'existing' || gitlabS3Replacing) && (
               <>
                 {!gitlabStorage && !gitlabChartDiscovery.result && (
                   <p>ADO keeps the object storage of the installed GitLab and checks it during the run. Discover versions to check it now.</p>
@@ -29688,11 +29732,13 @@ replace: console=tty0`}</pre>
                     </p>
                     {gitlabStorage.state !== 'legacy' && (
                       <>
-                        <p>
-                          {gitlabStorageFailed
-                            ? 'ADO leaves the installed storage unchanged and stops the run if it still fails.'
-                            : 'ADO preserves the object storage of the installed GitLab.'}
-                        </p>
+                        {!gitlabS3Replacing && (
+                          <p>
+                            {gitlabStorageFailed
+                              ? 'ADO leaves the installed storage unchanged and stops the run if it still fails.'
+                              : 'ADO preserves the object storage of the installed GitLab.'}
+                          </p>
+                        )}
                         {gitlabStorage.endpoint && (
                           <p>Endpoint: {gitlabStorage.endpoint} · Region: {gitlabStorage.region} · {gitlabStorage.pathStyle ? 'Path-style' : 'Virtual-hosted'} addressing</p>
                         )}
@@ -29710,21 +29756,24 @@ replace: console=tty0`}</pre>
                             </ul>
                           </details>
                         )}
-                        <Button id="gitlab-existing-storage-test" variant="secondary" style={{ margin: '8px 0' }} isDisabled={gitlabStorageCheck.loading} onClick={checkGitlabStorage}>
-                          {gitlabStorageCheck.loading ? 'Testing…' : 'Test Connection'}
-                        </Button>
+                        {!gitlabS3Replacing && (
+                          <Button id="gitlab-existing-storage-test" variant="secondary" style={{ margin: '8px 0' }} isDisabled={gitlabStorageCheck.loading} onClick={checkGitlabStorage}>
+                            {gitlabStorageCheck.loading ? 'Testing…' : 'Test Connection'}
+                          </Button>
+                        )}
                       </>
                     )}
                   </div>
                 )}
-                {gitlabStorage?.state !== 'legacy' && gitlabS3Tls}
+                {gitlabS3ReplaceChoice}
+                {gitlabStorage?.state !== 'legacy' && !gitlabS3Replacing && gitlabS3Tls}
                 {gitlabStorageCheck.error && gitlabStorageCheck.target === gitlabDiscoveryTarget && (
                   <p role="alert" style={gitlabDanger}>{gitlabStorageCheck.error}</p>
                 )}
                 {!gitlabPlan.chart && gitlabChartDiscovery.result && (
                   <p role="alert" style={gitlabDanger}>No installed GitLab was found. Turn this off and enter S3 settings.</p>
                 )}
-                {gitlabPlan.chart && !gitlabS3Keep && gitlabS3Entered > 0 && (
+                {gitlabPlan.chart && !gitlabS3Keep && !gitlabS3Replacing && gitlabS3Entered > 0 && (
                   <p>
                     Saved S3 settings are still sent, and ADO stops if they differ from the installed storage.{' '}
                     <Button variant="link" isInline onClick={() => {
@@ -29742,7 +29791,7 @@ replace: console=tty0`}</pre>
         )}
         {gitlabS3Visible && (
           <>
-            {renderTextField('S3 endpoint URL', 'component_config.gitlab.object_storage_endpoint', 'text', 'Full URL of the existing S3-compatible service, including the port when it is not 80 or 443.', { placeholder: gitlabStorage?.endpoint || 'https://s3.example.com', required: gitlabS3Required })}
+            {renderTextField('S3 endpoint URL', 'component_config.gitlab.object_storage_endpoint', 'text', 'Full URL of the existing S3-compatible service, including the port when it is not 80 or 443.', { placeholder: (!gitlabS3Replacing && gitlabStorage?.endpoint) || 'https://s3.example.com', required: gitlabS3Required })}
             <GridItem span={12}>{gitlabS3Tls}</GridItem>
             {renderTextField('S3 region', 'component_config.gitlab.object_storage_region', 'text')}
             {renderTextField('S3 access key', 'component_config.gitlab.object_storage_access_key', 'password', '', { required: gitlabS3Required })}
@@ -29809,7 +29858,7 @@ replace: console=tty0`}</pre>
             >
               {gitlabS3Test.loading ? 'Testing…' : 'Test Connection'}
             </Button>
-            <span style={{ marginLeft: '12px' }}>Read-only check of the connection and buckets.</span>
+            <span style={{ marginLeft: '12px' }}>{gitlabS3Replacing ? 'Read-only check of the new endpoint and buckets.' : 'Read-only check of the connection and buckets.'}</span>
             {gitlabS3Test.result && gitlabS3Test.fingerprint === JSON.stringify(gitlabS3Request) && (
               <div id="gitlab-s3-test-result" role="status" style={{ marginTop: '8px' }}>
                 <p style={gitlabS3Test.result.status === 'error' ? { color: 'var(--pf-v5-global--danger-color--100)' } : undefined}>

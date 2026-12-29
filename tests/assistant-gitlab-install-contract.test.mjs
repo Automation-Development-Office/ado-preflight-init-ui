@@ -74,6 +74,8 @@ test('Ask finds Gitaly storage, existing PostgreSQL, and Gateway API guidance', 
     ['Existing PostgreSQL gitlab-postgresql is version 15, but GitLab 19.x (chart 10.7.0) supports PostgreSQL 17.x through 18.x. Upgrade or replace the database outside ADO, then rerun.', 'gitlab-install-checks'],
     ['GitLab object storage (Rails and Workhorse) has no supported way to skip certificate verification and still verifies the S3 certificate.', 'gitlab-s3-tls'],
     ['GitLab object storage (Rails and Workhorse) cannot skip certificate verification and still checks the S3 certificate.', 'gitlab-s3-tls'],
+    ['Replacing GitLab object storage is not allowed. GitLab is running (phase Running) and may hold data.', 'gitlab-s3-replacement'],
+    ['Replacement object storage was entered but not authorized.', 'gitlab-s3-replacement'],
     ['GitLab is stuck with an EnvoyProxy error', 'gitlab-route-tls']
   ]) {
     const first = answerQuestion(question, documents, []);

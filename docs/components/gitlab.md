@@ -54,8 +54,11 @@ The 9.x path was validated by rendering charts 9.0.0 and 9.11.4 with Helm and ha
 - **Trusted S3 CA certificate** is the supported way to use a private or self-signed S3 certificate. Test Connection, the bucket check, and all GitLab S3 connections trust it. ADO stores it in ConfigMap `gitlab-s3-ca` and keeps it on reruns.
 - Buckets must already exist unless you select **Allow ADO to create missing buckets**.
 - GitLab uses any S3-compatible service through the endpoint and keys you enter. The service must be running before GitLab is installed.
+- **Configure different object storage** opens the S3 fields for an installed GitLab. **Test Connection** then checks the new endpoint, and you can save the settings even if the old endpoint is down.
+  - **Verified unused installation**: GitLab is `Preparing`, has never recorded a deployed version, uses the database created with it, and has no application workloads or repository volumes. Select **Authorize replacing the installed object storage**. ADO validates the new storage, writes new Secrets, and switches GitLab to them. Old Secrets, buckets, and data are kept.
+  - **Installation may contain data** or **Data state unknown**: you can test and save settings, but ADO will not apply them. An administrator must migrate the storage outside ADO.
 - When discovery finds an installed GitLab, Preflight checks its health, its object storage Secrets, and the S3 connection. Credentials stay on the server.
-  - Healthy GitLab with working storage: the S3 fields are hidden and ADO preserves the configuration. Open **Existing connection details** to see the endpoint, Secrets, and buckets, and select **Test Connection** to check again.
+  - Healthy GitLab with working storage: ADO preserves the configuration by default. Open **Existing connection details** to see the endpoint, Secrets, and buckets, and select **Test Connection** to check again.
   - Missing connection Secret or no storage configured: the S3 fields appear. Enter the settings GitLab used before. ADO creates only the missing Secrets.
   - Unavailable S3 or a broken Secret: Preflight reports **S3 dependency failed**. ADO checks again during the run and stops before changing dependencies if storage still fails.
   - Incomplete or unhealthy GitLab with working storage: Preflight reports **GitLab install incomplete** and the run resumes the install.
@@ -143,6 +146,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.gitlab.object_storage_path_style` | `true` |
 | `component_config.gitlab.object_storage_create_buckets` | `false` |
 | `component_config.gitlab.object_storage_keep_existing` | `false` |
+| `component_config.gitlab.object_storage_replacement` | — |
 | `component_config.gitlab.tls_mode` | `edge` |
 | `component_config.gitlab.tls_crt` | — (secret; never shown) |
 | `component_config.gitlab.tls_key` | — (secret; never shown) |
@@ -251,6 +255,7 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 - **Attention Needed** — root password or object storage missing.
 - S3 settings incomplete, or required buckets missing — [GitLab object storage required](../troubleshooting/gitlab-object-storage-required.md).
 - Gitaly storage unsupported or NFS rejected — [Gitaly storage](../troubleshooting/gitlab-gitaly-storage.md).
+- Changing object storage on an installed GitLab — [GitLab S3 replacement](../troubleshooting/gitlab-s3-replacement.md).
 - Private or self-signed S3 certificate — [GitLab S3 TLS](../troubleshooting/gitlab-s3-tls.md).
 - Envoy or Gateway API errors, or Route TLS does not match the selected certificate mode — [GitLab Route TLS](../troubleshooting/gitlab-route-tls.md).
 - Pods stuck on NotReady or unreachable nodes — [GitLab pods on unhealthy nodes](../troubleshooting/gitlab-unhealthy-nodes.md).

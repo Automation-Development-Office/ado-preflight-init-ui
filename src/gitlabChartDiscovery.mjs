@@ -330,6 +330,7 @@ export const GITLAB_S3_BY_CHART = { 9: 'required', 10: 'required' };
  * How the form treats object storage.
  * state: 'hidden' | 'unknown' | 'required' | 'unsupported' | 'existing'
  * For an installed GitLab, storage holds the inspected object storage.
+ * replacing is true when the user chose to configure different storage.
  */
 export function gitlabStoragePlan(config = {}, result = null, support = GITLAB_S3_BY_CHART) {
   const plan = (state, chart = '') => ({ state, chart });
@@ -339,7 +340,8 @@ export function gitlabStoragePlan(config = {}, result = null, support = GITLAB_S
     const storage = result.existingStorage || {
       state: 'unverified', message: 'The storage of the installed GitLab has not been checked. Test the connection to check it.'
     };
-    return { state: storage.state === 'missing' ? 'required' : 'existing', chart: installed, storage };
+    const replacing = ['review', 'replace'].includes(config.object_storage_replacement) && storage.state !== 'legacy';
+    return { state: replacing || storage.state === 'missing' ? 'required' : 'existing', chart: installed, storage, replacing };
   }
   if (config.object_storage_keep_existing === true) return plan('existing');
   const chart = String((isAutoChartVersion(config.chart_version) ? result?.selectedChartVersion : config.chart_version) || '').trim();
