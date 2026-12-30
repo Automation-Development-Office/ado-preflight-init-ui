@@ -45,3 +45,22 @@ test('an existing Gitaly volume keeps its class', () => {
   assert.match(gitalyStorageCheck({ storage: 'shared' }, found).warning, /existing Gitaly volume uses block/);
   assert.match(gitalyStorageCheck({}, { ...found, existing: 'shared' }).warning, /manual migration/);
 });
+
+test('Allow NFS for Gitaly clears only the NFS issue', () => {
+  const found = { classes: [nfs, block], existing: '' };
+  const ready = { root_password: 'x', chart_version: '10.7.0', object_storage_endpoint: 'https://s3.example.test',
+    object_storage_access_key: 'a', object_storage_secret_key: 's' };
+  for (const off of [undefined, false, 'false', '']) {
+    assert.equal(readiness('gitlab', { ...ready, allow_unsupported_nfs: off }, found).label, 'Gitaly storage unsupported');
+  }
+  const allowed = { ...ready, allow_unsupported_nfs: true };
+  for (const storage of ['', 'shared']) {
+    assert.equal(gitalyStorageCheck({ ...allowed, storage }, found).warning, '');
+    assert.equal(readiness('gitlab', { ...allowed, storage }, found).label, 'Ready for GitLab install');
+  }
+  assert.equal(gitalyStorageCheck(allowed, { ...found, existing: 'shared' }).warning, '');
+  assert.match(gitalyStorageCheck({ ...allowed, storage: 'shared' }, { ...found, existing: 'block' }).warning, /existing Gitaly volume uses block/);
+  assert.notEqual(readiness('gitlab', { ...allowed, object_storage_endpoint: '' }, found).status, 'ready');
+  assert.notEqual(readiness('gitlab', { ...allowed, root_password: '' }, found).status, 'ready');
+  assert.notEqual(readiness('gitlab', { ...allowed, tls_mode: 'manual' }, found).status, 'ready');
+});

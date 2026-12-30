@@ -454,6 +454,8 @@ function scoreDoc(doc, question, needles, sessionNeedles = new Set()) {
     'gitlab_install_recover_stuck_pods',
     'does not terminate tls',
     'gitaly on nfs',
+    'nfs for gitaly',
+    'gitlab_install_allow_unsupported_nfs',
     'gitaly storage',
     'not supported for gitaly',
     'existing gitaly volume',
@@ -464,6 +466,7 @@ function scoreDoc(doc, question, needles, sessionNeedles = new Set()) {
   });
   // Outweigh the generic GitLab synonyms.
   if (/envoyproxy|envoy gateway|gateway api/.test(q) && keywords.includes('envoyproxy')) extra += 300;
+  if (/\bnfs\b/.test(q) && /gitaly|gitlab/.test(q) && keywords.includes('gitaly on nfs')) extra += 300;
   const symptomLines = entry.symptoms.split('\n').map(line => line.replace(/^-\s*/, '').trim()).filter(line => line.length > 12);
   const flatQ = q.replace(/[`'"]/g, '');
   symptomLines.forEach(line => {

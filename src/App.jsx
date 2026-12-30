@@ -76,7 +76,7 @@ import {
   newestChartVersion,
   normalizeGitlabOperator
 } from './gitlabChartDiscovery.mjs';
-import { GITALY_STORAGE_REQUIREMENT, gitalyStorageCheck } from './gitlabGitalyStorage.mjs';
+import { GITALY_NFS_OVERRIDE_HELP, GITALY_STORAGE_REQUIREMENT, gitalyNfsAllowed, gitalyStorageCheck } from './gitlabGitalyStorage.mjs';
 import {
   GITLAB_DEFAULT_BUCKETS,
   GITLAB_S3_SKIP_LIMIT,
@@ -2613,6 +2613,7 @@ const defaults = {
     gitlab: {
       hostname: '',
       storage: '',
+      allow_unsupported_nfs: false,
       storage_size: '50Gi',
       replicas: 1,
       chart_version: 'auto',
@@ -29323,6 +29324,7 @@ replace: console=tty0`}</pre>
     const gitlabGitalyFound = gitlabFound.gitalyStorage
       || (storageClassLookup.classes ? { classes: storageClassLookup.classes, existing: '' } : null);
     const gitlabGitaly = gitalyStorageCheck(gitlabS3, gitlabGitalyFound);
+    const gitlabNfsAllowed = gitalyNfsAllowed(gitlabS3);
     const gitlabSharedStorage = {
       prefer: 'none',
       inherits: 'the Gitaly storage class',
@@ -29647,16 +29649,24 @@ replace: console=tty0`}</pre>
             inherits: 'the existing volume',
             placeholder: gitlabGitaly.existing || 'block-storage-class',
             classes: gitlabGitalyFound?.classes,
-            unsupported: gitlabGitaly.incompatible,
+            unsupported: gitlabNfsAllowed ? [] : gitlabGitaly.incompatible,
             unsupportedLabel: 'NFS, not supported for Gitaly',
             note: (
               <div id="gitlab-gitaly-storage" style={{ marginTop: '6px' }}>
                 <p>{GITALY_STORAGE_REQUIREMENT}</p>
                 {gitlabGitaly.existing && <p>The existing Gitaly volume uses {gitlabGitaly.existing} and is preserved.</p>}
-                {!gitlabGitaly.warning && gitlabGitaly.incompatible.length > 0 && (
+                {!gitlabGitaly.warning && !gitlabNfsAllowed && gitlabGitaly.incompatible.length > 0 && (
                   <p>Not supported for Gitaly: {gitlabGitaly.incompatible.join(', ')} (NFS). Other components can still use NFS.</p>
                 )}
                 {gitlabGitaly.warning && <p role="alert" style={gitlabDanger}>{gitlabGitaly.warning}</p>}
+                <div style={{ marginTop: '8px' }}>
+                  <Checkbox
+                    id="gitlab-allow-nfs"
+                    label={labelWithHelp('Allow NFS for Gitaly', GITALY_NFS_OVERRIDE_HELP)}
+                    isChecked={gitlabNfsAllowed}
+                    onChange={(_, checked) => set('component_config.gitlab.allow_unsupported_nfs', checked)}
+                  />
+                </div>
               </div>
             )
           }

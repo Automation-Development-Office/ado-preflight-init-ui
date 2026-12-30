@@ -10,6 +10,8 @@ Operational issues seen in the lab that are not always fixed yet. Click a title 
 - [Hub EE skopeo 502 during layer upload](#hub-ee-skopeo-502-during-layer-upload) —
   **Mitigated in `infra.automation_development_office` 1.3.16+** (skopeo + Ansible retries). Persistent
   gateway/proxy outages can still fail after retries.
+- [GitLab Gitaly on NFS](#gitlab-gitaly-on-nfs) —
+  **Unsupported by GitLab.** ADO refuses NFS for Gitaly by default. An opt-in override exists for testing.
 
 ---
 
@@ -62,3 +64,30 @@ preflight with a rebuilt `infra-automation_development_office-*.tar.gz` to pick 
 **If it still fails after retries**
 
 - Check Hub/registry route and ingress; re-run Hub-only bootstrap (collections already published will skip).
+
+---
+
+## GitLab Gitaly on NFS
+
+**Status:** Known limitation of GitLab. ADO offers an opt-in override for testing.
+
+**Where it shows up**
+
+- Preflight component: **GitLab**, field **Gitaly storage class**
+- Symptom: Preflight reports `Gitaly storage unsupported`, and the Deploy GitLab job stops with `GitLab does not support Gitaly on NFS.`
+
+**Limitation**
+
+GitLab does not support NFS for repository storage. Gitaly needs a filesystem with reliable POSIX file locking.
+
+**Override**
+
+Select **Allow NFS for Gitaly** directly below **Gitaly storage class**. It is off by default, and the **?** icon beside it explains the risk. The ADO variable is `gitlab_install_allow_unsupported_nfs`. ADO then continues with the selected NFS class and keeps a persistent `ReadWriteOnce` volume. Reruns need the same setting.
+
+**Risks**
+
+Repository operations may be slow, file locking may be unreliable, and repository data may be damaged or lost. Use the override only for non-critical testing.
+
+**Supported alternatives**
+
+Use a block-backed StorageClass, such as OpenShift Data Foundation Ceph RBD, LVM Storage, or your cloud provider's block storage.

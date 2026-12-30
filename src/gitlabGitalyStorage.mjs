@@ -7,6 +7,13 @@ const text = value => String(value ?? '').trim();
 
 export const GITALY_STORAGE_REQUIREMENT = 'Gitaly stores Git repositories and needs block storage or another filesystem with reliable POSIX file locking. GitLab does not support Gitaly on NFS.';
 
+export const GITALY_NFS_OVERRIDE_HELP = 'GitLab does not support NFS for Gitaly. Performance, locking, and data integrity issues may occur. Use this only for non-critical testing. When off, ADO stops if Gitaly would use NFS storage.';
+
+/** Explicit opt-in only. Maps to gitlab_install_allow_unsupported_nfs. */
+export function gitalyNfsAllowed(config) {
+  return ['true', '1', 'yes', 'y', 'on'].includes(text(config?.allow_unsupported_nfs).toLowerCase());
+}
+
 export function gitalyIncompatible(item) {
   return text(item?.provisioner).toLowerCase().includes('nfs');
 }
@@ -45,7 +52,7 @@ export function gitalyStorageCheck(config = {}, found = null) {
   let warning = '';
   if (existing && requested && requested !== existing) {
     warning = `The existing Gitaly volume uses ${existing}. Keep that class or clear this field. ADO does not move existing volumes.`;
-  } else if (chosen && gitalyIncompatible(chosen)) {
+  } else if (chosen && gitalyIncompatible(chosen) && !gitalyNfsAllowed(config)) {
     const cause = `${requested || existing ? 'Storage class' : 'The cluster default storage class'} ${chosen.name} uses NFS (${chosen.provisioner}), which GitLab does not support for Gitaly.`;
     const advice = existing
       ? 'The existing Gitaly volume stays unchanged. Moving it requires a manual migration outside ADO.'

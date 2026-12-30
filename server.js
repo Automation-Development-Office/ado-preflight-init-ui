@@ -2347,6 +2347,7 @@ function defaultComponentConfig(component) {
     Object.assign(config, {
       hostname: '',
       root_password: '',
+      allow_unsupported_nfs: false,
       database_provision: true,
       postgres_storage: '',
       postgres_storage_size: '10Gi',

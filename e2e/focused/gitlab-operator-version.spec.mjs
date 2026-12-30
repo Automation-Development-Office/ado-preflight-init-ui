@@ -345,7 +345,7 @@ for (const usingAap of [false, true]) {
       page.getByRole('menuitem', { name: /Download JSON — Without Secrets/i }).click()
     ]);
     expect(JSON.parse(fs.readFileSync(await download.path(), 'utf8')).component_config.gitlab)
-      .toMatchObject({ storage: 'block', postgres_storage: 'shared', redis_storage_class: 'shared' });
+      .toMatchObject({ storage: 'block', allow_unsupported_nfs: false, postgres_storage: 'shared', redis_storage_class: 'shared' });
   });
 }
 
@@ -436,5 +436,42 @@ for (const [name, message] of [['existing', 'Installation may contain data'], ['
     await expect(page.locator('#gitlab-s3-replace-authorize')).toHaveCount(0);
     await expect(status(page)).toContainText('S3 migration required');
     expect(await savedGitlab(page)).toMatchObject({ object_storage_replacement: 'review', object_storage_endpoint: url });
+  });
+}
+
+for (const usingAap of [false, true]) {
+  test(`Allow NFS for Gitaly is an explicit opt-in (${usingAap ? 'Using AAP' : 'Without AAP'})`, async ({ page }) => {
+    scenario = 'fresh';
+    classes = [storageClass('shared', 'nfs.csi.k8s.io', true)];
+    const config = { storage: 'shared', chart_version: '10.7.0', object_storage_endpoint: 'https://s3.example.test', object_storage_access_key: 'a', object_storage_secret_key: 's' };
+    await openGitlab(page, config, usingAap);
+    const note = page.locator('#gitlab-gitaly-storage');
+    const allow = page.getByRole('checkbox', { name: /Allow NFS for Gitaly/ });
+    await expect(allow).not.toBeChecked();
+    await expect(status(page)).toContainText('Gitaly storage unsupported');
+
+    await page.getByRole('button', { name: 'Allow NFS for Gitaly help' }).click();
+    await expect(page.locator('.ado-field-help-body')).toContainText('GitLab does not support NFS for Gitaly. Performance, locking, and data integrity issues may occur.');
+    await expect(allow).not.toBeChecked();
+    await page.keyboard.press('Escape');
+    await expect(page.locator('.ado-field-help-body')).toHaveCount(0);
+
+    await allow.check();
+    await expect(status(page)).toContainText('Ready for GitLab install');
+    await expect(note.getByRole('alert')).toHaveCount(0);
+    await expect(note).not.toContainText('integrity');
+    await expect(note).not.toContainText('Not supported for Gitaly');
+    if (!usingAap) await shot(page, 'gitaly-nfs-allowed');
+    await allow.uncheck();
+    await expect(status(page)).toContainText('Gitaly storage unsupported');
+    await allow.check();
+    await endpoint(page).fill('');
+    await expect(status(page)).not.toContainText('Ready for GitLab install');
+    await endpoint(page).fill(config.object_storage_endpoint);
+    expect(await savedGitlab(page)).toMatchObject({ storage: 'shared', allow_unsupported_nfs: true });
+
+    await openGitlab(page, { ...config, allow_unsupported_nfs: true }, usingAap);
+    await expect(allow).toBeChecked();
+    await expect(status(page)).toContainText('Ready for GitLab install');
   });
 }

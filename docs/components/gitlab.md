@@ -42,7 +42,7 @@ The root password applies only to a new install. Reruns keep the existing creden
 
 The 9.x path was validated by rendering charts 9.0.0 and 9.11.4 with Helm and has not been run on a live cluster. Older 9.x installs keep their bundled dependencies. GitLab describes OLM installation as experimental and does not support issues with instances deployed that way.
 
-**Gitaly storage class** holds Git repositories. Choose block storage or another filesystem with reliable POSIX file locking. GitLab does not support Gitaly on NFS, so Preflight warns when discovery finds that the chosen or default class is NFS, and ADO stops before creating dependencies. PostgreSQL and Redis can use a different class, including NFS, under **Advanced Configuration**. An empty field uses the existing Gitaly volume or the cluster default. Existing volumes keep their class. ADO does not provision storage.
+**Gitaly storage class** holds Git repositories. Choose block storage or another filesystem with reliable POSIX file locking. GitLab does not support Gitaly on NFS, so Preflight warns when discovery finds that the chosen or default class is NFS, and ADO stops before creating dependencies. **Allow NFS for Gitaly** below that field is an opt-in override for testing (see [Known issues](#known-issues)). PostgreSQL and Redis can use a different class, including NFS, under **Advanced Configuration**. An empty field uses the existing Gitaly volume or the cluster default. Existing volumes keep their class. ADO does not provision storage.
 
 **Object storage** is required for a new install and must come from an existing S3-compatible service. A persistent volume StorageClass does not replace S3. GitLab consumes object storage and does not deploy or manage it.
 
@@ -75,7 +75,7 @@ Managed PostgreSQL and Redis are the defaults. **Chart version** defaults to aut
 
 - OpenShift API URL and token (Step 3 OpenShift tab), and a cluster catalog that offers the GitLab Operator.
 - A root password.
-- A StorageClass suitable for Gitaly (see [storage_class](storage_class.md)). NFS classes are rejected for Gitaly.
+- A StorageClass suitable for Gitaly (see [storage_class](storage_class.md)). NFS classes are rejected for Gitaly unless **Allow NFS for Gitaly** is selected.
 - An existing S3-compatible object storage service for new installs.
 - For disconnected clusters, mirrored GitLab Operator, chart, and workload images. Configurable image fields do not by themselves provide disconnected support.
 - Secrets are encrypted with the vault password from Step 1.
@@ -138,6 +138,7 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | --- | --- |
 | `component_config.gitlab.hostname` | — |
 | `component_config.gitlab.storage` | — |
+| `component_config.gitlab.allow_unsupported_nfs` | `false` |
 | `component_config.gitlab.chart_version` | `auto` |
 | `component_config.gitlab.operator_version` | `latest` |
 | `component_config.gitlab.operator_only` | `false` |
@@ -254,7 +255,7 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 
 - **Attention Needed** — root password or object storage missing.
 - S3 settings incomplete, or required buckets missing — [GitLab object storage required](../troubleshooting/gitlab-object-storage-required.md).
-- Gitaly storage unsupported or NFS rejected — [Gitaly storage](../troubleshooting/gitlab-gitaly-storage.md).
+- Gitaly storage unsupported, NFS rejected, or allowing NFS for testing — [Gitaly storage](../troubleshooting/gitlab-gitaly-storage.md).
 - Changing object storage on an installed GitLab — [GitLab S3 replacement](../troubleshooting/gitlab-s3-replacement.md).
 - Private or self-signed S3 certificate — [GitLab S3 TLS](../troubleshooting/gitlab-s3-tls.md).
 - Envoy or Gateway API errors, or Route TLS does not match the selected certificate mode — [GitLab Route TLS](../troubleshooting/gitlab-route-tls.md).
@@ -263,6 +264,18 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 - PostgreSQL version rejected or root password unknown — [GitLab installation checks](../troubleshooting/gitlab-install-checks.md).
 - Operator version unavailable or InstallPlan refused — [GitLab Operator version](../troubleshooting/gitlab-operator-version.md).
 - Chart version rejected by the operator — [GitLab chart version unsupported](../troubleshooting/gitlab-chart-version-unsupported.md).
+
+## Known issues
+
+### Gitaly on NFS is unsupported
+
+- **Limitation:** GitLab does [not support NFS for repository storage](https://docs.gitlab.com/administration/nfs/). By default Preflight reports **Gitaly storage unsupported** and ADO stops before creating dependencies.
+- **Override:** Select **Allow NFS for Gitaly** directly below **Gitaly storage class**. The **?** icon beside it explains the risk. It is off by default. The setting is saved as `component_config.gitlab.allow_unsupported_nfs` and maps to `gitlab_install_allow_unsupported_nfs`.
+- **Behavior:** ADO uses the selected NFS class, notes the choice in the job output, and continues. Gitaly keeps a persistent `ReadWriteOnce` volume. Using AAP and Without AAP behave the same. All other validation still applies, and reruns need the override selected again.
+- **Risks:** Repository operations may be slow, file locking may be unreliable, and repository data may be damaged or lost. Use this only for non-critical testing.
+- **Supported alternatives:** Use a block-backed StorageClass, such as OpenShift Data Foundation Ceph RBD, LVM Storage, or your cloud provider's block storage. ADO does not provision this storage.
+
+The override was validated by rendering charts 9.x and 10.x with Helm and has not been verified on a live cluster.
 
 <!-- generated:begin status -->
 ## Implementation status
