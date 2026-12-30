@@ -88,3 +88,18 @@ test('Ask finds Gitaly storage, existing PostgreSQL, and Gateway API guidance', 
     assert.equal(follow.topic, topic, question);
   }
 });
+
+test('Ask finds GitLab migration and PostgreSQL tuning guidance', () => {
+  for (const question of [
+    'GitLab database migration failed in gitlab-system. Migration Job gitlab-migrations-abc1234 failed 3 attempts and is still retrying.',
+    'psql:/srv/gitlab/db/structure.sql:59105: ERROR:  out of shared memory HINT:  You might need to increase "max_locks_per_transaction".',
+    'How do I retry a failed GitLab migration?',
+    'What PostgreSQL tuning does GitLab need?',
+    'How does ADO tune PostgreSQL for GitLab?'
+  ]) {
+    const first = answerQuestion(question, documents, []);
+    assert.equal(first.topic, 'gitlab-postgres-tuning-migrations', question);
+    const follow = answerQuestion('How do I verify it?', documents, [{ question, topic: first.topic, answer: first.answer }]);
+    assert.equal(follow.topic, first.topic, question);
+  }
+});

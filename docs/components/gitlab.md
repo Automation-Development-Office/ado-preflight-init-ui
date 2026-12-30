@@ -246,9 +246,33 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 
 **Run Bootstrap** generates the **Deploy GitLab** (OpenShift) and **Install GitLab Standalone** job templates. GitLab is deployed when the job or generated playbook runs.
 
+### PostgreSQL tuning
+
+ADO tunes the PostgreSQL it manages to meet [GitLab's required settings](https://docs.gitlab.com/administration/postgresql/tune/). No form input is needed.
+
+| Setting | ADO value | GitLab requirement |
+| --- | --- | --- |
+| `max_connections` | `400` | At least 400 from GitLab 18.4 |
+| `max_locks_per_transaction` | `256` or higher | Not documented. Sized by ADO so the initial schema load has enough locks |
+| `shared_buffers` | 25% of container memory, at least `2GB` | At least 2GB |
+| `work_mem` | `8MB` | At least 8MB |
+| `maintenance_work_mem` | `64MB` | At least 64MB |
+| `statement_timeout` | `60000` ms | At most 60000 ms, and 15000 to 60000 ms from GitLab 18.6 |
+
+- The PostgreSQL container requests 4Gi of memory by default. `shared_buffers` and `max_connections` follow the memory limit, or the request when there is no limit. Below 4Gi ADO reduces them and reports which minimums are not met. Below 1Gi ADO stops.
+- Rerunning on an existing ADO-managed database applies any missing tuning and restarts PostgreSQL once. The volume, database, credentials, and Secrets are kept. Unchanged settings cause no restart.
+- ADO reads the effective settings with `SHOW` queries and fails if they differ.
+- External PostgreSQL is never tuned. Your database administrator applies these settings.
+- Optional overrides are Ansible variables: `gitlab_install_postgres_memory_request`, `gitlab_install_postgres_memory_limit`, and `gitlab_install_postgres_settings`. The `gitlab_install` role README describes them.
+
+### Installation wait and migrations
+
+ADO waits up to 90 minutes for GitLab. It reports success only when the database migration succeeded and the webservice, sidekiq, and gitaly workloads are ready. A migration that is still running is left alone. After three failed migration attempts, or when the migration Job fails, ADO stops and reports the error from the migration log with a likely fix. ADO never deletes migration Jobs or database data.
+
 ## Verify
 
 - Step 4 badge reads **Ready** after the root password is present, along with S3 settings when a chart is chosen explicitly.
+- The job output shows `Verified PostgreSQL settings` for managed PostgreSQL.
 - After the job runs: the GitLab Route answers with TLS termination and the root user can sign in.
 
 ## Troubleshooting
@@ -262,6 +286,7 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 - Pods stuck on NotReady or unreachable nodes — [GitLab pods on unhealthy nodes](../troubleshooting/gitlab-unhealthy-nodes.md).
 - SAML username problems — [GitLab SAML username](../troubleshooting/gitlab-saml-username.md); unused Keycloak client — [GitLab unused Keycloak client](../troubleshooting/gitlab-unused-keycloak-client.md).
 - PostgreSQL version rejected or root password unknown — [GitLab installation checks](../troubleshooting/gitlab-install-checks.md).
+- Database migration failed, `out of shared memory`, or PostgreSQL tuning — [GitLab migrations and PostgreSQL tuning](../troubleshooting/gitlab-postgres-tuning-migrations.md).
 - Operator version unavailable or InstallPlan refused — [GitLab Operator version](../troubleshooting/gitlab-operator-version.md).
 - Chart version rejected by the operator — [GitLab chart version unsupported](../troubleshooting/gitlab-chart-version-unsupported.md).
 
@@ -276,6 +301,16 @@ Roles used (collection 2.1.4): `gitlab_install`, `install_gitlab`, `ocp_routes`.
 - **Supported alternatives:** Use a block-backed StorageClass, such as OpenShift Data Foundation Ceph RBD, LVM Storage, or your cloud provider's block storage. ADO does not provision this storage.
 
 The override was validated by rendering charts 9.x and 10.x with Helm and has not been verified on a live cluster.
+
+### Database migration fails with out of shared memory
+
+- **Symptom:** The migration Job fails while loading `db/structure.sql` with `ERROR: out of shared memory` and a hint to increase `max_locks_per_transaction`. GitLab stays in phase `Preparing`. Older ADO releases reported only a readiness timeout.
+- **Cause:** Earlier ADO releases ran managed PostgreSQL with the image defaults. GitLab loads its schema in one transaction and needs more locks than those defaults provide.
+- **Fix:** ADO now applies [PostgreSQL tuning](#postgresql-tuning) to new and existing managed databases. This was validated with local PostgreSQL 16 and 18 servers and has not been verified on a live cluster.
+- **Recovery:** Rerun Deploy GitLab so ADO tunes the existing database. Then delete only the failed Job with `oc delete job <migration-job> -n gitlab-system` and rerun. The GitLab Operator does not retry a failed Job by itself. Keep the namespace, the database, and its volume.
+- **External PostgreSQL:** ADO does not change it. Ask your database administrator to raise `max_locks_per_transaction` and apply the GitLab settings.
+
+See [GitLab migrations and PostgreSQL tuning](../troubleshooting/gitlab-postgres-tuning-migrations.md) for commands and other migration errors.
 
 <!-- generated:begin status -->
 ## Implementation status

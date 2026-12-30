@@ -467,6 +467,10 @@ function scoreDoc(doc, question, needles, sessionNeedles = new Set()) {
   // Outweigh the generic GitLab synonyms.
   if (/envoyproxy|envoy gateway|gateway api/.test(q) && keywords.includes('envoyproxy')) extra += 300;
   if (/\bnfs\b/.test(q) && /gitaly|gitlab/.test(q) && keywords.includes('gitaly on nfs')) extra += 300;
+  if (keywords.includes('gitlab database migration failed')
+    && (/max_locks_per_transaction|out of shared memory|gitlab_install_(postgres_(settings|memory)|migration|ready)/.test(q)
+      || (/gitlab/.test(q) && /migration|postgres\S* (tuning|settings|memory)|tun\w* (the )?(gitlab )?postgres|shared_buffers|max_connections/.test(q)
+        && !/object storage|\bs3\b|bucket/.test(q)))) extra += 300;
   const symptomLines = entry.symptoms.split('\n').map(line => line.replace(/^-\s*/, '').trim()).filter(line => line.length > 12);
   const flatQ = q.replace(/[`'"]/g, '');
   symptomLines.forEach(line => {

@@ -12,6 +12,8 @@ Operational issues seen in the lab that are not always fixed yet. Click a title 
   gateway/proxy outages can still fail after retries.
 - [GitLab Gitaly on NFS](#gitlab-gitaly-on-nfs) —
   **Unsupported by GitLab.** ADO refuses NFS for Gitaly by default. An opt-in override exists for testing.
+- [GitLab migration fails with out of shared memory](#gitlab-migration-fails-with-out-of-shared-memory) —
+  **Fixed in source.** ADO now tunes managed PostgreSQL. A Job that already failed needs a manual retry.
 
 ---
 
@@ -91,3 +93,34 @@ Repository operations may be slow, file locking may be unreliable, and repositor
 **Supported alternatives**
 
 Use a block-backed StorageClass, such as OpenShift Data Foundation Ceph RBD, LVM Storage, or your cloud provider's block storage.
+
+---
+
+## GitLab migration fails with out of shared memory
+
+**Status:** Fixed in `infra.automation_development_office` source (`gitlab_install`). Not yet verified on a live cluster.
+
+**Where it shows up**
+
+- Job template: **ADO | Deploy GitLab**
+- Symptom: GitLab stays in phase `Preparing` and the `gitlab-migrations-*` Job keeps failing. The migration log shows `ERROR: out of shared memory` and `HINT: You might need to increase "max_locks_per_transaction".`
+- Older collections reported only a generic readiness timeout.
+
+**Root cause**
+
+GitLab loads its initial schema in one transaction that holds about 24000 to 28000 locks. ADO started managed PostgreSQL with the image defaults (`max_connections` 100, `max_locks_per_transaction` 64, `shared_buffers` 32MB).
+
+**Fix (code)**
+
+- ADO sets `max_connections` 400, `max_locks_per_transaction` 256 or higher, `shared_buffers` 2GB or more, `work_mem` 8MB, `maintenance_work_mem` 64MB, and `statement_timeout` 60000 ms, following GitLab's required settings for the installed version.
+- `shared_buffers` and `max_connections` follow the container memory. The default request is 4Gi.
+- Existing ADO-managed databases are updated in place with one restart. Data, volumes, and credentials are kept. External databases are not changed.
+- ADO verifies the settings with `SHOW` queries, waits up to 90 minutes, and reports the actual migration error.
+
+**Recovery**
+
+1. Rerun **ADO | Deploy GitLab** with the updated collection so ADO tunes the database.
+2. Delete only the failed Job: `oc delete job <migration-job> -n gitlab-system`. Keep the namespace, the database, and its volume.
+3. Rerun **ADO | Deploy GitLab**.
+
+See `docs/troubleshooting/gitlab-postgres-tuning-migrations.md`.
