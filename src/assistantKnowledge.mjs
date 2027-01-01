@@ -2,6 +2,8 @@
 // Answers come from bundled documents and structured troubleshooting entries.
 import {
   buildContextualAssistantAnswer,
+  isObservabilityDependencyQuestion,
+  observabilitySection,
   sessionRetrievalNeedles
 } from './assistantSessionContext.mjs';
 import { buildRunHistoryAnswer } from './assistantRunHistory.mjs';
@@ -741,6 +743,22 @@ export function answerQuestion(question, documents, history, sessionContext = nu
   const runHistoryAnswer = buildRunHistoryAnswer(asked, sessionContext);
   if (runHistoryAnswer) return runHistoryAnswer;
 
+  // Questions about the automatic ACM dependency of OpenShift Virtualization are answered
+  // from the component page, with or without a live selection.
+  if (isObservabilityDependencyQuestion(asked, sessionContext)) {
+    const hit = observabilitySection(docs, 'ocp_virtualization');
+    if (hit) {
+      const acmHit = observabilitySection(docs, 'acm');
+      return {
+        kind: 'documented',
+        topic: 'multicluster-observability',
+        answer: formatUiGuideAnswer(hit),
+        documents: [hit, acmHit].filter(Boolean).map(item => documentWithSection(item.doc, item)),
+        commands: []
+      };
+    }
+  }
+
   // Live selection + execution plan first — never confuse with generic Step 6 docs.
   const contextual = buildContextualAssistantAnswer(asked, sessionContext, docs);
   if (contextual) return contextual;
@@ -822,17 +840,7 @@ export function answerQuestion(question, documents, history, sessionContext = nu
     return {
       kind: 'documented',
       topic: 'ocp_acm',
-      answer: 'ACM needs MultiClusterHub Running plus Console plug-ins acm and mce for Fleet Management. infra.automation_development_office.ocp_acm waits for Running and enables those plug-ins by default. If install is stuck Uninstalling from a prior delete, present heals that first (ocp_acm_heal_stuck_uninstall) or run state=absent for a thorough hub cleanup, then present again. Refresh the console and open Fleet Management (or All Clusters).',
-      documents: doc ? [doc] : [],
-      commands: []
-    };
-  }
-  if (/acm.*(absent|uninstall|cleanup|stuck)|stuck.*(uninstall|multiclusterhub|mch)/.test(q)) {
-    const doc = roleReadme(docs, 'ocp_acm');
-    return {
-      kind: 'documented',
-      topic: 'ocp_acm',
-      answer: 'Use Common extra vars or playbook Options with state=absent. ocp_acm removes MultiClusterHub and related hub objects (MultiClusterEngine, ClusterManager, local-cluster ManagedCluster), clears stuck uninstall finalizers, and drops known ACM validating webhooks whose Service is already gone. Then re-run with state=present.',
+      answer: 'ACM needs MultiClusterHub Running plus Console plug-ins acm and mce for Fleet Management. infra.automation_development_office.ocp_acm waits for Running and enables those plug-ins by default. If install finds MultiClusterHub Uninstalling from a prior delete, present finishes that hub cleanup first (ocp_acm_heal_stuck_uninstall) and does not remove the operator, then installs. Refresh the console and open Fleet Management (or All Clusters).',
       documents: doc ? [doc] : [],
       commands: []
     };

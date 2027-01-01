@@ -12,8 +12,8 @@ const PLAYBOOK_EXPLAIN = {
       'group_vars/all/<env>/infra_config_vars.yml',
       'group_vars/all/<env>/vault_openshift.yml',
       'group_vars/all/<env>/vars_openshift.yml',
-      'group_vars/all/<env>/vault_console.yml',
-      'group_vars/all/<env>/vars_console.yml'
+      'group_vars/all/<env>/vault_console_banner.yml',
+      'group_vars/all/<env>/vars_console_banner.yml'
     ],
     formSources: [
       'Step 3 — Platform Configuration → OpenShift tab (API host / token used as K8S_AUTH_*)',
@@ -25,6 +25,28 @@ const PLAYBOOK_EXPLAIN = {
       'state — from group_vars (add / update / delete), written by Run Bootstrap from Banner action — not forced on the CLI'
     ],
     selectionKeys: 'console_banner'
+  },
+  'playbooks/openshift/ado-configure-console-plugins-bootstrap.yml': {
+    title: 'Configure OpenShift console plug-ins',
+    role: 'ocp_console_plugins',
+    summary:
+      'Enables or disables registered ConsolePlugin resources on the existing OpenShift console. Unlisted plug-ins stay unchanged. Operators are not installed.',
+    varsFiles: [
+      'group_vars/all/<env>/infra_config_vars.yml',
+      'group_vars/all/<env>/vault_openshift.yml',
+      'group_vars/all/<env>/vars_openshift.yml',
+      'group_vars/all/<env>/vault_console.yml',
+      'group_vars/all/<env>/vars_console.yml'
+    ],
+    formSources: [
+      'Step 3 — Platform Configuration → OpenShift tab (API host / token used as K8S_AUTH_*)',
+      'Step 4 — Components & Profiles → Console plugins (Discover plugins, then enable or disable listed plug-ins)',
+      'Run Bootstrap writes those lists into vars_console.yml'
+    ],
+    commandExtras: [
+      'env — which group_vars/all/<env>/ tree the playbook loads (from Environment Type on the form)'
+    ],
+    selectionKeys: 'console'
   },
   'playbooks/openshift/ado-create-htpass-user-bootstrap.yml': {
     title: 'Create Admin HTPasswd User',
@@ -73,7 +95,7 @@ const PLAYBOOK_EXPLAIN = {
     title: 'Deploy ACM (Advanced Cluster Management)',
     role: 'ocp_acm',
     summary:
-      'Installs the ACM operator, creates MultiClusterHub, waits until Running, and enables OpenShift Console plug-ins acm + mce so Fleet Management appears. If a prior uninstall left MCH/MCE Uninstalling, present finishes that cleanup first (ocp_acm_heal_stuck_uninstall). state=absent removes MCH plus MCE/ClusterManager/local-cluster and stuck finalizers.',
+      'Installs the ACM operator, creates MultiClusterHub, waits until Running, and enables OpenShift Console plug-ins acm + mce so Fleet Management appears. If a prior uninstall left MCH/MCE Uninstalling, present finishes that hub cleanup first (ocp_acm_heal_stuck_uninstall) and does not remove the operator. state=absent deletes hub resources in dependency order, waits for operator cleanup, and never removes finalizers.',
     varsFiles: [
       'group_vars/all/<env>/infra_config_vars.yml',
       'group_vars/all/<env>/vault_acm.yml',
@@ -87,7 +109,7 @@ const PLAYBOOK_EXPLAIN = {
     ],
     commandExtras: [
       'env — group_vars environment directory',
-      'state — Common extra vars default for every playbook; use this step’s Options to override for ACM only. present installs (heals stuck uninstall first); absent thoroughly removes hub objects',
+      'state — Common extra vars default for every playbook; use this step’s Options to override for ACM only. present installs (finishes an interrupted hub uninstall first); absent uninstalls ACM and waits for operator cleanup',
       'operator_channel — OLM channel (lab default release-2.17); set in Options or group_vars'
     ],
     selectionKeys: 'acm'
@@ -96,7 +118,7 @@ const PLAYBOOK_EXPLAIN = {
     title: 'Deploy OpenShift Virtualization',
     role: 'ocp_virtualization_install',
     summary:
-      'Installs the kubevirt-hyperconverged operator, waits for the hco-operator Deployment, and creates the HyperConverged CR. Optional KubeSecondaryDNS feature gate is set from Options / -e.',
+      'Installs the OpenShift Virtualization operator, waits for the hco-operator Deployment, and creates the HyperConverged CR. Optional KubeSecondaryDNS feature gate is set from Options / -e. state=absent discovers the installed Subscription and CSV, refuses to run while VMs or persistent data exist, deletes HyperConverged, and waits for operator cleanup. Finalizers are never removed.',
     varsFiles: [
       'group_vars/all/<env>/infra_config_vars.yml',
       'group_vars/all/<env>/vault_ocp_virtualization.yml',
@@ -109,11 +131,32 @@ const PLAYBOOK_EXPLAIN = {
     ],
     commandExtras: [
       'env — group_vars environment directory',
-      'state — Common extra vars default; override per step with Options',
+      'state — Common extra vars default; override per step with Options. present installs; absent uninstalls OpenShift Virtualization and protects VMs and disks',
       'operator_channel — usually stable',
       'ocp_virtualization_install_enable_kube_secondary_dns — Options checkbox → HyperConverged featureGates.deployKubeSecondaryDNS'
     ],
     selectionKeys: 'ocp_virtualization'
+  },
+  'playbooks/provision/ado-provision-openshift-virt-vms-bootstrap.yml': {
+    title: 'Provision OpenShift Virtualization VMs',
+    role: 'ocp_virtualization',
+    summary:
+      'Creates each VM in the reviewed bulk list. The playbook loops the same ocp_virtualization role used for a single VM. Shared storage, network and boot image come from the Single VM defaults.',
+    varsFiles: [
+      'group_vars/all/<env>/infra_config_vars.yml',
+      'group_vars/all/<env>/vault_openshift.yml',
+      'group_vars/all/<env>/vault_openshift_virt.yml',
+      'group_vars/all/<env>/vars_openshift_virt.yml'
+    ],
+    formSources: [
+      'Step 4 — OpenShift Virtualization — VM Lifecycle Management → Bulk VM Provisioning',
+      'Run Bootstrap writes openshift_virt_bulk into vars_openshift_virt.yml'
+    ],
+    commandExtras: [
+      'env — group_vars environment directory',
+      'state — present creates missing VMs; absent removes the VMs named in the list'
+    ],
+    selectionKeys: 'openshift_virt'
   },
   'playbooks/mtv/ado-deploy-bootstrap.yml': {
     title: 'Deploy Migration Toolkit for Virtualization',
@@ -269,6 +312,11 @@ export function selectionSnapshot(playbook, form = {}, extrasObj = {}) {
   const known = PLAYBOOK_EXPLAIN[playbook];
   const kind = known?.selectionKeys;
 
+  if (kind === 'console' || apps.includes('console') || playbook.includes('console-plugins')) {
+    const plugins = form.component_config?.console || {};
+    lines.push(['enable_plugins', (plugins.enable_plugins || []).join(', ') || '(none)']);
+    lines.push(['disable_plugins', (plugins.disable_plugins || []).join(', ') || '(none)']);
+  }
   if (kind === 'console_banner' || opts.includes('console_banner') || playbook.includes('console-banner')) {
     const state = ocp.banner_state || form.component_config?.console_banner?.banner_state || '(from group_vars)';
     lines.push(['banner_state (→ state in group_vars)', state]);

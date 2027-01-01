@@ -29,6 +29,8 @@ import {
 import { AAP_INSTALL_COMPONENT_DEFAULTS } from '../../src/aapInstallComponents.mjs';
 import { DEFAULT_STIG_CONFIG } from '../../src/stigConfig.mjs';
 import { OPENSHIFT_VIRT_FORM_DEFAULTS } from '../../src/openshiftVirtProvisioning.mjs';
+import { OPENSHIFT_VIRT_BULK_DEFAULTS } from '../../src/openshiftVirtLifecycle.mjs';
+import { CONSOLE_PLUGINS_DEFAULTS } from '../../src/consolePlugins.mjs';
 import { rhbkDefaultComponentConfigPatch } from '../../src/rhbkConfigHierarchy.mjs';
 
 export const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -55,7 +57,7 @@ export const FACT_MAP = {
   cert_manager: { defaults: 'cert_manager', jt: ['cert_manager'] },
   compliance: { jt: ['compliance'] },
   console: { jt: ['console'] },
-  console_banner: { defaults: 'console_banner', jt: [] },
+  console_banner: { defaults: 'console_banner', jt: ['console_banner'] },
   dev_hub: { defaults: 'dev_hub', jt: ['dev_hub', 'dev_hub_oidc'] },
   devspaces: { defaults: 'devspaces', jt: ['devspaces'] },
   dirsrv: { defaults: '389ds', jt: ['dirsrv'] },
@@ -159,6 +161,8 @@ function evalDefaultsBlock(marker, { tolerate = [] } = {}) {
     AAP_INSTALL_COMPONENT_DEFAULTS,
     DEFAULT_STIG_CONFIG,
     OPENSHIFT_VIRT_FORM_DEFAULTS,
+    OPENSHIFT_VIRT_BULK_DEFAULTS,
+    CONSOLE_PLUGINS_DEFAULTS,
     rhbkDefaultComponentConfigPatch
   };
   const unknown = new Set();

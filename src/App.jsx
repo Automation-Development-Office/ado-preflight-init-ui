@@ -606,6 +606,23 @@ import {
 } from './acmEnrollment.mjs';
 import { OPENSHIFT_VIRT_FORM_DEFAULTS } from './openshiftVirtProvisioning.mjs';
 import {
+  applySharedBulkSettings,
+  bulkConfigFrom,
+  cloneBulkVm,
+  generateBulkVms,
+  OPENSHIFT_VIRT_BULK_DEFAULTS,
+  openshiftVirtOptionLabel,
+  openshiftVirtSelectedOptions,
+  removeBulkVm,
+  validateBulkVms
+} from './openshiftVirtLifecycle.mjs';
+import {
+  CONSOLE_PLUGINS_DEFAULTS,
+  consolePluginConfig,
+  nextPluginLists,
+  pluginAction
+} from './consolePlugins.mjs';
+import {
   uiHelpAsk,
   uiHelpById,
   uiHelpSummary,
@@ -2569,7 +2586,7 @@ const defaults = {
       ingress_tls_key: '',
       ingress_ca_crt: ''
     },
-    console: { hostname: '', storage: '', replicas: 1 },
+    console: { ...CONSOLE_PLUGINS_DEFAULTS },
     devspaces: {
       delivery_mode: 'direct', gitops_repo_url: '', gitops_revision: 'main', gitops_path: '', gitops_namespace: 'openshift-gitops', gitops_project: 'default', gitops_destination: 'https://kubernetes.default.svc',
       hostname: '',
@@ -2761,7 +2778,8 @@ const defaults = {
     },
     aws_instance: { hostname: '', storage: '', replicas: 1 },
     openshift_virt: {
-      ...OPENSHIFT_VIRT_FORM_DEFAULTS
+      ...OPENSHIFT_VIRT_FORM_DEFAULTS,
+      bulk: { ...OPENSHIFT_VIRT_BULK_DEFAULTS }
     },
     ocp_virtualization: {
       channel: 'stable',
@@ -2791,7 +2809,8 @@ const defaults = {
     compliance: [],
     stig: [],
     aws: [],
-    aap: []
+    aap: [],
+    openshift_virt: []
   },
 
   collections: {
@@ -3309,6 +3328,8 @@ function App() {
    * memory only: it is never saved, exported, logged or sent. See ocpVirtFreshness.mjs.
    */
   const [virtDiscovery, setVirtDiscovery] = useState(null);
+  /** Read-only ConsolePlugin discovery for the Console plugins form. Not saved in preflight JSON. */
+  const [consolePluginDiscovery, setConsolePluginDiscovery] = useState(null);
   /** Result of the explicit "Verify create permissions" click. Same freshness rules as discovery. */
   const [virtPermissions, setVirtPermissions] = useState(null);
   /** Extra namespaces the user typed for the permission check. Never filled automatically. */
@@ -3613,6 +3634,7 @@ function App() {
   const applyingRhbkGroupDefaultsRef = useRef(false);
   const rhbkGroupMapperOriginsRef = useRef({});
   const [activeGrafanaDetailTab, setActiveGrafanaDetailTab] = useState('connection');
+  const [activeOpenshiftVirtDetailTab, setActiveOpenshiftVirtDetailTab] = useState('single_vm');
   const [activeSatelliteDetailTab, setActiveSatelliteDetailTab] = useState('satellite_server_install');
   const [rhbkAddClientOpen, setRhbkAddClientOpen] = useState(false);
   const [activePreInstallTab, setActivePreInstallTab] = useState('aap_license');
@@ -8233,14 +8255,21 @@ function App() {
       return JSON.parse(JSON.stringify(defaults.component_config.aws));
     }
 
-    const noReplicaComponents = ['rhel', 'satellite', 'idm', 'compliance', 'stig', 'patching', 'aap_hub_harden', 'rhel_system_roles'];
+    const noReplicaComponents = ['rhel', 'satellite', 'idm', 'compliance', 'stig', 'patching', 'aap_hub_harden', 'rhel_system_roles', 'console'];
     const fallback = noReplicaComponents.includes(component)
-      ? (component === 'patching' || component === 'rhel' ? { hostname: '', hosts: [] } : { hostname: '' })
+      ? (component === 'patching' || component === 'rhel' ? { hostname: '', hosts: [] } : (component === 'console' ? { ...CONSOLE_PLUGINS_DEFAULTS } : { hostname: '' }))
       : { hostname: '', storage: '', replicas: 1 };
     const base = defaults.component_config?.[component] || fallback;
     const config = JSON.parse(JSON.stringify(base));
     if (!noReplicaComponents.includes(component) && (config.replicas === undefined || config.replicas === null || config.replicas === '')) {
       config.replicas = 1;
+    }
+    if (component === 'console') {
+      delete config.hostname;
+      delete config.storage;
+      delete config.replicas;
+      if (!Array.isArray(config.enable_plugins)) config.enable_plugins = [];
+      if (!Array.isArray(config.disable_plugins)) config.disable_plugins = [];
     }
 
     if (component === 'rhel' || component === 'patching') {
@@ -10532,6 +10561,9 @@ function App() {
           copy.component_apps.provision = currentApps.includes('openshift_virt')
             ? currentApps
             : [...currentApps, 'openshift_virt'];
+          if (!Array.isArray(copy.component_options.openshift_virt) || copy.component_options.openshift_virt.length === 0) {
+            copy.component_options.openshift_virt = ['single_vm'];
+          }
         } else {
           copy.component_apps.provision = [];
         }
@@ -10781,6 +10813,12 @@ function App() {
     (copy.component_apps[group] || []).forEach(app => {
       if (!componentIsSelected(data, app)) reclaimComponentOptions(copy, app);
     });
+    if ((copy.component_apps.provision || []).includes('openshift_virt')) {
+      if (!copy.component_options) copy.component_options = {};
+      if (!Array.isArray(copy.component_options.openshift_virt) || copy.component_options.openshift_virt.length === 0) {
+        copy.component_options.openshift_virt = ['single_vm'];
+      }
+    }
     clearStandaloneWhenComponentsSelected(copy);
     syncPlatformInstallOptions(copy);
     setData(reconcileLiveComponentSelection(copy));
@@ -15450,6 +15488,125 @@ replace: console=tty0`}</pre>
     </>
   );
 
+  const runConsolePluginDiscovery = async () => {
+    const apiHost = String(data.openshift?.api_host || data.openshift?.host || '').trim();
+    const token = String(data.openshift?.token || '').trim();
+    if (!apiHost || !token) {
+      setConsolePluginDiscovery({
+        busy: false,
+        status: 'unavailable',
+        message: 'Set the OpenShift API host and token in Step 3, then discover plugins.',
+        plugins: []
+      });
+      return;
+    }
+    setConsolePluginDiscovery({ busy: true, plugins: [] });
+    try {
+      const response = await fetch('/api/openshift/console-plugins', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          api_host: apiHost,
+          token,
+          skip_tls_verify: data.openshift?.skip_tls_verify !== false
+        })
+      });
+      const body = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        setConsolePluginDiscovery({
+          busy: false,
+          status: 'unavailable',
+          message: body.error || `Discovery failed (HTTP ${response.status}).`,
+          plugins: []
+        });
+        return;
+      }
+      setConsolePluginDiscovery({ busy: false, ...body });
+    } catch (err) {
+      setConsolePluginDiscovery({
+        busy: false,
+        status: 'unavailable',
+        message: `Discovery could not run: ${err.message || err}`,
+        plugins: []
+      });
+    }
+  };
+
+  const setConsolePluginAction = (pluginName, action) => {
+    const next = nextPluginLists(consolePluginConfig(data), pluginName, action);
+    set('component_config.console.enable_plugins', next.enable_plugins);
+    set('component_config.console.disable_plugins', next.disable_plugins);
+  };
+
+  const renderConsolePluginsConfig = () => {
+    const config = consolePluginConfig(data);
+    const plugins = Array.isArray(consolePluginDiscovery?.plugins) ? consolePluginDiscovery.plugins : [];
+    return (
+      <>
+        <p>
+          Discover and configure available OpenShift console plugins.
+          This form uses the Step 3 OpenShift connection. It does not deploy a console
+          and it does not install operators.
+        </p>
+        <p style={{ color: mutedTextColor, fontSize: '13px' }}>
+          Unchecked plugins stay as they are on the cluster. Enable adds a registered
+          ConsolePlugin. Disable removes only that plugin from the console.
+        </p>
+        <Button
+          variant="secondary"
+          onClick={runConsolePluginDiscovery}
+          isDisabled={consolePluginDiscovery?.busy === true}
+        >
+          {consolePluginDiscovery?.busy ? 'Discovering…' : 'Discover plugins'}
+        </Button>
+        {consolePluginDiscovery?.message && (
+          <p role={['ok', 'none'].includes(consolePluginDiscovery.status) ? undefined : 'alert'}>
+            {consolePluginDiscovery.message}
+          </p>
+        )}
+        {plugins.length > 0 && (
+          <table style={{ width: '100%', marginTop: '12px', borderCollapse: 'collapse' }}>
+            <thead>
+              <tr>
+                <th style={{ textAlign: 'left', padding: '6px' }}>Plugin</th>
+                <th style={{ textAlign: 'left', padding: '6px' }}>Installed</th>
+                <th style={{ textAlign: 'left', padding: '6px' }}>Enabled</th>
+                <th style={{ textAlign: 'left', padding: '6px' }}>Change</th>
+              </tr>
+            </thead>
+            <tbody>
+              {plugins.map((plugin) => {
+                const action = pluginAction(config, plugin.name);
+                return (
+                  <tr key={plugin.name}>
+                    <td style={{ padding: '6px' }}>
+                      {plugin.displayName}
+                      {plugin.displayName !== plugin.name ? ` (${plugin.name})` : ''}
+                    </td>
+                    <td style={{ padding: '6px' }}>{plugin.installed ? 'Yes' : 'No'}</td>
+                    <td style={{ padding: '6px' }}>{plugin.enabled ? 'Yes' : 'No'}</td>
+                    <td style={{ padding: '6px' }}>
+                      <select
+                        aria-label={`Change ${plugin.displayName}`}
+                        value={action}
+                        onChange={event => setConsolePluginAction(plugin.name, event.target.value)}
+                        style={{ width: '100%', height: '36px' }}
+                      >
+                        <option value="keep">Keep current</option>
+                        <option value="enable">Enable</option>
+                        <option value="disable">Disable</option>
+                      </select>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </>
+    );
+  };
+
   const renderDefaultComponentConfig = component => (
     <>
       {renderComponentOptions(
@@ -19204,7 +19361,9 @@ replace: console=tty0`}</pre>
   const toggleComponentOption = (component, option) => {
     setData(prev => {
       const copy = JSON.parse(JSON.stringify(prev));
-      const current = copy.component_options?.[component] || [];
+      const current = component === 'openshift_virt'
+        ? openshiftVirtSelectedOptions(copy)
+        : (copy.component_options?.[component] || []);
       let next = current.includes(option)
         ? current.filter(item => item !== option)
         : [...current, option];
@@ -19350,7 +19509,9 @@ replace: console=tty0`}</pre>
     if ((componentOptionDefaults[component] || []).length === 0) return null;
     if (options.length === 0) return null;
 
-    const selected = data.component_options?.[component] || [];
+    const selected = component === 'openshift_virt'
+      ? openshiftVirtSelectedOptions(data)
+      : (data.component_options?.[component] || []);
     const optionsForAll = component === 'grafana'
       ? options.filter(option => option !== 'standalone')
       : options;
@@ -20248,18 +20409,33 @@ replace: console=tty0`}</pre>
           }}
         >
           <div style={{ fontWeight: 700, marginBottom: '4px' }}>
-            OpenShift Virtualization VM
+            OpenShift Virtualization — VM Lifecycle Management
           </div>
           <div style={{ color: mutedTextColor, marginBottom: '14px' }}>
-            Defaults for a standalone VM (this does not install Satellite). Preflight configures these
-            values; it does not create the VM from this screen.
+            Choose Single VM, Bulk VM Provisioning, or both. Preflight configures these
+            values; it does not create VMs from this screen.
             {step4Mode.showAdvancedTemplateName && (
               <>
                 {' '}Bootstrap sets up the AAP job template{' '}
-                <code>{(data.aap?.organization || 'ADO')} | Provision OpenShift Virt VM</code>.
+                <code>{(data.aap?.organization || 'ADO')} | Provision OpenShift Virt VM</code>
+                {openshiftVirtSelectedOptions(data).includes('bulk_vm') && (
+                  <>
+                    {' '}and{' '}
+                    <code>{(data.aap?.organization || 'ADO')} | Provision OpenShift Virt VMs</code>
+                  </>
+                )}
+                .
               </>
             )}
           </div>
+          {renderComponentOptions(
+            'openshift_virt',
+            'VM lifecycle options',
+            'Single VM keeps the existing form. Bulk VM Provisioning creates a reviewed list from shared defaults. Later options (migration, guest configuration, snapshots, backup) are not generated yet. Migration, backup, and lifecycle operations arrive in later phases.'
+          )}
+          <p style={{ color: mutedTextColor, fontSize: 13, marginTop: 0, marginBottom: 12 }}>
+            Later phases add VM Migration, Self-Service Provisioning as its own option, VM Lifecycle Operations, Backup & Restore, Templates & Images, Guest Configuration, and Snapshots & Cloning. The Self Service template stays on the Single VM tab.
+          </p>
 
           <div style={{ fontWeight: 600, marginBottom: 8 }}>Cluster access</div>
           {sharedConnection ? (
@@ -20330,6 +20506,36 @@ replace: console=tty0`}</pre>
             help={openshiftVirtHelp}
           />
 
+          {(() => {
+            const virtTabs = openshiftVirtSelectedOptions(data);
+            const activeVirtTab = virtTabs.includes(activeOpenshiftVirtDetailTab)
+              ? activeOpenshiftVirtDetailTab
+              : (virtTabs[0] || 'single_vm');
+            const bulk = bulkConfigFrom(openshiftVirtConfig);
+            const bulkCheck = validateBulkVms(openshiftVirtConfig, discovery);
+            const setBulk = (patch) => {
+              set('component_config.openshift_virt.bulk', { ...bulk, ...patch });
+            };
+            const updateBulkVm = (index, key, value) => {
+              const next = bulk.vms.map((vm, i) => (i === index ? { ...vm, [key]: value } : vm));
+              setBulk({ vms: next });
+            };
+            return (
+              <>
+                {virtTabs.length === 0 && (
+                  <p style={{ color: mutedTextColor }}>Select at least one VM lifecycle option above.</p>
+                )}
+                {virtTabs.length > 0 && (
+                  <Tabs
+                    activeKey={activeVirtTab}
+                    onSelect={(_, key) => setActiveOpenshiftVirtDetailTab(String(key))}
+                    style={{ marginTop: '12px', marginBottom: '12px' }}
+                  >
+                    {virtTabs.map((tab) => (
+                      <Tab key={tab} eventKey={tab} title={openshiftVirtOptionLabel(tab)}>
+                        <div style={{ paddingTop: '12px' }}>
+                          {tab === activeVirtTab && tab === 'single_vm' && (
+                            <>
           <div style={{ fontWeight: 600, margin: '16px 0 8px' }}>VM provisioning defaults</div>
           <Grid hasGutter>
             {renderTextField('VM name', 'component_config.openshift_virt.vm_name', 'text', openshiftVirtHelp.vmName)}
@@ -20558,6 +20764,187 @@ replace: console=tty0`}</pre>
               provision_openshift_virt_memory, provision_openshift_virt_root_disk_size, …
             </code>
           </ExpandableSection>
+                            </>
+                          )}
+                          {tab === activeVirtTab && tab === 'bulk_vm' && (
+                            <>
+                              <p style={{ color: mutedTextColor, fontSize: 13, marginTop: 0 }}>
+                                Shared compute, OS, storage, network and SSH key come from the Single VM form.
+                                Discovery is the same cluster read used above. It can list namespaces, storage,
+                                attachments, quotas and existing VM names. It cannot prove a static IP is unused
+                                outside OpenShift.
+                              </p>
+                              <Grid hasGutter>
+                                <GridItem span={6}>
+                                  <FormGroup label={labelWithHelp('Name prefix', 'VM names are prefix-01, prefix-02, and so on.')}>
+                                    <TextInput
+                                      id="openshift-virt-bulk-prefix"
+                                      value={bulk.name_prefix || ''}
+                                      onChange={(_, v) => setBulk({ name_prefix: v })}
+                                    />
+                                  </FormGroup>
+                                </GridItem>
+                                <GridItem span={6}>
+                                  <FormGroup label="How many VMs">
+                                    <TextInput
+                                      id="openshift-virt-bulk-count"
+                                      type="number"
+                                      value={String(bulk.count ?? 3)}
+                                      onChange={(_, v) => setBulk({ count: Number(v) || 1 })}
+                                    />
+                                  </FormGroup>
+                                </GridItem>
+                                <GridItem span={6}>
+                                  <FormGroup label="Start number">
+                                    <TextInput
+                                      id="openshift-virt-bulk-start-index"
+                                      type="number"
+                                      value={String(bulk.start_index ?? 1)}
+                                      onChange={(_, v) => setBulk({ start_index: Number(v) || 1 })}
+                                    />
+                                  </FormGroup>
+                                </GridItem>
+                                <GridItem span={6}>
+                                  <FormGroup label={labelWithHelp('Namespace', 'Leave blank to use the Single VM namespace.')}>
+                                    <TextInput
+                                      id="openshift-virt-bulk-namespace"
+                                      value={bulk.namespace || ''}
+                                      onChange={(_, v) => setBulk({ namespace: v })}
+                                      placeholder={openshiftVirtConfig.namespace || 'ado-built-vm'}
+                                    />
+                                  </FormGroup>
+                                </GridItem>
+                                <GridItem span={6}>
+                                  <FormGroup label="DNS domain (optional)">
+                                    <TextInput
+                                      id="openshift-virt-bulk-domain"
+                                      value={bulk.dns_domain || ''}
+                                      onChange={(_, v) => setBulk({ dns_domain: v })}
+                                      placeholder="vms.example.com"
+                                    />
+                                  </FormGroup>
+                                </GridItem>
+                                <GridItem span={12}>
+                                  <Checkbox
+                                    id="openshift-virt-bulk-static-ip"
+                                    label="Assign static IPs from a range"
+                                    isChecked={bulk.use_static_ip !== false}
+                                    onChange={(_, v) => setBulk({ use_static_ip: v })}
+                                  />
+                                </GridItem>
+                                {bulk.use_static_ip !== false && (
+                                  <>
+                                    <GridItem span={6}>
+                                      <FormGroup label="Start IP">
+                                        <TextInput
+                                          id="openshift-virt-bulk-start-ip"
+                                          value={bulk.start_ip || ''}
+                                          onChange={(_, v) => setBulk({ start_ip: v })}
+                                          placeholder="192.0.2.10"
+                                        />
+                                      </FormGroup>
+                                    </GridItem>
+                                    <GridItem span={6}>
+                                      <FormGroup label="End IP">
+                                        <TextInput
+                                          id="openshift-virt-bulk-end-ip"
+                                          value={bulk.end_ip || ''}
+                                          onChange={(_, v) => setBulk({ end_ip: v })}
+                                          placeholder="192.0.2.12"
+                                        />
+                                      </FormGroup>
+                                    </GridItem>
+                                  </>
+                                )}
+                              </Grid>
+                              <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 12 }}>
+                                <Button
+                                  variant="primary"
+                                  onClick={() => setBulk({ vms: generateBulkVms({ ...openshiftVirtConfig, bulk }) })}
+                                >
+                                  Generate VM list
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  onClick={() => setBulk({ vms: applySharedBulkSettings({ ...openshiftVirtConfig, bulk }) })}
+                                  isDisabled={bulk.vms.length === 0}
+                                >
+                                  Apply shared settings
+                                </Button>
+                              </div>
+                              {bulkCheck.notes.map((note) => (
+                                <p key={note} style={{ color: mutedTextColor, fontSize: 12 }}>{note}</p>
+                              ))}
+                              {bulkCheck.problems.map((problem) => (
+                                <p key={problem} style={{ color: '#c9190b', fontSize: 13 }}>{problem}</p>
+                              ))}
+                              {bulk.vms.length > 0 && (
+                                <div style={{ marginTop: 12, overflowX: 'auto' }}>
+                                  <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: 13 }}>
+                                    <thead>
+                                      <tr>
+                                        <th style={{ textAlign: 'left', padding: 6 }}>VM name</th>
+                                        <th style={{ textAlign: 'left', padding: 6 }}>Hostname</th>
+                                        <th style={{ textAlign: 'left', padding: 6 }}>Namespace</th>
+                                        <th style={{ textAlign: 'left', padding: 6 }}>Static IP</th>
+                                        <th style={{ textAlign: 'left', padding: 6 }}>Actions</th>
+                                      </tr>
+                                    </thead>
+                                    <tbody>
+                                      {bulk.vms.map((vm, index) => (
+                                        <tr key={`bulk-vm-${index}`}>
+                                          <td style={{ padding: 6 }}>
+                                            <TextInput
+                                              aria-label={`VM name ${index + 1}`}
+                                              value={vm.vm_name || ''}
+                                              onChange={(_, v) => updateBulkVm(index, 'vm_name', v)}
+                                            />
+                                          </td>
+                                          <td style={{ padding: 6 }}>
+                                            <TextInput
+                                              aria-label={`Hostname ${index + 1}`}
+                                              value={vm.hostname || ''}
+                                              onChange={(_, v) => updateBulkVm(index, 'hostname', v)}
+                                            />
+                                          </td>
+                                          <td style={{ padding: 6 }}>
+                                            <TextInput
+                                              aria-label={`Namespace ${index + 1}`}
+                                              value={vm.namespace || ''}
+                                              onChange={(_, v) => updateBulkVm(index, 'namespace', v)}
+                                            />
+                                          </td>
+                                          <td style={{ padding: 6 }}>
+                                            <TextInput
+                                              aria-label={`Static IP ${index + 1}`}
+                                              value={vm.static_ip || ''}
+                                              onChange={(_, v) => updateBulkVm(index, 'static_ip', v)}
+                                            />
+                                          </td>
+                                          <td style={{ padding: 6, whiteSpace: 'nowrap' }}>
+                                            <Button variant="link" onClick={() => setBulk({ vms: cloneBulkVm(bulk.vms, index) })}>
+                                              Clone
+                                            </Button>
+                                            <Button variant="link" onClick={() => setBulk({ vms: removeBulkVm(bulk.vms, index) })}>
+                                              Remove
+                                            </Button>
+                                          </td>
+                                        </tr>
+                                      ))}
+                                    </tbody>
+                                  </table>
+                                </div>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      </Tab>
+                    ))}
+                  </Tabs>
+                )}
+              </>
+            );
+          })()}
 
         </div>
     );
@@ -20570,7 +20957,7 @@ replace: console=tty0`}</pre>
       ? renderOpenshiftVirtConfig()
       : (
         <p style={{ color: mutedTextColor, fontSize: '13px', margin: 0 }}>
-          Select OpenShift Virt VM in Components to configure a virtual machine.
+          Select OpenShift Virtualization VM lifecycle in Components to configure virtual machines.
         </p>
       )
   );
@@ -30319,6 +30706,8 @@ replace: console=tty0`}</pre>
         return renderAcsConfig();
       case 'ocp_compliance':
         return renderOcpComplianceConfig();
+      case 'console':
+        return renderConsolePluginsConfig();
       case 'rhel_system_roles':
         return renderRhelSystemRolesConfig();
       case 'rhel':

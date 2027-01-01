@@ -23,7 +23,9 @@ Installs Red Hat Advanced Cluster Management on the OpenShift cluster and enable
 
 Select **ACM Operator** when this OpenShift cluster should run Advanced Cluster Management. The `ocp_acm` role creates the MultiClusterHub, waits until it is Running, keeps the ACM console component enabled, and enables the `acm` and `mce` console plug-ins so **Fleet Management** (or **All Clusters**) appears in the web console.
 
-Multicluster Observability is optional and needs object storage. Policy-mode field validation is not complete yet; the form does not check every policy setting.
+Multicluster Observability is optional. It provides centralized monitoring and historical metrics across managed clusters, and Thanos keeps those metrics in S3-compatible object storage. Enabling **Multicluster Observability (Fleet Virt metrics)** on the [OpenShift Virtualization](ocp_virtualization.md) form automatically selects ACM and turns this option on. OpenShift Virtualization itself does not require ACM.
+
+Policy-mode field validation is not complete yet; the form does not check every policy setting.
 
 ## Prerequisites
 
@@ -70,6 +72,18 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.acm.observability_s3_insecure` | `true` |
 <!-- generated:end field-reference -->
 
+### Multicluster Observability and ACM
+
+**Enable Multicluster Observability** (`component_config.acm.observability_enabled`) is the same setting as **Enable Multicluster Observability (Fleet Virt metrics)** on the OpenShift Virtualization form.
+
+- **Why ACM was selected.** Checking that box on the OpenShift Virtualization form automatically selects ACM and enables Observability here. OpenShift Virtualization does not require ACM for installation or native cluster monitoring, so users who only need native virtualization monitoring can leave the box unchecked.
+- **What it provides.** ACM provides centralized monitoring and historical metrics across managed clusters. The role creates the `MultiClusterObservability` resource and the `thanos-object-storage` Secret in `open-cluster-management-observability`.
+- **S3 storage.** Thanos uses S3-compatible object storage for historical metrics. The S3 bucket, endpoint, access key, and secret key are required while Observability is enabled. The PVC storage class is optional.
+- **Generated playbooks.** Observability is configured by the ACM playbook, `playbooks/acm/ado-deploy-and-configure-bootstrap.yml`. With OpenShift Virtualization selected, Bootstrap generates two playbooks.
+- **Order without AAP.** **Deploy ACM** is first in the generated playbook list and runs before **Deploy OpenShift Virtualization** by default.
+- **Order with AAP.** The generated OpenShift workflow lists **Deploy ACM** first, but the two nodes are independent and start in parallel.
+- **Turning it off.** Unchecking Observability on either form leaves ACM selected. Deselect **ACM Operator** in Step 4 if you do not want ACM.
+
 <!-- generated:begin collection-defaults -->
 ## Collection defaults
 
@@ -114,18 +128,29 @@ Roles used (collection 2.1.4): `ocp_acm`. Each role's README is in the bundle: s
 
 ## What happens on run
 
-**Run Bootstrap** generates the **Deploy ACM** job template and playbook seed. The cluster changes when that job runs. With `state=absent` the role removes MultiClusterHub and related hub objects and clears known stuck finalizers, so a later install is not blocked by a half-finished uninstall.
+**Run Bootstrap** generates the **Deploy ACM** job template and playbook seed. The cluster changes when that job runs. With `state=absent` the role uninstalls ACM in dependency order: discovery, infrastructure, and observability resources first, then MultiClusterHub, then leftover hub objects this install created, then the ACM operator. Each delete waits for the operator to finish cleanup. Finalizers are never removed. Using AAP and Without AAP run the same playbook.
+
+With Multicluster Observability enabled, the same job configures Observability after MultiClusterHub is Running. When ACM was added from OpenShift Virtualization, ACM runs before it by default without AAP. With AAP, the two workflow nodes start in parallel.
 
 ## Verify
 
 - Step 4 badge reads **Ready**.
 - After the job runs: the MultiClusterHub shows **Running** and the OpenShift console shows **Fleet Management** (or **All Clusters**).
+- After `state=absent`: MultiClusterHub is gone. External S3 buckets, observability credentials, and user workload monitoring stay. A second `state=absent` makes no further changes.
 
 ## Troubleshooting
 
+- ACM was selected automatically — check **Enable Multicluster Observability (Fleet Virt metrics)** on the OpenShift Virtualization form. See [Multicluster Observability and ACM](#multicluster-observability-and-acm).
 - **Attention Needed** with Observability on — fill the S3 bucket, endpoint, access key, and secret key.
-- Uninstall left objects behind — the role handles stuck finalizers; see the `ocp_acm` role README in **Documentation**.
+- Uninstall stopped because clusters are still managed, or because `AgentServiceConfig` exists — detach those clusters, or delete the infrastructure configuration yourself, then rerun `state=absent`. See [ACM uninstall stuck](../troubleshooting/acm-uninstall-stuck.md).
+- Uninstall failed with remaining finalizers — read the job log, confirm the controller for each finalizer is running, then rerun `state=absent`. ADO does not clear finalizers. See [ACM uninstall stuck](../troubleshooting/acm-uninstall-stuck.md).
 - [Troubleshooting](../preflight-user-guide/troubleshooting.md) for bootstrap-level failures.
+
+## Known issues
+
+### ACM uninstall waits for operator cleanup
+
+Earlier ADO releases removed MultiClusterHub finalizers when deletion stalled. That skipped operator-managed cleanup and could leave orphaned resources. `state=absent` now waits for normal cleanup and fails with diagnostics if a resource stays. Custom resource definitions stay installed, matching the supported ACM uninstall. Live cluster verification of this path is still pending; source tests cover install, uninstall, a second uninstall, and reinstall.
 
 <!-- generated:begin status -->
 ## Implementation status

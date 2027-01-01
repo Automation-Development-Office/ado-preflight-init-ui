@@ -27,7 +27,8 @@ export const OPENSHIFT_NODE_COMPONENTS = {
   'Enable Integrated Image Registry': ['integrated_image_registry'],
   'Create Admin HTPasswd User': ['admin_htpasswd'],
   'Configure LDAP in OpenShift': ['openshift_ldap_auth'],
-  'Configure Console Banner': ['console'],
+  'Configure Console Plugins': ['console'],
+  'Configure Console Banner': ['console_banner'],
   'Deploy ACM': ['acm'],
   'Deploy OpenShift Virtualization': ['ocp_virtualization'],
   'Deploy MTV': ['mtv'],
@@ -88,7 +89,7 @@ export function workflowPreviewKeys(preflight = {}) {
     }
     if (options.includes('admin_htpasswd')) keys.add('admin_htpasswd');
     if (options.includes('integrated_image_registry')) keys.add('integrated_image_registry');
-    if (options.includes('console_banner')) keys.add('console');
+    if (options.includes('console_banner')) keys.add('console_banner');
     if (options.includes('ldap_auth')) keys.add('openshift_ldap_auth');
     if (options.includes('oauth_rhbk')) keys.add('openshift_oauth_rhbk');
     if (options.includes('discover_routes_print')) keys.add('openshift_discover_routes_print');
@@ -139,6 +140,7 @@ export const OPENSHIFT_WORKFLOW = {
     { id: 'Enable Integrated Image Registry', label: 'Enable Integrated Image Registry', jobTemplate: 'ADO | Enable Integrated Image Registry', kind: 'jt' },
     { id: 'Create Admin HTPasswd User', label: 'Create Admin HTPasswd User', jobTemplate: 'ADO | Create Admin HTPasswd User', kind: 'jt' },
     { id: 'Configure LDAP in OpenShift', label: 'Configure LDAP in OpenShift', jobTemplate: 'ADO | Configure LDAP in OpenShift', kind: 'jt' },
+    { id: 'Configure Console Plugins', label: 'Configure Console Plugins', jobTemplate: 'ADO | Configure Console Plugins', kind: 'jt' },
     { id: 'Configure Console Banner', label: 'Configure Console Banner', jobTemplate: 'ADO | Configure Console Banner', kind: 'jt' },
     { id: 'Deploy ACM', label: 'Deploy ACM', jobTemplate: 'ADO | Deploy ACM', kind: 'jt' },
     { id: 'Deploy OpenShift Virtualization', label: 'Deploy OpenShift Virtualization', jobTemplate: 'ADO | Deploy OpenShift Virtualization', kind: 'jt' },
@@ -178,6 +180,7 @@ export const OPENSHIFT_WORKFLOW = {
       'Enable Integrated Image Registry',
       'Create Admin HTPasswd User',
       'Configure LDAP in OpenShift',
+      'Configure Console Plugins',
       'Configure Console Banner',
       'Deploy ACM',
       'Deploy OpenShift Virtualization',

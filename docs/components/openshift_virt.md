@@ -7,7 +7,7 @@ keywords: openshift virt vm, openshift_virt, ocp_virtualization, provisioning
 # OpenShift Virt VM
 <!-- help-id: component.openshift_virt -->
 
-Provisions a virtual machine on OpenShift Virtualization from a cluster DataSource, with optional bridge networking and cloud-init.
+Provisions virtual machines on OpenShift Virtualization from a cluster DataSource, with optional bridge networking and cloud-init. Phase 1 offers **Single VM** (the existing form) and **Bulk VM Provisioning** (a reviewed list that loops the same role).
 
 <!-- generated:begin at-a-glance -->
 ## At a glance
@@ -21,7 +21,7 @@ Provisions a virtual machine on OpenShift Virtualization from a cluster DataSour
 
 ## Purpose
 
-Select **OpenShift Virtualization VM** (under Provisioning) to create a VM from a cluster DataSource such as the built-in `rhel9` image. The `ocp_virtualization` role builds the VirtualMachine spec (DataSource volume template, optional Multus network, cloud-init, instance type and preference) and applies it only when the VM is not already in the namespace. An existing NetworkAttachmentDefinition is reused; one is created only when missing.
+Select **OpenShift Virtualization VM** (under Provisioning) to create a VM from a cluster DataSource such as the built-in `rhel9` image. Check **Single VM**, **Bulk VM Provisioning**, or both. Discovery is shared: one **Discover OpenShift resources** run supplies namespaces, boot images, storage, network attachments, quotas and existing VM names to both tabs. Discovery cannot prove that a static IP is unused outside OpenShift. The `ocp_virtualization` role builds the VirtualMachine spec (DataSource volume template, optional Multus network, cloud-init, instance type and preference) and applies it only when the VM is not already in the namespace. An existing NetworkAttachmentDefinition is reused; one is created only when missing.
 
 **Two templates, one playbook.** The form configures two Controller job templates that run the same playbook and role. **ADO | Provision OpenShift Virt VM** is the Advanced template and keeps every option on this form. **ADO | Create VM — Self Service** is for application teams: they choose a project, VM name, approved image, approved size (Small, Medium, Large) and whether to start the VM. In **Self Service template**, choose the approved images, a profile for each size and the projects people may use. Storage class, network, root disk, login user and SSH key come from this form (no passwords), and the job refuses any value outside that policy and checks the project's ResourceQuota (read-only) first. The template is created by Bootstrap only when the policy is enabled and complete. Use AAP permissions to decide who may launch each one. Not offered, because the role does not support them: PVC/DataVolume/ISO boot, extra disks, node placement, start/stop of an existing VM, and Windows. Self Service guests use DHCP.
 
@@ -85,6 +85,16 @@ Labelled inputs on this component's form, with the help text the UI shows next t
 | `component_config.openshift_virt.start` | `true` |
 | `component_config.openshift_virt.wait_timeout` | `3600` |
 | `component_config.openshift_virt.app_label` | — |
+| `component_config.openshift_virt.bulk.name_prefix` | `rhel-vm` |
+| `component_config.openshift_virt.bulk.count` | `3` |
+| `component_config.openshift_virt.bulk.start_index` | `1` |
+| `component_config.openshift_virt.bulk.index_width` | `2` |
+| `component_config.openshift_virt.bulk.namespace` | — |
+| `component_config.openshift_virt.bulk.dns_domain` | — |
+| `component_config.openshift_virt.bulk.start_ip` | — |
+| `component_config.openshift_virt.bulk.end_ip` | — |
+| `component_config.openshift_virt.bulk.use_static_ip` | `true` |
+| `component_config.openshift_virt.bulk.vms` | — |
 <!-- generated:end field-reference -->
 
 <!-- generated:begin collection-defaults -->
@@ -120,7 +130,7 @@ Called but not shipped in this collection (no README is bundled for them): `ocp_
 
 ## What happens on run
 
-**Run Bootstrap** generates the **Provision OpenShift Virt VM** job template (`ado-provision-openshift-virt-vm-bootstrap.yml`). The VM is created when that job runs, or when you launch it from the Provision launch panel.
+**Run Bootstrap** generates the **Provision OpenShift Virt VM** job template when Single VM is selected (`ado-provision-openshift-virt-vm-bootstrap.yml`) and **Provision OpenShift Virt VMs** when Bulk VM Provisioning is selected (`ado-provision-openshift-virt-vms-bootstrap.yml`). The VMs are created when those jobs run. Without AAP, the same playbooks run locally.
 
 ## Verify
 
@@ -130,6 +140,7 @@ Called but not shipped in this collection (no README is bundled for them): `ocp_
 ## Troubleshooting
 
 - VM exists but changes are not applied — the role does not modify an existing VirtualMachine.
+- Bulk list refused — [Bulk VM list is refused before provisioning](../troubleshooting/openshift-virt-bulk-list-invalid.md).
 - Pruned or missing DataSource — [Preflight OpenShift Virt pruned](../troubleshooting/preflight-openshift-virt-pruned.md).
 - [OpenShift Virtualization RHEL 9 provisioning](../preflight-user-guide/provision-openshift-virt-rhel9.md).
 

@@ -110,7 +110,8 @@ export const componentOptionDefaults = {
   ],
   rhel: ['compliance', 'stig'],
   compliance: ['pci_dss', 'nist_800_53', 'cis', 'stig'],
-  stig: ['rhel_8_stig', 'rhel_9_stig', 'rhel_10_stig']
+  stig: ['rhel_8_stig', 'rhel_9_stig', 'rhel_10_stig'],
+  openshift_virt: ['single_vm', 'bulk_vm']
 };
 
 
@@ -205,5 +206,7 @@ export const componentOptionLabels = {
   ocp_virtualization: displayName('ocp_virtualization'),
   mtv: displayName('mtv'),
   openshift_virt: displayName('openshift_virt'),
+  single_vm: 'Single VM',
+  bulk_vm: 'Bulk VM Provisioning',
   ec2_ami_copy: displayName('ec2_ami_copy')
 };

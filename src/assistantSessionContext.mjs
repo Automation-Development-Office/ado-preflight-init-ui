@@ -345,6 +345,53 @@ export function classifyAssistantIntent(question) {
 
 export const isFieldHelpQuestion = (question) => classifyAssistantIntent(question) === ASSISTANT_INTENT.FIELD_HELP;
 
+// ---------------------------------------------------------------------------
+// OpenShift Virtualization and ACM Multicluster Observability.
+// The explanation lives in a ### subsection of both component pages; only the
+// question matching lives here.
+// ---------------------------------------------------------------------------
+export const OBSERVABILITY_SECTION = 'Multicluster Observability and ACM';
+
+const ACM_WORD = /\bacm\b|advanced cluster management/;
+const VIRT_WORD = /\b(virtualization|virt|kubevirt|cnv|ocp_virtualization)\b/;
+
+/** True for questions about the automatic ACM dependency of OpenShift Virtualization. */
+export function isObservabilityDependencyQuestion(question, session = null) {
+  const q = String(question || '').toLowerCase();
+  if (isFieldHelpQuestion(q)) return false;
+  if (/roadmap|autoshift|grafana|uninstall|\babsent\b|stuck/.test(q)) return false;
+  const acm = ACM_WORD.test(q);
+  const virt = VIRT_WORD.test(q);
+  if (/fleet[ -]virt(ualization)?[ -](metrics|overview|monitoring)/.test(q)) return true;
+  if (/multi[ -]?cluster[ -]?observability|observability_enabled/.test(q)) return true;
+  if (/\bobservability\b/.test(q) && (acm || virt)) return true;
+  if (acm && virt) return true;
+  if (acm && /\b(auto[ -]?(matic(ally)?|select\w*|check\w*|add\w*|enabl\w*)|by itself|on its own)\b/.test(q)) return true;
+  if (acm && /\bwhy\b/.test(q) && /\b(selected|checked|added|included|generated|enabled)\b/.test(q)) return true;
+  if (virt && /\bs3\b|object storage|\bthanos\b/.test(q)) return true;
+  if (/\b(two|2|extra|additional|another|second|multiple|more)\b.{0,30}\b(playbooks?|job templates?)\b/.test(q)) {
+    if (virt) return true;
+    // "Why are there two playbooks?" from someone who has both components selected.
+    const selected = (session?.selectedComponents || []).map((c) => c.id);
+    return selected.includes('acm') && selected.includes('ocp_virtualization');
+  }
+  return false;
+}
+
+/** { doc, title, body } for the Observability subsection of a component page, or null. */
+export function observabilitySection(documents, componentId = 'ocp_virtualization') {
+  const doc = (documents || []).find((item) => String(item.path || '').endsWith(`/docs/components/${componentId}.md`));
+  if (!doc) return null;
+  const marker = `\n### ${OBSERVABILITY_SECTION}\n`;
+  const text = String(doc.text || '');
+  const start = text.indexOf(marker);
+  if (start < 0) return null;
+  const body = text.slice(start + marker.length)
+    .split(/\n#{2,3} |\n<!-- generated:/)[0]
+    .trim();
+  return body ? { doc, title: OBSERVABILITY_SECTION, body } : null;
+}
+
 /**
  * Structured contextual answer from live session + known implementation facts.
  * Returns null when the question is not about the current selection/plan.
@@ -405,12 +452,15 @@ export function buildContextualAssistantAnswer(question, session, documents = []
   const execution = session.currentExecution || null;
   const hasExecutionContext = session.currentExecution !== undefined;
   const implLines = [];
+  const observability = intent === ASSISTANT_INTENT.PLAN && ['acm', 'ocp_virtualization'].includes(focus)
+    ? observabilitySection(documents, focus)
+    : null;
   if (impl) {
     implLines.push(`ADO role: ${impl.role}`);
     if (impl.playbook) implLines.push(`Bootstrap playbook seed: ${impl.playbook}`);
     if (impl.jobTemplate) implLines.push(`Controller job template seed: ${impl.jobTemplate}`);
     (impl.changes || []).forEach((line) => implLines.push(line));
-  } else if (focus) {
+  } else if (focus && !observability) {
     implLines.push(
       `No curated implementation card for "${focus}" yet. Use the matched documentation sources below; do not invent role names.`
     );
@@ -474,6 +524,11 @@ export function buildContextualAssistantAnswer(question, session, documents = []
       docHits.push(doc);
     }
   });
+  if (observability) {
+    const cited = docHits.indexOf(observability.doc);
+    if (cited >= 0) docHits.splice(cited, 1);
+    docHits.unshift(observability.doc);
+  }
   if (impl?.role) {
     const roleShort = impl.role.split('.').pop();
     (documents || []).forEach((doc) => {
@@ -493,7 +548,8 @@ export function buildContextualAssistantAnswer(question, session, documents = []
     '## How it works (local ADO documentation)',
     ...(howItWorks.length
       ? howItWorks.map((l) => `- ${l}`)
-      : ['- Open the cited role README / Preflight user guide for variables and examples.']),
+      : observability ? [] : ['- Open the cited role README / Preflight user guide for variables and examples.']),
+    ...(observability ? ['', `### ${observability.title}`, observability.body] : []),
     '',
     'This answer combines your current form selection with local ADO docs. It is not a language model and does not invent unsupported operations.'
   ].join('\n');

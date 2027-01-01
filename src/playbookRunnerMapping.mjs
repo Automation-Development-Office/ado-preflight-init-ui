@@ -9,6 +9,8 @@
  * this module gates what the No-AAP runner may list and execute.
  */
 
+import { openshiftVirtSelectedOptions } from './openshiftVirtLifecycle.mjs';
+
 /**
  * Expand UI step option flags into ansible-playbook argv tokens for local_components.py
  * (which only reads state / vars / extra_args).
@@ -109,7 +111,7 @@ export function resolveCertManagerPlaybookIntent(data = {}) {
 export const OPENSHIFT_OPTION_PLAN_COMPONENTS = Object.freeze({
   admin_htpasswd: ['admin_htpasswd'],
   htpasswd: ['admin_htpasswd'],
-  console_banner: ['console'],
+  console_banner: ['console_banner'],
   ldap_auth: ['openshift_ldap_auth'],
   oauth_rhbk: ['openshift_oauth_rhbk'],
   discover_routes_print: ['openshift_discover_routes_print'],
@@ -443,13 +445,21 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
   if (path.includes('ado-install-iscsi-csi') || component === 'iscsi_csi') {
     return opts.includes('iscsi_csi') || opts.includes('storage_class');
   }
+  // Console plugins and Console Banner are independent. Path gates run before
+  // the shared playbooks/openshift/ directory key.
+  if (path.includes('ado-configure-console-plugins')) {
+    return selected.has('console');
+  }
+  if (path.includes('ado-configure-console-banner') || path.includes('console-banner')) {
+    return opts.includes('console_banner');
+  }
   // OpenShift options (htpasswd, ingress, …) are not component_apps entries.
   if (component === 'openshift' || component === 'admin_htpasswd' || component === 'console') {
     if (component === 'admin_htpasswd') {
       return opts.includes('admin_htpasswd') || opts.includes('htpasswd');
     }
     if (component === 'console') {
-      return opts.includes('console_banner') || selected.has('console');
+      return selected.has('console');
     }
   }
   if (path.includes('ado-create-htpass') || path.includes('htpass-user')) {
@@ -514,6 +524,16 @@ export function playbookAllowedForSelection(playbookPath, data = {}, step = null
     if (path === playbook || path.endsWith(`/${playbook.split('/').pop()}`)) {
       return grafanaOptions.includes(option);
     }
+  }
+
+  if (path.includes('ado-provision-openshift-virt-vms-bootstrap')) {
+    return openshiftVirtSelectedOptions(data).includes('bulk_vm');
+  }
+  if (path.includes('ado-provision-openshift-virt-vm-bootstrap')) {
+    const virtOpts = openshiftVirtSelectedOptions(data);
+    return virtOpts.includes('single_vm') && (
+      selected.has('openshift_virt') || selected.has('provision') || selected.has(component)
+    );
   }
 
   return selected.has(component) || opts.includes(component);

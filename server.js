@@ -143,6 +143,7 @@ const {
   installAapAdmissionBlockedBody
 } = require('./src/aapInstallAdmission.mjs');
 const { createOpenshiftTransport, safeApiHost } = require('./src/ocpApiTransport.mjs');
+const { runConsolePluginDiscovery } = require('./src/consolePluginDiscovery.mjs');
 const { discoverGitlabChartVersions, discoverGitlabOperators, normalizeGitlabOperator, combineGitlabDiscovery } = require('./src/gitlabChartDiscovery.mjs');
 const { discoverGitlabTlsResources } = require('./src/gitlabInstallDiscovery.mjs');
 const { normalizeGitlabObjectStorage } = require('./src/gitlabObjectStorage.mjs');
@@ -938,7 +939,7 @@ async function lookupPrometheusBearerToken(apiHost, token, skipTls, namespace) {
 
 const openshiftOptionApps = {
   admin_htpasswd: 'admin_htpasswd',
-  console_banner: 'console',
+  console_banner: 'console_banner',
   ldap_auth: 'openshift_ldap_auth',
   oauth_rhbk: 'openshift_oauth_rhbk',
   discover_routes_print: 'openshift_discover_routes_print',
@@ -6650,7 +6651,8 @@ function componentKeyFromPlaybook(playbookPath) {
   const parts = normalized.split('/').filter(Boolean);
   const dir = parts.length >= 2 && parts[0] === 'playbooks' ? parts[1] : parts[0];
   if (normalized.includes('htpass')) return 'admin_htpasswd';
-  if (normalized.includes('console-banner')) return 'console';
+  if (normalized.includes('console-plugins')) return 'console';
+  if (normalized.includes('console-banner')) return 'console_banner';
   return map[dir] || String(dir || '').replace(/-/g, '_');
 }
 
@@ -6694,6 +6696,9 @@ function listGroupVarsForPlaybook(repoDir, playbookPath, envName) {
   ];
   if (component === 'console') {
     preferred.push('vars_console.yml', 'vault_console.yml');
+  }
+  if (component === 'console_banner') {
+    preferred.push('vars_console_banner.yml', 'vault_console_banner.yml');
   }
   if (component === 'admin_htpasswd') {
     preferred.push('vars_admin_htpasswd.yml', 'vault_admin_htpasswd.yml');
@@ -8224,6 +8229,22 @@ app.post('/api/openshift/ingress-domain', async (req, res) => {
  * the result partial instead of failing it. Quota, limit range and VM reads happen
  * only for the namespaces the click names. The token is not logged or returned.
  */
+app.post('/api/openshift/console-plugins', async (req, res) => {
+  const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
+  const token = String(req.body?.token || req.body?.api_key || '').trim();
+  const skipTls = req.body?.skip_tls_verify !== false;
+  if (!apiHost || !token) {
+    return res.status(400).json({ error: 'OpenShift API host and token are required.' });
+  }
+  const { get } = createOpenshiftTransport({ apiHost, token, skipTls });
+  const discovery = await runConsolePluginDiscovery({ get });
+  event(
+    `OpenShift console plugin discovery @ ${safeApiHost(apiHost)}: ${discovery.status}, `
+    + `${discovery.plugins.length} registered plugins`
+  );
+  return res.json({ ...discovery, apiHost: safeApiHost(apiHost), checkedAt: discovery.discoveredAt });
+});
+
 app.post('/api/openshift/virt-discovery', async (req, res) => {
   const apiHost = String(req.body?.api_host || req.body?.host || '').trim();
   const token = String(req.body?.token || req.body?.api_key || '').trim();

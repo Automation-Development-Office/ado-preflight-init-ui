@@ -11,6 +11,8 @@ import { gitlabOperatorProblem, gitlabStoragePlan } from './gitlabChartDiscovery
 import { gitalyStorageCheck } from './gitlabGitalyStorage.mjs';
 import { gitlabS3CaProblem, gitlabS3Endpoint, invalidGitlabBuckets, normalizeGitlabObjectStorage } from './gitlabObjectStorage.mjs';
 import { sshPublicKeyLabel, sshPublicKeyProblem } from './sshPublicKey.mjs';
+import { openshiftVirtSelectedOptions, validateBulkVms } from './openshiftVirtLifecycle.mjs';
+import { consolePluginConfig, pluginSelectionProblems } from './consolePlugins.mjs';
 import {
   aapInstallStorageMissing,
   aapInstallDatabaseMissing
@@ -52,7 +54,7 @@ const DESCRIPTIONS = {
   ocp_compliance: 'Install OpenShift Compliance Operator',
   ocp_virtualization: 'Install OpenShift Virtualization',
   mtv: 'Install Migration Toolkit for Virtualization',
-  console: 'Configure OpenShift Console',
+  console: 'Discover and configure OpenShift console plug-ins',
   aap: 'Install or configure Ansible Automation Platform',
   admin_htpasswd: 'Configure OpenShift HTPasswd identity provider',
   console_banner: 'Configure the OpenShift console banner',
@@ -481,9 +483,15 @@ const CHECKERS = {
  */
 const PROBLEM_CHECKERS = {
   openshift_virt: (data) => {
+    const problems = [];
     const label = sshPublicKeyLabel(sshPublicKeyProblem(data?.component_config?.openshift_virt?.ssh_public_key));
-    return label ? [label] : [];
-  }
+    if (label) problems.push(label);
+    if (openshiftVirtSelectedOptions(data).includes('bulk_vm')) {
+      problems.push(...validateBulkVms(data?.component_config?.openshift_virt || {}).problems);
+    }
+    return problems;
+  },
+  console: (data) => pluginSelectionProblems(consolePluginConfig(data))
 };
 
 /** Ids that previously used empty Ready-on-select checkers; now intentionally unverified. */
@@ -494,7 +502,6 @@ export const FORMERLY_EMPTY_READY_IDS = [
   'ocp_compliance',
   'ocp_virtualization',
   'mtv',
-  'console',
   'integrated_image_registry',
   'discover_routes_print',
   'alternate_routes',

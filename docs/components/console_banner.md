@@ -21,6 +21,8 @@ Configure the OpenShift console banner.
 
 ## Purpose
 
+Select **Console Banner** to add, update, or delete the ADO-managed OpenShift console notification banner. This option does not enable or disable console plug-ins. **Console plugins** is a separate Step 4 component.
+
 Use this page to understand what selecting **Console Banner** does in Preflight Init and what you must provide. The facts below are generated from the UI source and the bundled collection; the text between them is maintained by hand.
 
 ## Prerequisites

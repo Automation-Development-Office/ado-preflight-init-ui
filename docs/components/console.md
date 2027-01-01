@@ -1,13 +1,13 @@
 ---
 title: Console plugins
 component: console
-keywords: console plugins, console, ocp_console_banner, openshift
+keywords: console plugins, console, ocp_console_plugins, ConsolePlugin, openshift
 ---
 
 # Console plugins
 <!-- help-id: component.console -->
 
-Configure OpenShift Console.
+Discover and configure available OpenShift console plugins. This component configures the existing OpenShift console. It does not deploy a console and it does not install operators.
 
 <!-- generated:begin at-a-glance -->
 ## At a glance
@@ -21,12 +21,19 @@ Configure OpenShift Console.
 
 ## Purpose
 
-Use this page to understand what selecting **Console plugins** does in Preflight Init and what you must provide. The facts below are generated from the UI source and the bundled collection; the text between them is maintained by hand.
+Select **Console plugins** to enable or disable registered `ConsolePlugin` resources on `consoles.operator.openshift.io/cluster`. **Discover plugins** uses the Step 3 OpenShift connection and lists the actual plug-in names, whether each one is installed, and whether it is currently enabled. **Keep current** leaves a plug-in unchanged. **Enable** adds a registered plug-in. **Disable** removes only that plug-in. Unlisted plug-ins stay as they are. Hostname, StorageClass, and Replicas are not used.
+
+**Console Banner** is a separate OpenShift configuration option. Selecting Console plugins does not generate `ADO | Configure Console Banner`.
+
+The form does not install missing operators. If a selected plug-in is not registered, the job fails and names the missing `ConsolePlugin`.
+
+Until the collection tarball is rebuilt, **What runs** still lists the previous bundled mapping. After rebuild and `npm run docs:sync`, that table lists `ADO | Configure Console Plugins`.
 
 ## Prerequisites
 
 - Step 1 complete (environment, platform, vault password) and Step 2 Git settings if you generate a repository.
-- Connection details for the platform this component targets are set in Step 3 (for example the OpenShift API URL and token).
+- Step 3 OpenShift API URL and token, with permission to list `ConsolePlugin` resources and read `consoles.operator.openshift.io/cluster`.
+- The operator that provides each plug-in you want to enable must already be installed.
 
 <!-- generated:begin required-fields -->
 ## Required fields
@@ -44,9 +51,8 @@ No labelled text inputs for this component were found in the form source.
 
 | Preflight JSON path | Default |
 | --- | --- |
-| `component_config.console.hostname` | — |
-| `component_config.console.storage` | — |
-| `component_config.console.replicas` | `1` |
+| `component_config.console.enable_plugins` | — |
+| `component_config.console.disable_plugins` | — |
 <!-- generated:end field-reference -->
 
 <!-- generated:begin connectivity -->
@@ -81,7 +87,9 @@ Run from Step 6 (**Run Bootstrap**). Bootstrap writes `group_vars`, playbook see
 
 ## Troubleshooting
 
-- Step 4 badge shows **Attention Needed**: open the missing field from the badge list.
+- Discover plugins reports authentication failed, access denied, or that `consoles.operator.openshift.io/cluster` was not found: fix the Step 3 token or cluster, then discover again. See [Console plugin discovery failed](../troubleshooting/console-plugins-discovery-failed.md).
+- Selecting Console plugins previously generated Configure Console Banner: regenerate with the current collection. See [Console plugins generated Console Banner](../troubleshooting/console-plugins-mapped-to-banner.md).
+- A plug-in name is in both enable and disable lists: keep only one change for that plug-in.
 - Bootstrap failed: see [Bootstrap execution](../preflight-user-guide/bootstrap-execution.md) and [Troubleshooting](../preflight-user-guide/troubleshooting.md), or ask the Assistant with the error line.
 
 <!-- generated:begin status -->

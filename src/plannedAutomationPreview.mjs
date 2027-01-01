@@ -43,6 +43,7 @@ export function expectedPlaybookForPlannedId(id) {
     nfs_csi: 'playbooks/openshift/ado-install-nfs-csi-bootstrap.yml',
     iscsi_csi: 'playbooks/openshift/ado-install-iscsi-csi-bootstrap.yml',
     console_banner: 'playbooks/openshift/ado-configure-console-banner-bootstrap.yml',
+    console: 'playbooks/openshift/ado-configure-console-plugins-bootstrap.yml',
     update_default_ingress: 'playbooks/cert-manager/ado-update-default-ingress-cert-bootstrap.yml',
     ldap_auth: 'playbooks/openshift/ado-configure-ldap-auth-bootstrap.yml',
     oauth_rhbk: 'playbooks/openshift/ado-configure-oauth-with-rhbk-bootstrap.yml',
